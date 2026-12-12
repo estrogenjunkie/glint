@@ -75,6 +75,7 @@ tab-line-width: 0
 toolbar-line-width: 1
 font: Verdana, Tahoma, Segoe UI
 font-size: 8pt
+logo-style: none
 
 // Styles
 buttons: liquid

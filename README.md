@@ -30,7 +30,7 @@
   <tr>
     <td width="33%" valign="top"><b>Fast</b><br>Starts instantly and stays light on memory.</td>
     <td width="33%" valign="top"><b>One file</b><br>No installer. Run it from any folder or a USB stick.</td>
-    <td width="33%" valign="top"><b>Yours</b><br>Six built-in skins, or make your own with a wallpaper.</td>
+    <td width="33%" valign="top"><b>Yours</b><br>Three built-in skins, more to download, or make your own with a wallpaper.</td>
   </tr>
 </table>
 
@@ -79,7 +79,8 @@
     <td valign="top">
       <h4>Customisation</h4>
       <ul>
-        <li><b>Skins</b>: AMD Radeon and NVIDIA, each with a light version, plus Chrome and Gunmetal</li>
+        <li><b>Skins</b>: Lilac, with a light version, plus Chrome</li>
+        <li><b>More skins</b>: AMD Radeon, NVIDIA and Gunmetal (<a href="more-skins">download</a>, then Import in the Skins window)</li>
         <li><b>Skins window</b> to make your own, with a picture or GIF wallpaper</li>
         <li><b>Folder rules</b>: a sort order and view for each folder (<a href="docs/sort-order.md">guide</a>)</li>
         <li><b>Keyboard shortcuts</b> you can change</li>

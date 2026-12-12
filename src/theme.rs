@@ -3,7 +3,7 @@
 //!
 //! Skins are small text files (skin.rs). The one in use is read into a `Theme` once, when it's
 //! chosen or changes, and every part draws with that - so drawing costs the same as hard-coded
-//! colours. The default is AMD Radeon (skins/amd-radeon.glint). Sizes are in DIPs
+//! colours. The default is Lilac (skins/lilac.glint). Sizes are in DIPs
 //! ("device independent pixels", 1/96 inch): the renderer scales them to the screen's DPI, so a
 //! 28-DIP row is 28 pixels at 100 % and 42 pixels at 150 %. Never multiply by the DPI yourself.
 
@@ -739,16 +739,16 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// AMD Radeon: layered charcoal, one red accent (the default skin).
+    /// The base skin, dark (AMD Radeon's values: layered charcoal, one red accent).
     #[cfg(test)]
     pub fn dark() -> Theme {
-        crate::skin::built_in_theme(crate::skin::DEFAULT)
+        crate::skin::base_theme(true)
     }
 
-    /// AMD Radeon (Light): the same in soft greys.
+    /// The base skin, light: the same in soft greys.
     #[cfg(test)]
     pub fn light() -> Theme {
-        crate::skin::built_in_theme(crate::skin::DEFAULT_LIGHT)
+        crate::skin::base_theme(false)
     }
 
     /// The space between a scrollbar's thumb and the sides of its lane: `size::SCROLLBAR_MARGIN`,

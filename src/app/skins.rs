@@ -12,7 +12,7 @@ use crate::skin;
 
 impl AppState {
     /// The look follows `settings.skin` (after a pick, a change to the skin's text, new files). A
-    /// skin whose file is gone looks like AMD Radeon until it's back.
+    /// skin whose file is gone looks like Lilac until it's back.
     pub fn apply_skin(&mut self) {
         let mut theme = self.skins.theme(&self.settings.skin, self.dark);
         theme.logo_style = theme.logo_own.unwrap_or(self.settings.logo);
@@ -99,25 +99,29 @@ mod tests {
 
     #[test]
     fn light_and_dark_switch_to_the_skins_other_version() {
-        let mut app = AppState::for_tests(Settings { skin: "nvidia".into(), ..Default::default() });
+        // NVIDIA and its light version, downloaded into the skins folder.
+        let mut app = AppState::for_tests(Settings { skin: "file:NVIDIA".into(), ..Default::default() });
+        for (name, text) in skin::MORE.iter().filter(|(n, _)| n.starts_with("NVIDIA")) {
+            app.skins.add_for_tests(&format!("file:{name}"), text);
+        }
         app.apply_skin();
         assert_eq!(app.theme.shape, Shape::Straight);
         let generation = app.theme_generation;
         assert!(app.set_dark(false));
-        assert_eq!(app.settings.skin, "nvidia-light");
+        assert_eq!(app.settings.skin, "file:NVIDIA (Light)");
         assert!(!app.dark && !app.theme.dark);
         assert!(app.theme_generation > generation, "the windows hear about it");
         assert!(app.set_dark(true));
-        assert_eq!(app.settings.skin, "nvidia");
+        assert_eq!(app.settings.skin, "file:NVIDIA");
         // Picking a light skin means light (the "Light or dark" setting follows).
         app.settings.theme = ThemeMode::Dark;
         app.pick_skin(skin::DEFAULT_LIGHT);
         assert_eq!((app.settings.theme, app.settings.skin.as_str(), app.dark), (ThemeMode::Light, skin::DEFAULT_LIGHT, false));
-        assert_eq!(app.theme.shape, Shape::Slanted);
+        assert_eq!(app.theme.shape, Shape::Rounded);
     }
 
     #[test]
-    fn a_skin_without_a_light_version_stays_and_a_missing_one_looks_like_amd_radeon() {
+    fn a_skin_without_a_light_version_stays_and_a_missing_one_looks_like_lilac() {
         let mut app = AppState::for_tests(Settings { skin: "file:gone".into(), ..Default::default() });
         app.apply_skin();
         assert_eq!(app.theme, skin::built_in_theme(skin::DEFAULT));
@@ -129,9 +133,10 @@ mod tests {
     fn a_new_row_height_keeps_the_same_rows_on_screen() {
         let mut app = AppState::for_tests(Settings { size: ListSize::Small, ..Default::default() });
         app.tabs[0].scroll = 280.0; // 10 rows of 28
-        app.settings.skin = "nvidia".into();
+        app.settings.skin = skin::DEFAULT_LIGHT.into();
         app.apply_skin();
-        assert_eq!(app.tabs[0].scroll, 280.0, "NVIDIA has AMD Radeon's row height");
+        assert_eq!(app.row_height(), 28.0);
+        assert_eq!(app.tabs[0].scroll, 280.0, "Lilac (Light) has the standard row height");
         app.skins.add_for_tests("file:Short", "name: Short\nrow-height: 24\n");
         app.pick_skin("file:Short");
         assert_eq!(app.row_height(), 24.0);

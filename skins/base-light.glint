@@ -1,9 +1,7 @@
-// A Glint skin. Open Skins in Glint and press GUIDE to see how skins are written.
+// Glint's base skin (light). Not listed in Glint: whatever a light skin leaves out comes from here.
+// Don't change these values: every skin that leaves a line out would change with them.
 
-name: AMD Radeon (Light)
-description: Glint's own look in light: soft greys, one red accent, slanted buttons
 dark: false
-twin: AMD Radeon
 
 // Colours
 accent: #e3262d
@@ -50,3 +48,4 @@ tab-line-width: 3
 toolbar-line-width: 2
 font: Segoe UI Variable Text, Segoe UI
 font-size: 9pt
+logo-style: none

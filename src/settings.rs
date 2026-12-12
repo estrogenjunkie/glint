@@ -996,7 +996,7 @@ pub enum RailGroup {
 /// on GitHub, as owner/name.
 pub const UPDATE_REPO: &str = "npr-tami/glint";
 
-/// The default skin: AMD Radeon, Glint's own dark look.
+/// The default skin: Lilac, dark grey with a soft violet accent.
 pub const DEFAULT_SKIN: &str = crate::skin::DEFAULT;
 
 /// One open tab, as saved.
@@ -1138,10 +1138,10 @@ pub struct Settings {
     pub terminal: Terminal,
     /// Write unexpected errors and crashes to logs\error.log.
     pub error_log: bool,
-    /// The look: a skin id (skin.rs) - "amd-radeon", "amd-radeon-light", "nvidia", "nvidia-light",
-    /// "chrome", "gunmetal", or "file:<name>" for one of the person's own in the skins folder. The light/dark choice
-    /// ("Theme") switches it to its light or dark version (`AppState::set_dark`). Empty means
-    /// AMD Radeon.
+    /// The look: a skin id (skin.rs) - "lilac", "lilac-light", "chrome", or "file:<name>" for one
+    /// of the person's own in the skins folder. The light/dark choice ("Theme") switches it to its
+    /// light or dark version (`AppState::set_dark`). Empty, or a skin that is no longer built in
+    /// (AMD Radeon, NVIDIA, Gunmetal), means Lilac.
     pub skin: String,
     /// Show the details panel on the right of the list (Alt+P; comes with the details panel).
     pub show_details: bool,
@@ -1671,7 +1671,7 @@ impl Settings {
             }
             new
         });
-        // No skin is the default one.
+        // No skin is the default one; a skin that is no longer built in is Lilac.
         self.skin = crate::skin::id_or_default(&self.skin);
         // Where updates come from: a GitHub repository as owner/name, nothing else (update.rs).
         self.update_repo = self.update_repo.trim().to_string();
@@ -2355,7 +2355,7 @@ mod tests {
         assert!(out.show_hidden, "the good value next to it still counts");
     }
 
-    /// Every setting is in the file under its name, with its default (dark AMD Radeon by default).
+    /// Every setting is in the file under its name, with its default (dark Lilac by default).
     #[test]
     fn every_setting_has_its_name_and_default() {
         let Value::Object(file) = serde_json::to_value(Settings::default()).unwrap() else { panic!() };
@@ -2391,7 +2391,7 @@ mod tests {
             ("NewTab", serde_json::json!("same")),
             ("ShellItemsInMenu", serde_json::json!(true)),
             ("ShowStatusBar", serde_json::json!(true)),
-            ("Skin", serde_json::json!("amd-radeon")),
+            ("Skin", serde_json::json!("lilac")),
             ("Upgraded", serde_json::json!(0)),
             ("CustomSort", serde_json::json!(false)),
             ("CustomViews", serde_json::json!(true)),
@@ -2469,14 +2469,19 @@ mod tests {
     fn the_old_values_are_read() {
         let text = "{\"Size\": \"large\", \"DateFormat\": \"iso\", \"SizeFormat\": \"kb\", \"Backspace\": \"back\", \"RailGroup\": \"pc\", \
                     \"Columns\": [\"Size\", \"created\", \"nonsense\", \"size\"], \"Pinned\": [\"C:\\\\Work\"], \"PinNames\": {\"C:\\\\Work\": \"Work\"}, \
-                    \"StayRunning\": false, \"Skin\": \" amd-radeon-light \", \"SettingsPlace\": [10, 20, 440, 520]}";
+                    \"StayRunning\": false, \"Skin\": \" lilac-light \", \"SettingsPlace\": [10, 20, 440, 520]}";
         let Parsed::Good(s) = parse(text) else { panic!() };
         assert_eq!((s.size, s.date_format, s.size_format, s.backspace, s.rail_group), (ListSize::Large, DateFormat::Iso, SizeFormat::Kb, Backspace::Back, RailGroup::Pc));
         assert_eq!(s.columns, vec!["created", "size"], "known columns only, once each, in their order");
         assert_eq!(s.pinned, vec!["C:\\Work"]);
         assert_eq!(s.pin_names.get("C:\\Work").map(String::as_str), Some("Work"));
         assert!(!s.stay_running);
-        assert_eq!(s.skin, "amd-radeon-light", "spaces around a skin id go");
+        assert_eq!(s.skin, "lilac-light", "spaces around a skin id go");
+        // A skin that is no longer built in reads as Lilac, light or dark as it was.
+        for (old, now) in [("amd-radeon", "lilac"), ("amd-radeon-light", "lilac-light"), ("nvidia", "lilac"), ("nvidia-light", "lilac-light"), ("gunmetal", "lilac")] {
+            let Parsed::Good(s) = parse(&format!("{{\"Skin\": \"{old}\"}}")) else { panic!() };
+            assert_eq!(s.skin, now, "{old}");
+        }
         assert_eq!(s.settings_place, Some([10, 20, 440, 520]));
         // A silly size is forgotten; a wrong value only loses itself.
         let Parsed::Good(s) = parse("{\"SettingsPlace\": [0, 0, 5, 5]}") else { panic!() };

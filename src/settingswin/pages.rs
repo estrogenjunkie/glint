@@ -45,6 +45,9 @@ pub const UPDATE_AUTOMATICALLY: &str = "Installs a new version as soon as an aut
 /// What "Row size" changes, behind its (i).
 pub const ROW_SIZE: &str = "Only changes spacing.";
 
+/// What "Skin editor layout" changes, behind its (i).
+pub const SKIN_EDITOR_LAYOUT: &str = "Only affects the docked window.";
+
 /// Where the columns picked in Settings show, under "Default columns".
 pub const DEFAULT_COLUMNS: &str = "The same columns show in every folder.";
 
@@ -660,7 +663,14 @@ fn look(f: &Facts) -> Vec<Item> {
             Row::new("Skin", "", None, Ctl::Choice("Skin", skin_choices(f))).long(),
             choice("Theme", "Light/dark mode", None, &[(S("system"), "System"), (S("light"), "Light"), (S("dark"), "Dark")]).radios(),
             Row::new("@SkinEditor", "Skins", None, Ctl::Button("EDIT SKINS\u{2026}".into(), Act::SkinEditor)),
-            choice("SkinsWindow", "Skin editor layout", None, &[(S("compact"), "Compact"), (S("slim"), "Slim"), (S("wide"), "Wide")]).long(),
+            choice(
+                "SkinsWindow",
+                "Skin editor layout",
+                f.info_open.filter(|k| *k == "SkinsWindow").map(|_| SKIN_EDITOR_LAYOUT),
+                &[(S("compact"), "Compact"), (S("slim"), "Slim"), (S("wide"), "Wide")],
+            )
+            .long()
+            .info(),
         ]),
         Item::Heading("Layout"),
         Item::Card(vec![
@@ -968,10 +978,10 @@ mod tests {
         let skin = rows(&items).find(|r| r.key == "Skin").unwrap();
         let Ctl::Choice(_, choices) = &skin.ctl else { panic!() };
         let labels: Vec<&str> = choices.iter().map(|(_, l)| l.as_str()).collect();
-        assert_eq!(labels, ["AMD Radeon", "AMD Radeon (Light)", "NVIDIA", "NVIDIA (Light)", "Chrome", "Gunmetal", "Moss", "Gone (file missing)"]);
-        assert_eq!(choices[0].0, Val::S("amd-radeon"));
-        assert_eq!((&choices[4].0, &choices[5].0), (&Val::S("chrome"), &Val::S("gunmetal")), "a pair, side by side");
-        assert_eq!(choices[6].0, Val::S("file:Moss"));
+        assert_eq!(labels, ["Lilac", "Lilac (Light)", "Chrome", "Moss", "Gone (file missing)"]);
+        assert_eq!(choices[0].0, Val::S("lilac"));
+        assert_eq!((&choices[0].0, &choices[1].0), (&Val::S("lilac"), &Val::S("lilac-light")), "a pair, side by side");
+        assert_eq!(choices[3].0, Val::S("file:Moss"));
         let theme = rows(&items).find(|r| r.key == "Theme").unwrap();
         let Ctl::Choice(_, modes) = &theme.ctl else { panic!() };
         assert_eq!(modes[0], (Val::S("system"), "System".to_string()));
@@ -1096,7 +1106,7 @@ mod tests {
     #[test]
     fn the_i_rows_say_their_words_when_open() {
         let Value::Object(values) = serde_json::to_value(Settings::default()).unwrap() else { panic!() };
-        for (p, key, words) in [(0, "StayRunning", STAY_RUNNING), (0, "WinEAfterQuit", TEMP_WIN_E_FIX), (1, "Size", ROW_SIZE), (ABOUT, "UpdateAutomatically", UPDATE_AUTOMATICALLY)] {
+        for (p, key, words) in [(0, "StayRunning", STAY_RUNNING), (0, "WinEAfterQuit", TEMP_WIN_E_FIX), (1, "Size", ROW_SIZE), (1, "SkinsWindow", SKIN_EDITOR_LAYOUT), (ABOUT, "UpdateAutomatically", UPDATE_AUTOMATICALLY)] {
             let closed = page(p, &facts(&values));
             let row = rows(&closed).find(|r| r.key == key).unwrap_or_else(|| panic!("{key}"));
             assert!(row.info && row.note.is_none(), "{key}");

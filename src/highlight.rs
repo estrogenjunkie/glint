@@ -656,8 +656,8 @@ mod tests {
 
     #[test]
     fn every_skin_gets_colours_that_differ_from_the_plain_text() {
-        for name in ["amd-radeon", "amd-radeon-light", "nvidia", "nvidia-light", "chrome", "gunmetal"] {
-            let theme = crate::skin::built_in_theme(name);
+        let more = crate::skin::MORE.iter().map(|(name, _)| (*name, crate::skin::more_theme(name)));
+        for (name, theme) in ["lilac", "lilac-light", "chrome"].into_iter().map(|id| (id, crate::skin::built_in_theme(id))).chain(more) {
             let plain = theme.text;
             assert_eq!(color(&theme, Kind::Plain, plain), plain);
             for kind in [Kind::Comment, Kind::String, Kind::Keyword] {

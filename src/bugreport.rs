@@ -4,7 +4,7 @@
 //!
 //! Glint 1.0.24-beta.5
 //! Windows 11 24H2 (build 26100.2314)
-//! Skin: AMD Radeon, dark
+//! Skin: Lilac, dark
 //! ...
 
 use serde_json::{Map, Value};
@@ -34,7 +34,7 @@ pub fn text(values: &Map<String, Value>, skins: &[(String, String, String)], m: 
     let skin = if skin_id.starts_with("file:") {
         "their own".to_string()
     } else {
-        skins.iter().find(|(id, _, _)| *id == skin_id).map_or_else(|| if skin_id.is_empty() { "AMD Radeon".to_string() } else { skin_id.clone() }, |(_, name, _)| name.clone())
+        skins.iter().find(|(id, _, _)| *id == skin_id).map_or_else(|| if skin_id.is_empty() { "Lilac".to_string() } else { skin_id.clone() }, |(_, name, _)| name.clone())
     };
     let theme = match s("Theme").as_str() {
         "light" => "light",
@@ -190,13 +190,13 @@ mod tests {
 
     #[test]
     fn the_text_says_the_settings_that_change_behaviour_in_plain_words() {
-        let skins = vec![("gunmetal".to_string(), "Gunmetal".to_string(), String::new())];
-        let v = values(r#"{"Skin":"gunmetal","Theme":"dark","View":"details","SortColumn":7,"SortDescending":true,"CustomSort":true,"Startup":"restore","ShowHidden":true}"#);
+        let skins = vec![("chrome".to_string(), "Chrome".to_string(), String::new())];
+        let v = values(r#"{"Skin":"chrome","Theme":"dark","View":"details","SortColumn":7,"SortDescending":true,"CustomSort":true,"Startup":"restore","ShowHidden":true}"#);
         let t = text(&v, &skins, &machine());
         let lines: Vec<&str> = t.split("\r\n").collect();
         assert_eq!(lines[0], format!("Glint {}", crate::log::VERSION));
         assert!(lines.contains(&"Windows 11 24H2 (build 26100.2314)"), "{t}");
-        assert!(lines.contains(&"Skin: Gunmetal, dark"), "{t}");
+        assert!(lines.contains(&"Skin: Chrome, dark"), "{t}");
         assert!(lines.contains(&"View: Details, sorted by Duration, reversed"), "{t}");
         assert!(lines.contains(&"Sort rules: on, starter rules"), "{t}");
         assert!(lines.contains(&"On startup, open: Previous tabs"), "{t}");
@@ -225,7 +225,7 @@ mod tests {
     fn empty_settings_and_odd_logs_still_give_every_line() {
         let t = text(&Map::new(), &[], &machine());
         assert_eq!(t.split("\r\n").count(), 13, "{t}");
-        assert!(t.contains("Skin: AMD Radeon, as Windows") && t.contains("View: Details, sorted by Name, normal order") && t.contains("Sort rules: off"), "{t}");
+        assert!(t.contains("Skin: Lilac, as Windows") && t.contains("View: Details, sorted by Name, normal order") && t.contains("Sort rules: off"), "{t}");
         assert_eq!(errors_in(""), (0, None));
         assert_eq!(errors_in("nonsense\n2026-xx\n    at 2026-11-12 16:02:11  Glint"), (0, None));
         assert_eq!(errors_in("2026-11-12 16:02:11  Glint 1  error: a\n"), (1, Some("2026-11-12 16:02".into())));

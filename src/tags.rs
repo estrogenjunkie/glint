@@ -1051,7 +1051,8 @@ mod tests {
     #[test]
     fn every_dot_stands_out_from_what_its_drawn_on() {
         // The built-in skins, light and dark, and a few lists no skin may have yet.
-        let mut themes: Vec<Theme> = ["amd-radeon", "amd-radeon-light", "nvidia", "nvidia-light", "chrome", "gunmetal"].iter().map(|id| crate::skin::built_in_theme(id)).collect();
+        let mut themes: Vec<Theme> = ["lilac", "lilac-light", "chrome"].iter().map(|id| crate::skin::built_in_theme(id)).collect();
+        themes.extend(crate::skin::MORE.iter().map(|(name, _)| crate::skin::more_theme(name)));
         for back in [0xffffff, 0x000000, 0x808080, 0xfff59d, 0x0b2a6f, 0x1e88e5] {
             let mut t = Theme::dark();
             t.panel = Color::hex(back);

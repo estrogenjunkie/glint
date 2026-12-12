@@ -1,0 +1,53 @@
+// A Glint skin. Open Skins in Glint and press GUIDE to see how skins are written.
+
+name: Lilac (Light)
+description: Soft light grey with a violet accent
+dark: false
+twin: Lilac
+
+// Colours
+accent: #7c4ddb
+accent-text: #ffffff
+background: #efedf3
+title-bar: background
+toolbar: #f6f5f9
+panel: #fefdff
+sidebar: background
+status-bar: background
+input: panel
+button: #e4e0ec
+button-hover: #d9d4e3
+text: #1d1a24
+text-bright: #1d1a24
+muted: #645e70
+disabled: #b9b4c3
+selection: accent 14%
+selection-edge: accent
+hover: #f4f2f8
+tool-hover: #e4e0ec
+tool-pressed: #d9d4e3
+path-hover: #ece9f2
+line: #e0dce8
+scrollbar: #c8c2d3
+scrollbar-hover: #aaa3b8
+usage-bar: #d9d4e3
+logo: accent
+logo-letters: accent-text
+tab-line: accent
+toolbar-line: line
+caption-hover: button-hover
+caption-pressed: button-hover 70%
+close-hover: #c42b1c
+menus: light
+
+// Shapes and text
+shape: rounded
+slant: 0
+path-slant: 0
+radius: 6
+row-height: 28
+tab-line-width: 2
+toolbar-line-width: 1
+font: Segoe UI Variable Text, Segoe UI
+font-size: 9pt
+logo-style: none

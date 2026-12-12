@@ -27,25 +27,25 @@
 //!   how far things lean, how round corners are), the row height, the font and its size, a word for
 //!   the logo (without one, the title bars show the chrome wordmark: logo.rs), and the styles of
 //!   the buttons, caption buttons, tabs, sidebar and scrollbars.
-//! - Whatever a skin leaves out comes from AMD Radeon (a dark skin) or AMD Radeon (Light) (a light
-//!   one), so a skin can be three lines. Colours that came later than those two skins follow an
+//! - Whatever a skin leaves out comes from the base skin (`skins/base-dark.glint` for a dark skin,
+//!   `skins/base-light.glint` for a light one: AMD Radeon's values, not listed as skins), so a skin can be three lines. Colours that came later than those two skins follow an
 //!   older colour when left out ([`DERIVED`]), so a skin made before them looks as it always did.
 //!   A line Glint doesn't understand is skipped with a note (the customiser shows them); nothing in
 //!   a skin can stop Glint from starting.
 //!
-//! **Where skins are.** The built-in ones (AMD Radeon, NVIDIA and their "(Light)" versions, Chrome
-//! and Gunmetal) are compiled into glint.exe from `skins/*.glint`, in the same format. A person's
+//! **Where skins are.** The built-in ones (Lilac, Lilac (Light) and Chrome) are compiled into glint.exe from `skins/*.glint`, in the same format. A person's
 //! own skins are `*.glint` files in the `skins` folder of the config folder (settings.rs), made by
 //! the customiser (skinwin.rs), imported with its IMPORT… (which brings the skin's picture and its
 //! light or dark other half too, see `prepare_import`) or put there by hand. Newer looks (the
 //! Windows 2000, 98, XP and 7 skins) are such files, shared on their own rather than built in; the
 //! drawing they switch on (`era`, `icons` and the rest) is Glint's. Ids in settings.json:
-//! `amd-radeon`, `amd-radeon-light`, `nvidia`, `nvidia-light`, `chrome`, `gunmetal`, and
-//! `file:<file name without .glint>`.
+//! `lilac`, `lilac-light`, `chrome`, and `file:<file name without .glint>`. AMD Radeon, NVIDIA
+//! (each with its light version) and Gunmetal were built in until 26.12: they are files in
+//! `more-skins` now, and their old ids read as Lilac (`id_or_default`).
 //!
 //! **Light and dark.** A skin's light version is the skin with the same name and " (Light)" after
 //! it (and `dark: false`); the light/dark choice picks between the two (`Library::twin`). Two skins
-//! whose names don't match name each other with `twin` (Chrome and Gunmetal).
+//! whose names don't match name each other with `twin` (Chrome and the Gunmetal file).
 //!
 //! **Fast.** A skin is read into a `Theme` (plain colours and sizes) once, when it's picked or its
 //! text changes; drawing never looks at the text.
@@ -88,8 +88,15 @@ use crate::sortrecipe;
 use crate::theme::{size, ButtonStyle, CaptionStyle, Color, Era, IconSet, Paint, Shape, SidebarStyle, Stop, TabStyle, Theme, WallpaperArea, WallpaperFit, MAX_STOPS};
 
 /// The skin Glint starts with, and its light version.
-pub const DEFAULT: &str = "amd-radeon";
-pub const DEFAULT_LIGHT: &str = "amd-radeon-light";
+pub const DEFAULT: &str = "lilac";
+pub const DEFAULT_LIGHT: &str = "lilac-light";
+/// Built-in skins that are no longer built in (AMD Radeon, NVIDIA and Gunmetal are files to
+/// download now): settings.json naming one gets Lilac, light or dark as the old one was.
+const RETIRED: [(&str, bool); 5] = [("amd-radeon", true), ("amd-radeon-light", false), ("nvidia", true), ("nvidia-light", false), ("gunmetal", true)];
+/// What a dark or a light skin leaves out comes from these (AMD Radeon's values, which every skin
+/// has always been made on). Not listed as skins.
+const BASE_DARK: &str = include_str!("../skins/base-dark.glint");
+const BASE_LIGHT: &str = include_str!("../skins/base-light.glint");
 /// The folder in the config folder that holds a person's own skins, and their files' extension.
 pub const FOLDER: &str = "skins";
 pub const EXTENSION: &str = "glint";
@@ -104,14 +111,43 @@ pub const EVENT_LISTED: usize = 1;
 pub const EVENT_WRITTEN: usize = 2;
 
 /// The built-in skins, in the order they're listed (each light or dark pair together): id and text.
-const BUILT_IN: [(&str, &str); 6] = [
-    (DEFAULT, include_str!("../skins/amd-radeon.glint")),
-    (DEFAULT_LIGHT, include_str!("../skins/amd-radeon-light.glint")),
-    ("nvidia", include_str!("../skins/nvidia.glint")),
-    ("nvidia-light", include_str!("../skins/nvidia-light.glint")),
+const BUILT_IN: [(&str, &str); 3] = [
+    (DEFAULT, include_str!("../skins/lilac.glint")),
+    (DEFAULT_LIGHT, include_str!("../skins/lilac-light.glint")),
     ("chrome", include_str!("../skins/chrome.glint")),
-    ("gunmetal", include_str!("../skins/gunmetal.glint")),
 ];
+
+/// The skins that were built in until 26.12 and are files to download now (`more-skins`), by name:
+/// tests check them as they check the built-in ones.
+#[cfg(test)]
+pub const MORE: [(&str, &str); 5] = [
+    ("AMD Radeon", include_str!("../more-skins/AMD Radeon.glint")),
+    ("AMD Radeon (Light)", include_str!("../more-skins/AMD Radeon (Light).glint")),
+    ("NVIDIA", include_str!("../more-skins/NVIDIA.glint")),
+    ("NVIDIA (Light)", include_str!("../more-skins/NVIDIA (Light).glint")),
+    ("Gunmetal", include_str!("../more-skins/Gunmetal.glint")),
+];
+
+/// The look of one of [`MORE`], by name.
+#[cfg(test)]
+pub fn more_theme(name: &str) -> Theme {
+    parse(MORE.iter().find(|(n, _)| *n == name).expect("one of MORE").1, name).theme
+}
+
+/// The base text for a dark or a light skin.
+fn base_text(dark: bool) -> &'static str {
+    if dark {
+        BASE_DARK
+    } else {
+        BASE_LIGHT
+    }
+}
+
+/// The base skin's own look, light or dark (what a skin of three lines is made on).
+pub fn base_theme(dark: bool) -> Theme {
+    static THEMES: OnceLock<[Theme; 2]> = OnceLock::new();
+    THEMES.get_or_init(|| [parse(BASE_LIGHT, "Base").theme, parse(BASE_DARK, "Base").theme])[dark as usize].clone()
+}
 
 /// The first line of every built-in skin, and of a new skin or a copy.
 pub const HEADER: &str = "// A Glint skin. Open Skins in Glint and press GUIDE to see how skins are written.";
@@ -839,7 +875,7 @@ fn parse_in(text: &str, fallback_name: &str, dir: Option<&Path>) -> Parsed {
             text: format!("A dark skin called \u{201c}{}\u{201d} isn't {}'s light version: set dark: false, or take \u{201c}(Light)\u{201d} off its name.", name.trim(), base_name(name)),
         });
     }
-    let base_text = BUILT_IN.iter().find(|(id, _)| *id == if dark { DEFAULT } else { DEFAULT_LIGHT }).map_or("", |(_, t)| t);
+    let base_text = base_text(dark);
     let base: HashMap<String, String> = read_lines(base_text, &mut Vec::new()).into_iter().map(|l| (l.key, l.value)).collect();
 
     let mut r = Resolver { base: base.clone(), own: own.clone(), done: HashMap::new(), busy: HashSet::new(), notes: &mut notes };
@@ -1280,13 +1316,14 @@ fn parse_in(text: &str, fallback_name: &str, dir: Option<&Path>) -> Parsed {
         "none" | "no" | "off" => Some(crate::settings::LogoStyle::None),
         _ => None,
     };
-    let (mine, theirs) = value("logo-style");
-    theme.logo_own = match mine {
+    // Only the skin's own line counts: the built-in skins hide the logo, and a skin of the
+    // person's that doesn't say still follows the "Logo" setting.
+    theme.logo_own = match own.get("logo-style").cloned() {
         Some((v, line)) => logo_of(&v).or_else(|| {
             notes.push(Note { line, text: format!("logo-style is box, chrome, caps or none (not \u{201c}{v}\u{201d}).") });
             None
         }),
-        None => theirs.as_deref().and_then(logo_of),
+        None => None,
     };
     if let Some(own) = theme.logo_own {
         theme.logo_style = own;
@@ -1482,7 +1519,7 @@ pub fn colours_of(text: &str) -> Vec<(Paint, Option<String>)> {
         }
     }
     let dark = own.get("dark").and_then(|(v, _)| yes_no(v)).unwrap_or_else(|| guess_dark(&own));
-    let base_text = BUILT_IN.iter().find(|(id, _)| *id == if dark { DEFAULT } else { DEFAULT_LIGHT }).map_or("", |(_, t)| t);
+    let base_text = base_text(dark);
     let base: HashMap<String, String> = read_lines(base_text, &mut Vec::new()).into_iter().map(|l| (l.key, l.value)).collect();
     let written: Vec<Option<String>> = COLOURS
         .iter()
@@ -1598,6 +1635,8 @@ pub fn id_or_default(id: &str) -> String {
     let t = id.trim();
     if t.is_empty() {
         DEFAULT.to_string()
+    } else if let Some((_, dark)) = RETIRED.iter().find(|(r, _)| *r == t) {
+        (if *dark { DEFAULT } else { DEFAULT_LIGHT }).to_string()
     } else {
         t.to_string()
     }
@@ -1778,7 +1817,7 @@ impl Library {
         self.entries.iter().find(|o| o.dark == dark && named(e, &o.twin)).map_or_else(|| e.id.clone(), |o| o.id.clone())
     }
 
-    /// The look of skin `id`; a skin that isn't there (its file was deleted) looks like AMD Radeon,
+    /// The look of skin `id`; a skin that isn't there (its file was deleted) looks like Lilac,
     /// light or dark as `dark` says.
     pub fn theme(&self, id: &str, dark: bool) -> Theme {
         match self.find(id) {
@@ -3176,12 +3215,22 @@ mod tests {
 
     #[test]
     fn the_built_in_skins_read_cleanly_with_their_colours() {
-        for (id, text) in BUILT_IN {
+        for (id, text) in BUILT_IN.into_iter().chain(MORE).chain([("base-dark", BASE_DARK), ("base-light", BASE_LIGHT)]) {
             let p = parse(text, id);
             assert!(p.notes.is_empty(), "{id}: {:?}", p.notes);
         }
-        // AMD Radeon: layered charcoal, one red accent, slanted; and its light version.
-        let dark = built_in_theme(DEFAULT);
+        // Lilac is the default, dark and light, rounded, with no logo.
+        let (lilac, lilac_light) = (built_in_theme(DEFAULT), built_in_theme(DEFAULT_LIGHT));
+        assert!(lilac.dark && !lilac_light.dark);
+        assert_eq!((lilac.accent, lilac_light.accent), (Color::hex(0xa78bfa), Color::hex(0x7c4ddb)));
+        assert_eq!((lilac.shape, lilac_light.shape), (Shape::Rounded, Shape::Rounded));
+        for id in ["lilac", "lilac-light", "chrome"] {
+            assert_eq!(built_in_theme(id).logo_style, crate::settings::LogoStyle::None, "{id}");
+        }
+        // A skin id that isn't built in looks like Lilac.
+        assert_eq!(built_in_theme("amd-radeon"), lilac);
+        // The base (AMD Radeon's values): layered charcoal, one red accent, slanted; and its light version.
+        let dark = base_theme(true);
         assert!(dark.dark && dark.menus_dark);
         assert_eq!(dark.window, Color::hex(0x0e0e10));
         assert_eq!(dark.titlebar, dark.window);
@@ -3193,13 +3242,13 @@ mod tests {
         assert_eq!((dark.shape, dark.slant, dark.path_slant, dark.row_h), (Shape::Slanted, 8.0, 6.0, 28.0));
         assert_eq!((dark.tab_line_w, dark.toolbar_line_w, dark.font_size), (3.0, 2.0, 12.0));
         assert_eq!(dark.font, "Segoe UI Variable Text, Segoe UI");
-        let light = built_in_theme(DEFAULT_LIGHT);
+        let light = base_theme(false);
         assert!(!light.dark && !light.menus_dark);
         assert_eq!(light.input, Color::hex(0xffffff));
         assert!((light.accent_tint.a - 0.12).abs() < 1e-6);
         assert!((light.caption_pressed.a - 0.7).abs() < 1e-6);
         // NVIDIA: near-black, green, square.
-        let nv = built_in_theme("nvidia");
+        let nv = more_theme("NVIDIA");
         assert_eq!((nv.accent, nv.window, nv.shape), (Color::hex(0x76b900), Color::hex(0x0f0f0f), Shape::Straight));
         assert_eq!(nv.lean(8.0), 0.0);
         assert_eq!(nv.path_lean(), 0.0);
@@ -3235,9 +3284,23 @@ logo-style: box
         assert_eq!(p.theme.logo_paint.base(), Color::hex(0x3a7d44));
     }
 
+    /// The built-in skins show no logo; a skin of the person's without a `logo-style` line
+    /// doesn't take that from AMD Radeon, it follows the "Logo" setting.
+    #[test]
+    fn built_in_skins_hide_the_logo() {
+        use crate::settings::LogoStyle;
+        for (id, _) in BUILT_IN {
+            let t = built_in_theme(id);
+            assert_eq!((t.logo_own, t.logo_style), (Some(LogoStyle::None), LogoStyle::None), "{id}");
+        }
+        for text in ["name: Moss\n", "name: Moss (Light)\ndark: false\n"] {
+            assert_eq!(parse(text, "x").theme.logo_own, None, "{text:?}");
+        }
+    }
+
     #[test]
     fn the_logo_is_the_glint_box_unless_a_skin_names_another_word() {
-        // The built-in skins have no word of their own: every one shows GLINT in its box.
+        // The built-in skins have no word of their own: GLINT, if their box is shown.
         for (id, text) in BUILT_IN {
             assert_eq!(value_in(text, "logo-text"), None, "{id}");
             let t = built_in_theme(id);
@@ -3419,18 +3482,19 @@ logo-style: box
         let twice = with_value("accent: #111111\naccent: #222222\n", "accent", "#333333");
         assert_eq!(twice, "accent: #111111\r\naccent: #333333\r\n");
         // A copy gets its own name and a new note at the top.
-        let copy = copy_text(BUILT_IN[2].1, "My skin", "NVIDIA");
+        let copy = copy_text(BUILT_IN[1].1, "My skin", "Lilac (Light)");
         let p = parse(&copy, "x");
         assert_eq!(p.name, "My skin");
         assert!(p.notes.is_empty(), "{:?}", p.notes);
-        assert_eq!(p.theme, built_in_theme("nvidia"));
+        assert_eq!(p.theme, built_in_theme("lilac-light"));
         assert!(copy.starts_with(HEADER));
     }
 
     #[test]
     fn the_built_in_skins_are_written_the_same_way() {
         // The same first line, the same lines about the skin, the same headings: only values differ.
-        for (id, text) in BUILT_IN {
+        // The ones to download too.
+        for (id, text) in BUILT_IN.into_iter().chain(MORE) {
             let lines: Vec<&str> = text.lines().collect();
             assert_eq!(lines[..2], [HEADER, ""], "{id}");
             let keys: Vec<&str> = lines[2..6].iter().map(|l| l.split(':').next().unwrap_or("")).collect();
@@ -3445,24 +3509,28 @@ logo-style: box
         let mut lib = Library::new();
         assert_eq!(lib.twin(DEFAULT, false), DEFAULT_LIGHT);
         assert_eq!(lib.twin(DEFAULT_LIGHT, true), DEFAULT);
-        assert_eq!(lib.twin("nvidia", false), "nvidia-light");
-        assert_eq!(lib.twin("nvidia-light", false), "nvidia-light");
+        assert_eq!(lib.twin(DEFAULT_LIGHT, false), DEFAULT_LIGHT);
         assert_eq!(lib.twin("file:gone", true), "file:gone");
         // The person's own: by name, only among their own.
         let own = vec![
             Entry::new("file:Moss".into(), "name: Moss\ndark: true\n".into(), Some(PathBuf::from("C:\\s\\Moss.glint")), "Moss"),
             Entry::new("file:moss light".into(), "name: Moss (Light)\ndark: false\n".into(), Some(PathBuf::from("C:\\s\\moss light.glint")), "x"),
             Entry::new("file:Alone".into(), "name: Alone\n".into(), Some(PathBuf::from("C:\\s\\Alone.glint")), "Alone"),
-            Entry::new("file:fake".into(), "name: NVIDIA (Light)\ndark: false\n".into(), Some(PathBuf::from("C:\\s\\fake.glint")), "x"),
+            Entry::new("file:fake".into(), "name: Lilac (Light)\ndark: false\n".into(), Some(PathBuf::from("C:\\s\\fake.glint")), "x"),
+            // Downloaded AMD Radeon files pair up as they did when built in.
+            Entry::new("file:AMD Radeon".into(), MORE[0].1.into(), Some(PathBuf::from("C:\\s\\AMD Radeon.glint")), "AMD Radeon"),
+            Entry::new("file:AMD Radeon (Light)".into(), MORE[1].1.into(), Some(PathBuf::from("C:\\s\\AMD Radeon (Light).glint")), "AMD Radeon (Light)"),
         ];
         lib.take_own(own);
         assert_eq!(lib.twin("file:Moss", false), "file:moss light");
         assert_eq!(lib.twin("file:moss light", true), "file:Moss");
         assert_eq!(lib.twin("file:Alone", false), "file:Alone");
-        assert_eq!(lib.twin("nvidia", false), "nvidia-light", "a built-in pairs with a built-in");
+        assert_eq!(lib.twin(DEFAULT, false), DEFAULT_LIGHT, "a built-in pairs with a built-in");
+        assert_eq!(lib.twin("file:AMD Radeon", false), "file:AMD Radeon (Light)");
+        assert_eq!(lib.twin("file:AMD Radeon (Light)", true), "file:AMD Radeon");
         // Built-ins first, then the person's by name.
         let names: Vec<String> = lib.names().into_iter().map(|(_, n)| n).collect();
-        assert_eq!(names, ["AMD Radeon", "AMD Radeon (Light)", "NVIDIA", "NVIDIA (Light)", "Chrome", "Gunmetal", "Alone", "Moss", "Moss (Light)", "NVIDIA (Light)"]);
+        assert_eq!(names, ["Lilac", "Lilac (Light)", "Chrome", "Alone", "AMD Radeon", "AMD Radeon (Light)", "Lilac (Light)", "Moss", "Moss (Light)"]);
         assert_eq!(lib.free_name("Moss"), "Moss 2");
         assert_eq!(lib.free_name("New"), "New");
     }
@@ -3471,7 +3539,8 @@ logo-style: box
     fn ids_and_file_names() {
         assert_eq!(id_or_default(""), DEFAULT);
         assert_eq!(id_or_default(" "), DEFAULT);
-        assert_eq!(id_or_default("nvidia"), "nvidia");
+        assert_eq!(id_or_default("chrome"), "chrome");
+        assert_eq!((id_or_default("nvidia"), id_or_default("amd-radeon-light")), (DEFAULT.to_string(), DEFAULT_LIGHT.to_string()), "no longer built in");
         assert_eq!(id_or_default("file:Mine"), "file:Mine");
         assert_eq!(file_stem("My: skin?"), "My skin");
         assert_eq!(file_stem(" ..con "), "con skin");
@@ -3598,15 +3667,18 @@ logo-style: box
 
     #[test]
     fn the_older_skins_look_exactly_as_they_did() {
-        // As the four skins read before gradients, the new colours and the styles existed.
+        // As the four skins read before gradients, the new colours and the styles existed (they are
+        // files to download now; the base is AMD Radeon's values).
         let before = [
-            ("amd-radeon", "true #0e0e10 #0e0e10 #151517 #1b1b1e #0e0e10 #0e0e10 #0e0e10 #232327 #2c2c31 #e8e8ea #ffffff #8d8d96 #4a4a50 #e3262d #e3262d29 #e3262d #ffffff #202024 #232327 #2c2c31 #1b1b1e #2a2a2f #3a3a40 #4d4d55 #2a2a2f #e3262d #ffffff #e3262d #e3262d #232327 #2c2c31 #e3262d Slanted true 8 6 6 28 3 2 Segoe UI Variable Text, Segoe UI 12"),
-            ("amd-radeon-light", "false #e9e9ec #e9e9ec #f5f5f7 #ffffff #e9e9ec #e9e9ec #ffffff #e6e6ea #dcdce1 #1d1d1f #1d1d1f #6b6b73 #b8b8be #e3262d #e3262d1f #e3262d #ffffff #f3f3f5 #e6e6ea #dcdce1 #ededf0 #e0e0e4 #c6c6cc #a9a9b0 #dcdce1 #e3262d #ffffff #e3262d #e3262d #dcdce1 #dcdce1b3 #e3262d Slanted false 8 6 6 28 3 2 Segoe UI Variable Text, Segoe UI 12"),
-            ("nvidia", "true #0f0f0f #0f0f0f #1a1a1a #222222 #0f0f0f #0f0f0f #0f0f0f #2b2b2b #363636 #ffffff #ffffff #a3a3a3 #505050 #76b900 #76b90033 #76b900 #0f0f0f #2a2a2a #2b2b2b #363636 #222222 #333333 #3d3d3d #575757 #333333 #76b900 #0f0f0f #76b900 #2b2b2b #2b2b2b #363636 #76b900 Straight true 0 0 2 28 3 1 NVIDIA Sans, Segoe UI Variable Text, Segoe UI 12"),
-            ("nvidia-light", "false #e6e6e6 #e6e6e6 #f4f4f4 #ffffff #e6e6e6 #e6e6e6 #ffffff #e2e2e2 #d4d4d4 #1a1a1a #000000 #666666 #b3b3b3 #76b900 #76b9002e #76b900 #0f0f0f #f0f0f0 #e2e2e2 #d4d4d4 #ececec #dcdcdc #c4c4c4 #a6a6a6 #d4d4d4 #76b900 #0f0f0f #76b900 #dcdcdc #d4d4d4 #d4d4d4b3 #76b900 Straight false 0 0 2 28 3 1 NVIDIA Sans, Segoe UI Variable Text, Segoe UI 12"),
+            ("AMD Radeon", "true #0e0e10 #0e0e10 #151517 #1b1b1e #0e0e10 #0e0e10 #0e0e10 #232327 #2c2c31 #e8e8ea #ffffff #8d8d96 #4a4a50 #e3262d #e3262d29 #e3262d #ffffff #202024 #232327 #2c2c31 #1b1b1e #2a2a2f #3a3a40 #4d4d55 #2a2a2f #e3262d #ffffff #e3262d #e3262d #232327 #2c2c31 #e3262d Slanted true 8 6 6 28 3 2 Segoe UI Variable Text, Segoe UI 12"),
+            ("AMD Radeon (Light)", "false #e9e9ec #e9e9ec #f5f5f7 #ffffff #e9e9ec #e9e9ec #ffffff #e6e6ea #dcdce1 #1d1d1f #1d1d1f #6b6b73 #b8b8be #e3262d #e3262d1f #e3262d #ffffff #f3f3f5 #e6e6ea #dcdce1 #ededf0 #e0e0e4 #c6c6cc #a9a9b0 #dcdce1 #e3262d #ffffff #e3262d #e3262d #dcdce1 #dcdce1b3 #e3262d Slanted false 8 6 6 28 3 2 Segoe UI Variable Text, Segoe UI 12"),
+            ("NVIDIA", "true #0f0f0f #0f0f0f #1a1a1a #222222 #0f0f0f #0f0f0f #0f0f0f #2b2b2b #363636 #ffffff #ffffff #a3a3a3 #505050 #76b900 #76b90033 #76b900 #0f0f0f #2a2a2a #2b2b2b #363636 #222222 #333333 #3d3d3d #575757 #333333 #76b900 #0f0f0f #76b900 #2b2b2b #2b2b2b #363636 #76b900 Straight true 0 0 2 28 3 1 NVIDIA Sans, Segoe UI Variable Text, Segoe UI 12"),
+            ("NVIDIA (Light)", "false #e6e6e6 #e6e6e6 #f4f4f4 #ffffff #e6e6e6 #e6e6e6 #ffffff #e2e2e2 #d4d4d4 #1a1a1a #000000 #666666 #b3b3b3 #76b900 #76b9002e #76b900 #0f0f0f #f0f0f0 #e2e2e2 #d4d4d4 #ececec #dcdcdc #c4c4c4 #a6a6a6 #d4d4d4 #76b900 #0f0f0f #76b900 #dcdcdc #d4d4d4 #d4d4d4b3 #76b900 Straight false 0 0 2 28 3 1 NVIDIA Sans, Segoe UI Variable Text, Segoe UI 12"),
         ];
+        assert_eq!(old_fields(&base_theme(true)), before[0].1, "the dark base");
+        assert_eq!(old_fields(&base_theme(false)), before[1].1, "the light base");
         for (id, want) in before {
-            let t = built_in_theme(id);
+            let t = more_theme(id);
             assert_eq!(old_fields(&t), want, "{id}");
             // Every surface is its old colour, flat.
             for (paint, colour) in [
@@ -3648,8 +3720,9 @@ logo-style: box
             assert!(t.bevel_highlight.a == 0.0 && t.bevel_light.a == 0.0 && t.bevel_shadow.a == 0.0 && t.bevel_dark.a == 0.0, "{id}");
             assert_eq!((t.menu.a, t.sidebar_text), (0.0, t.text), "{id}");
         }
-        assert_eq!(Theme::dark(), built_in_theme(DEFAULT));
-        assert_eq!(Theme::light(), built_in_theme(DEFAULT_LIGHT));
+        // The tests' Theme::dark/light are the base, not the default skin (Lilac).
+        assert_eq!((Theme::dark(), Theme::light()), (base_theme(true), base_theme(false)));
+        assert_ne!(Theme::dark(), built_in_theme(DEFAULT));
         // A skin of the person's that names none of the newer things looks like its base skin did.
         let mine = parse("name: Mine\naccent: #3a7d44\ntoolbar: #202020\n", "x").theme;
         assert_eq!((mine.tab_active, mine.usage_fill, mine.logo_paint), (Paint::Flat(Color::hex(0x202020)), Paint::Flat(Color::hex(0x3a7d44)), Paint::Flat(Color::hex(0x3a7d44))));
@@ -3719,7 +3792,7 @@ logo-style: box
         assert!(p.notes[0].text.contains("wobble") && p.notes[0].text.contains("#fdfdfd"), "{}", p.notes[0].text);
         assert_eq!(t.toolbar_paint, Paint::Flat(Color::hex(0xffffff)));
         assert!(p.notes[1].text.contains("5x%"), "{}", p.notes[1].text);
-        assert_eq!(t.panel_paint, built_in_theme(DEFAULT).panel_paint, "no good colour at all: the standard one");
+        assert_eq!(t.panel_paint, base_theme(true).panel_paint, "no good colour at all: the base's");
         assert_eq!(t.hover_paint, Paint::Flat(Color::hex(0xffffff)));
         assert_eq!(stops(t.sidebar_paint).len(), MAX_STOPS, "at most 8 colours, the rest left out");
         // Styles that aren't one of their words are noted too.
@@ -3769,8 +3842,8 @@ logo-style: box
 
     #[test]
     fn chrome_and_gunmetal_are_liquid_chrome_and_a_pair() {
-        for (id, dark) in [("chrome", false), ("gunmetal", true)] {
-            let text = BUILT_IN.iter().find(|(i, _)| *i == id).unwrap().1;
+        let chrome_text = BUILT_IN.iter().find(|(i, _)| *i == "chrome").unwrap().1;
+        for (id, dark, text) in [("chrome", false, chrome_text), ("gunmetal", true, MORE[4].1)] {
             let p = parse(text, id);
             assert!(p.notes.is_empty(), "{id}: {:?}", p.notes);
             let t = p.theme;
@@ -3789,29 +3862,32 @@ logo-style: box
         let lib = Library::new();
         let chrome = lib.find("chrome").unwrap();
         assert_eq!((chrome.name.as_str(), chrome.description.as_str()), ("Chrome", "Year 2000 chrome: shiny silver-blue, liquid buttons"));
-        let gunmetal = lib.find("gunmetal").unwrap();
+        let gunmetal = parse(MORE[4].1, "x");
         assert_eq!((gunmetal.name.as_str(), gunmetal.description.as_str()), ("Gunmetal", "Year 2000 chrome in dark gunmetal, liquid buttons"));
     }
 
     #[test]
     fn twins_named_in_the_skin_pair_up() {
         let mut lib = Library::new();
-        assert_eq!(lib.twin("chrome", true), "gunmetal");
-        assert_eq!(lib.twin("gunmetal", false), "chrome");
+        assert_eq!(lib.twin("chrome", true), "chrome", "Gunmetal isn't built in");
         assert_eq!(lib.twin("chrome", false), "chrome");
+        // Gunmetal downloaded into the skins folder is Chrome's dark side again.
+        lib.add_for_tests("file:Gunmetal", MORE[4].1);
+        assert_eq!(lib.twin("chrome", true), "file:Gunmetal");
+        assert_eq!(lib.twin("file:Gunmetal", false), "chrome");
         assert_eq!(lib.twin(DEFAULT, false), DEFAULT_LIGHT, "names still pair up");
         // The person's own: by id or by name, and one named by the other half works both ways.
         lib.add_for_tests("file:Dusk", "name: Dusk\ndark: true\ntwin: Morning glow\n");
         lib.add_for_tests("file:Morning glow", "name: Morning glow\ndark: false\n");
         lib.add_for_tests("file:Night", "name: Night\ndark: true\ntwin: chrome\n");
-        lib.add_for_tests("file:Wrong", "name: Wrong\ndark: true\ntwin: gunmetal\n");
+        lib.add_for_tests("file:Wrong", "name: Wrong\ndark: true\ntwin: file:Gunmetal\n");
         assert_eq!(lib.twin("file:Dusk", false), "file:Morning glow");
         assert_eq!(lib.twin("file:Morning glow", true), "file:Dusk");
         assert_eq!(lib.twin("file:Night", false), "chrome");
         assert_eq!(lib.twin("file:Wrong", false), "file:Wrong", "a twin that's dark too isn't the light version");
-        // A light skin of the person's naming NVIDIA doesn't take NVIDIA's light side.
-        lib.add_for_tests("file:Mine light", "name: Mine light\ndark: false\ntwin: NVIDIA\n");
-        assert_eq!(lib.twin("nvidia", false), "nvidia-light");
+        // A light skin of the person's naming Lilac doesn't take Lilac's light side.
+        lib.add_for_tests("file:Mine light", "name: Mine light\ndark: false\ntwin: Lilac\n");
+        assert_eq!(lib.twin(DEFAULT, false), DEFAULT_LIGHT);
         // Names pair up whatever the spaces and capitals, in any letters.
         lib.add_for_tests("file:Moss", "name: Moss\ndark: true\n");
         lib.add_for_tests("file:Moss light", "name: Moss  (Light)\ndark: false\n");
@@ -3823,7 +3899,7 @@ logo-style: box
         assert_eq!(parse("name: Moss (Light)\ndark: true\n", "x").notes.len(), 1);
         assert!(parse("name: Moss (Light)\ndark: false\n", "x").notes.is_empty());
         // A copy is a skin of its own: it doesn't take the original's other half.
-        let copy = copy_text(BUILT_IN[4].1, "My chrome", "Chrome");
+        let copy = copy_text(BUILT_IN[2].1, "My chrome", "Chrome");
         let p = parse(&copy, "x");
         assert!(p.notes.is_empty(), "{:?}", p.notes);
         assert_eq!((p.twin.as_str(), p.name.as_str()), ("", "My chrome"));

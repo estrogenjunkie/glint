@@ -50,3 +50,4 @@ tab-line-width: 3
 toolbar-line-width: 1
 font: NVIDIA Sans, Segoe UI Variable Text, Segoe UI
 font-size: 9pt
+logo-style: none

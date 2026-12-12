@@ -2322,8 +2322,12 @@ impl SkinWindow {
         if now == self.colours_for && self.colours.len() == COLOURS.len() {
             return;
         }
-        // A skin whose file is gone shows as AMD Radeon, light or dark.
-        let text = app.skins.find(&app.settings.skin).map_or_else(|| format!("dark: {}", app.dark), |e| e.text.clone());
+        // A skin whose file is gone shows as Lilac, light or dark (as it looks).
+        let text = app
+            .skins
+            .find(&app.settings.skin)
+            .or_else(|| app.skins.find(if app.dark { skin::DEFAULT } else { skin::DEFAULT_LIGHT }))
+            .map_or_else(|| format!("dark: {}", app.dark), |e| e.text.clone());
         self.colours = shown_colours(&text);
         self.colours_for = now;
     }
@@ -3206,7 +3210,7 @@ impl SkinWindow {
             Some(e) if e.built_in() => "A default skin. Changes go into your own copy.",
             Some(_) if unsaved => "Not saved yet.",
             Some(_) => "",
-            None => "Its file is missing, so AMD Radeon is shown.",
+            None => "Its file is missing, so Lilac is shown.",
         };
         let x = about.x + 12.0;
         let tw = (about.w - 24.0).max(0.0);
@@ -3380,7 +3384,7 @@ impl SkinWindow {
         let note = match entry {
             Some(e) if e.built_in() => "A default skin. Changes go into your own copy.",
             Some(_) => "",
-            None => "Its file is missing, so AMD Radeon is shown.",
+            None => "Its file is missing, so Lilac is shown.",
         };
         let mut line_y = h.y + 46.0;
         if !note.is_empty() {
@@ -3420,7 +3424,7 @@ impl SkinWindow {
         let note = match entry {
             Some(e) if e.built_in() => "A default skin. Changes go into your own copy.",
             Some(_) => "",
-            None => "Its file is missing, so AMD Radeon is shown.",
+            None => "Its file is missing, so Lilac is shown.",
         };
         let (search, skin_box, header) = (self.search_rect(), self.skin_box(), self.header_rect());
         let search_look = self.look_of(Ctl::Search, Part::Main, true);
@@ -4966,7 +4970,7 @@ impl SkinWindow {
             Ctl::Shape => {
                 let Some((shape, word, _)) = SHAPES.get(n) else { return Vec::new() };
                 let mut c = vec![("shape", word.to_string())];
-                // A slant or a corner that would show nothing gets AMD Radeon's.
+                // A slant or a corner that would show nothing gets the base skin's (AMD Radeon's values).
                 if *shape == Shape::Slanted && t.slant < 1.0 {
                     c.push(("slant", "8".into()));
                     c.push(("path-slant", "6".into()));
@@ -5181,7 +5185,7 @@ impl SkinWindow {
             Btn::Undo => self.undo_step(app, false),
             Btn::Redo => self.undo_step(app, true),
             Btn::New => {
-                // A new skin starts as AMD Radeon, light or dark as Glint is now.
+                // A new skin starts as Lilac, light or dark as Glint is now.
                 let base = if app.dark { skin::DEFAULT } else { skin::DEFAULT_LIGHT };
                 let Some(from) = app.skins.find(base).cloned() else { return Vec::new() };
                 let name = app.skins.free_name("My skin");
@@ -5343,7 +5347,7 @@ impl SkinWindow {
                 self.undo.retain(|s| s.0 != id);
                 self.redo.retain(|s| s.0 != id);
                 let recycled = app.skins.delete(&id);
-                // Glint goes back to AMD Radeon (light or dark as it was).
+                // Glint goes back to Lilac (light or dark as it was).
                 if app.settings.skin == id {
                     app.pick_skin(if dark { skin::DEFAULT } else { skin::DEFAULT_LIGHT });
                 }
@@ -5922,7 +5926,7 @@ fn found_by(title: &str, typed: &str) -> bool {
 fn slant_label(v: f32) -> String {
     match v {
         x if x < 0.5 => "0 (upright)".into(),
-        x if (x - 8.0).abs() < 0.01 => "8 (AMD Radeon)".into(),
+        x if (x - 8.0).abs() < 0.01 => "8 (standard)".into(),
         x => number(x),
     }
 }
@@ -5984,7 +5988,7 @@ mod tests {
         assert_eq!(number(8.0), "8");
         assert_eq!(number(10.5), "10.5");
         assert_eq!(slant_label(0.0), "0 (upright)");
-        assert_eq!(slant_label(8.0), "8 (AMD Radeon)");
+        assert_eq!(slant_label(8.0), "8 (standard)");
         assert_eq!(row_label(28.0), "28 (standard)");
         assert_eq!(size_label(9.0), "9 pt (standard)");
         assert_eq!(size_label(10.5), "10.5 pt");

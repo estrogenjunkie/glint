@@ -1,5 +1,11 @@
 # Changelog
 
+## 26.12.3 · 12/12/2026 19:08
+
+- Added Lilac skin, now the default
+- Changed AMD Radeon, NVIDIA and Gunmetal skins to separate downloads
+- Removed Glint logo from the built-in skins
+
 ## 26.12.2 · 04/12/2026 09:04
 
 - Added font preview when selecting fonts
