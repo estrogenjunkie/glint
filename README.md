@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/estrogenjunkie/glint/releases/latest"><img src="https://img.shields.io/github/v/release/estrogenjunkie/glint?label=version" alt="Latest version"></a>
   <a href="https://github.com/estrogenjunkie/glint/releases"><img src="https://img.shields.io/github/downloads/estrogenjunkie/glint/total" alt="Downloads"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/estrogenjunkie/glint" alt="Licence"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-PolyForm%20Noncommercial-blue" alt="Licence"></a>
 </p>
 
 <p align="center">
@@ -263,5 +263,8 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 Bug reports and ideas are welcome in [Issues](https://github.com/estrogenjunkie/glint/issues).
 
-[MIT](LICENSE). Glint is not affiliated with AMD, NVIDIA or Google. Some skins are inspired by
+Free for personal and other non-commercial use under [PolyForm Noncommercial 1.0.0](LICENSE).
+Versions up to 26.12.3 were released under MIT.
+
+Glint is not affiliated with AMD, NVIDIA or Google. Some skins are inspired by
 their designs.
