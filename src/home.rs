@@ -482,7 +482,7 @@ fn paint_era_spot(r: &mut Renderer, theme: &Theme, home: &Home, spot: Spot, b: R
 }
 
 /// ˅ when open, › when folded.
-fn chevron(r: &mut Renderer, c: Point, open: bool, color: crate::theme::Color) {
+pub(crate) fn chevron(r: &mut Renderer, c: Point, open: bool, color: crate::theme::Color) {
     let points = if open {
         [Point::new(c.x - 4.0, c.y - 2.0), Point::new(c.x, c.y + 2.0), Point::new(c.x + 4.0, c.y - 2.0)]
     } else {

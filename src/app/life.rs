@@ -66,6 +66,7 @@ impl AppState {
                 let mut tab = self.make_tab(saved.path.clone());
                 tab.sort = settings::sort_key(saved.sort_column);
                 tab.descending = saved.sort_descending;
+                tab.group_by = saved.group;
                 self.tabs.push(tab);
             }
             if self.tabs.is_empty() {

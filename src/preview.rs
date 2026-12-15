@@ -253,6 +253,8 @@ pub struct PreviewPane {
     video_key: String,
     /// The video on screen couldn't be played.
     video_failed: bool,
+    /// This paint found the video playing: it's repainted at Settings' frame rate (`paint`).
+    video_fast: bool,
     /// Videos' volume (0 to 1, read from the settings at first) and mute.
     volume: Option<f32>,
     muted: bool,
@@ -296,6 +298,7 @@ impl PreviewPane {
             video: None,
             video_key: String::new(),
             video_failed: false,
+            video_fast: false,
             volume: None,
             muted: false,
             dragging: None,
@@ -469,6 +472,7 @@ impl PreviewPane {
         let view = self.view_rect();
         self.shown = Some(Shown { view, picture: None, text: None, controls: None });
         let mut wake: Option<u64> = None;
+        self.video_fast = false;
         match &one {
             None => {
                 r.text("Select a file to preview it", view, &TextStyle::new(theme.muted).align(Align::Center));
@@ -478,7 +482,10 @@ impl PreviewPane {
         self.paint_bar(r, theme, app, one.as_ref());
         r.pop_clip();
         // A GIF's next frame, or the video's: the window is repainted then.
+        // A video playing at 60, 120 or 240 fps (Settings) needs a finer clock than a window timer.
+        let us = video::frame_us(app.settings.video_fps);
         match wake {
+            Some(_) if self.video_fast && us < video::FRAME_MS * 1000 => video::pace(self.hwnd, us),
             Some(ms) => video::wake_in(self.hwnd, ms.min(60_000) as u32),
             None => video::stop_waking(self.hwnd),
         }
@@ -655,6 +662,8 @@ impl PreviewPane {
             let px = (area.w.max(area.h) * s) as u32;
             if v.tick(px.clamp(64, r.max_bitmap_size().min(4096))) {
                 wake = Some(video::FRAME_MS as u64);
+                // While it plays, at the frame rate picked in Settings (see `paint`).
+                self.video_fast = v.is_playing();
             }
             if v.failed() {
                 self.video_failed = true;

@@ -275,7 +275,7 @@ pub fn want(list: u32, folder: &str, screen: Vec<Ask>, rest: Vec<Ask>, restart: 
     let work = !w.screen.is_empty() || !w.rest.is_empty();
     if work && !s.running {
         s.running = true;
-        if !shell::background("picture sizes and lengths", work_through) {
+        if !shell::quiet_background("picture sizes and lengths", work_through) {
             // No thread to be had right now: what is on screen is asked for again next frame.
             s.running = false;
             s.wishes.retain(|w| w.list != list);

@@ -291,7 +291,7 @@ impl Clock {
     }
 
     /// The local day (days since 1 January 1601, a Monday).
-    fn day(&self, t: u64) -> i64 {
+    pub(crate) fn day(&self, t: u64) -> i64 {
         (t as i64 + self.offset_at(t)).div_euclid(DAY)
     }
 
@@ -315,7 +315,7 @@ impl Clock {
 }
 
 /// The year and month of a day counted from 1 January 1601.
-fn year_month(day1601: i64) -> (i64, i64) {
+pub(crate) fn year_month(day1601: i64) -> (i64, i64) {
     // Days since 1 March of year 0 (the usual civil-calendar trick), from days since 1970.
     let z = day1601 - 134_774 + 719_468;
     let era = z.div_euclid(146_097);
@@ -2791,15 +2791,6 @@ in Downloads (
 # folder's rules opens that folder with large icons.
 ";
 
-/// "Start from…": ready-made sort orders (name, text).
-pub const PRESETS: &[(&str, &str)] = &[
-    ("Downloads: newest first, installers last", "-a_to_z\n-folder_first\n\nin Downloads (\n-newest_first\n-program_last\n)\n"),
-    ("Photos: pictures newest first", "-a_to_z\n-folder_first\n-image -newest_first\n-video -newest_first\n"),
-    ("Code project: folders, then by type", "-folder_first\n-by_type\n-a_to_z\n"),
-    ("Plain A\u{2013}Z", "-a_to_z\n"),
-    ("The starter, with notes", STARTER),
-];
-
 /// The examples (kept so they're checked to read without mistakes).
 #[cfg(test)]
 pub const EXAMPLES: &[(&str, &str)] = &[
@@ -3050,7 +3041,7 @@ mod tests {
         assert_eq!(blend.group_name(&f("scene.blend", NOW, 1), "C:\\t", &clock()), ".blend files");
         assert!(errors("-imgae").iter().any(|m| m.text.contains("-image")), "a typo isn't taken as a file type");
         assert!(!Recipe::parse(STARTER).has_errors());
-        for (name, text) in EXAMPLES.iter().chain(PRESETS) {
+        for (name, text) in EXAMPLES {
             let r = Recipe::parse(text);
             assert!(!r.has_errors(), "{name}: {:?}", errors(text));
             assert!(r.messages.iter().all(|m| !m.text.contains("never gets anything")), "{name}: {:?}", r.messages);

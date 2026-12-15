@@ -58,7 +58,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_DOWN,
+    GetFocus, GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_DOWN,
     VK_END, VK_ESCAPE, VK_F4, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_COMMA, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
     VK_SPACE, VK_TAB, VK_UP,
 };
@@ -2169,7 +2169,7 @@ impl SettingsWindow {
         // SAFETY: focus and capture on our own window.
         unsafe {
             if GetFocus() != self.hwnd {
-                let _ = SetFocus(Some(self.hwnd));
+                crate::testhide::focus(self.hwnd);
             }
             SetCapture(self.hwnd);
         }
@@ -3431,7 +3431,7 @@ mod tests {
         assert_eq!(s.confirm_delete, settings::ConfirmDelete::Never);
         // Everything else stays as it was, the remembered state too.
         let mut before = Settings { bounds: Some([1, 2, 3, 4]), column_width_map: [("size".to_string(), 99.5)].into(), sort_column: 2, ..Default::default() };
-        before.tabs = vec![settings::SavedTab { path: "C:\\x".into(), sort_column: 1, sort_descending: true, view: None, pinned: false, back: Vec::new(), forward: Vec::new() }];
+        before.tabs = vec![settings::SavedTab { path: "C:\\x".into(), sort_column: 1, sort_descending: true, view: None, pinned: false, back: Vec::new(), forward: Vec::new(), group: Default::default() }];
         let mut after = before.clone();
         assert!(set_in(&mut after, "Terminal", Value::String("cmd".into())));
         after.terminal = before.terminal;

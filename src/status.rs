@@ -25,6 +25,8 @@ pub struct StatusBar {
     /// Where the left text was drawn at the last frame (a click there, while a column sorts the
     /// folder for now, goes back to the custom order).
     left: Rect,
+    /// The Undo button after a "Moved ... to the Recycle Bin." note, where it was last drawn.
+    undo: Option<Rect>,
 }
 
 /// Glint's memory use, three ways, in bytes.
@@ -130,7 +132,8 @@ impl StatusBar {
         if tab.waiting_long() {
             return "Loading\u{2026}".into(); // the list shows no rows of the old folder either
         }
-        let shown = tab.view.len();
+        // (A folded group's items count: they're only out of sight.)
+        let shown = tab.view.len() + tab.groups.iter().filter(|g| g.folded).map(|g| g.total).sum::<usize>();
         // Hidden files that aren't shown aren't counted (like Explorer); a filter shows "3 of 12".
         let total = tab.visible_total;
         let mut s = if let Some(search) = tab.search.as_ref().filter(|s| s.is_dupes()) {
@@ -174,6 +177,11 @@ impl StatusBar {
         } else {
             format!("{} items", format_count(total))
         };
+        // A network folder that's offline shows its last seen files (lastseen.rs): said first.
+        if let Some(seen) = tab.folder.last_seen.filter(|_| tab.search.is_none()) {
+            let when = crate::folder::format_date(seen);
+            s = if s.is_empty() { format!("Offline. Last seen {when}") } else { format!("Offline. Last seen {when}  \u{00b7}  {s}") };
+        }
         // The Recycle Bin: how much it holds, right after its items ("9 items  ·  185.2 MB in
         // Recycle Bin"). Said once, here: the bin has no size of the list below.
         if let Some(held) = tab.folder.bin.as_ref().and_then(|bin| bin.size_text()) {
@@ -238,6 +246,9 @@ impl StatusBar {
 /// first") shows in a small box at the bottom of `area` (the file list) while it's fresh.
 pub fn paint_note(r: &mut Renderer, theme: &Theme, app: &AppState, area: Rect) {
     let Some(note) = app.note() else { return };
+    // (No status bar to click Undo in: the keys that undo it.)
+    let undo = if app.note_offers_undo() { crate::keymap::say_with(&app.keys(crate::keymap::Action::Undo), " {keys} to undo.", "") } else { String::new() };
+    let note = &format!("{note}{undo}");
     let style = TextStyle::new(theme.text);
     let w = (r.measure(note, &style) + 2.0 * PAD).min(area.w - 16.0);
     if w <= 2.0 * PAD {
@@ -267,6 +278,7 @@ impl Component for StatusBar {
             let style = TextStyle::new(crate::theme::Color::hex(0xffffff)).semibold();
             let text = format!("Update needed: Glint {version} fixes a problem in this version. It will try again next time Glint starts.");
             r.text(&text, self.rect.inset(PAD, 0.0), &style);
+            self.undo = None;
             return;
         }
         if theme.era.old() {
@@ -292,7 +304,9 @@ impl Component for StatusBar {
             }
             r.text(&right, Rect::new(inner.right() - right_w - 1.0, inner.y, right_w + 1.0, inner.h), &style.align(Align::Right));
             self.left = Rect::new(inner.x, inner.y, (split - inner.x - 8.0).max(0.0), inner.h);
-            r.text(&Self::left_text(app), self.left, &style);
+            let left = Self::left_text(app);
+            r.text(&left, self.left, &style);
+            self.paint_undo(r, theme, app, &left, &style);
             return;
         }
         r.fill_paint(self.rect, 0.0, &theme.through(&theme.statusbar_paint));
@@ -309,11 +323,13 @@ impl Component for StatusBar {
         let inner = self.rect.inset(PAD, 0.0);
         r.text(&right, Rect::new(inner.right() - right_w - 1.0, inner.y, right_w + 1.0, inner.h), &style.align(Align::Right));
         self.left = Rect::new(inner.x, inner.y, inner.w - right_w - 16.0, inner.h);
-        r.text(&Self::left_text(app), self.left, &style);
+        let left = Self::left_text(app);
+        r.text(&left, self.left, &style);
+        self.paint_undo(r, theme, app, &left, &style);
     }
 
     fn cursor(&self, p: Point, app: &AppState) -> CursorKind {
-        if self.back_to_custom(p, app) {
+        if self.back_to_custom(p, app) || self.on_undo(p, app) {
             CursorKind::Hand
         } else {
             CursorKind::Arrow
@@ -321,6 +337,10 @@ impl Component for StatusBar {
     }
 
     fn mouse_down(&mut self, _ctx: &Ctx, e: &MouseEvent, app: &mut AppState) -> Effect {
+        if e.button == MouseButton::Left && self.on_undo(e.pos, app) {
+            self.undo = None;
+            return Effect::Command(crate::ui::Command::Undo);
+        }
         if e.button == MouseButton::Left && self.back_to_custom(e.pos, app) {
             app.back_to_custom_order();
             return Effect::Redraw;
@@ -330,6 +350,30 @@ impl Component for StatusBar {
 }
 
 impl StatusBar {
+    /// The Undo button after a "Moved ... to the Recycle Bin." note: the accent's colour, right
+    /// after the words, if it fits.
+    fn paint_undo(&mut self, r: &mut Renderer, theme: &Theme, app: &AppState, left: &str, style: &TextStyle) {
+        self.undo = None;
+        if !app.note_offers_undo() {
+            return;
+        }
+        let words = r.measure(left, style);
+        let link = TextStyle::new(theme.accent).semibold();
+        let w = r.measure("Undo", &link) + 12.0;
+        let x = self.left.x + words + 6.0;
+        if x + w > self.left.right() {
+            return;
+        }
+        let b = Rect::new(x, self.left.y, w, self.left.h);
+        r.text("Undo", b, &link.align(Align::Center));
+        self.undo = Some(b);
+    }
+
+    /// Whether `p` is on the Undo button.
+    fn on_undo(&self, p: Point, app: &AppState) -> bool {
+        app.note_offers_undo() && self.undo.is_some_and(|b| b.contains(p))
+    }
+
     /// Whether `p` is on "Sorted by Name." or "Column for now": a column sorts the folder for now,
     /// in place of the custom sort order.
     fn back_to_custom(&self, p: Point, app: &AppState) -> bool {

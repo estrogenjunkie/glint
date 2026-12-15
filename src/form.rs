@@ -171,10 +171,7 @@ impl FormBox {
         (self.eyes, self.shown) = Default::default();
         self.seen = 0;
         (self.grab, self.over_thumb) = (None, false);
-        // SAFETY: handing the keyboard to our own window.
-        unsafe {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(window));
-        }
+        crate::testhide::focus(window);
     }
 
     /// Draws the form over `area` (the window below the toolbar) and puts its boxes in place.

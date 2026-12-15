@@ -206,7 +206,8 @@ pub const SPECS: [Spec; COUNT] = [
     num("list-text-size", TEXT, "File list", "the file list's text, bigger or smaller than the rest, -2 to 4", -2.0, 4.0, 0.0, TEXT_OFFER),
     words("column-titles-weight", TEXT, "Column titles", "how heavy the column titles are: regular, semibold or bold", &[("regular", "Regular"), ("semibold", "Semi-bold"), ("bold", "Bold")]),
     flag("button-capitals", TEXT, "Button words in capitals", "SORT, VIEW and SETTINGS in capitals: true or false", true),
-    words("toolbar-buttons", "Toolbar", "Buttons show", "SORT, VIEW and SETTINGS show: words, icons or both", &[("words", "Words"), ("icons", "Icons"), ("both", "Icons and words")]),
+    // (Icons unless a skin says otherwise: calmer, and each says what it is under the mouse.)
+    Spec { kind: Kind::Words { words: &[("words", "Words"), ("icons", "Icons"), ("both", "Icons and words")], standard: 1 }, ..words("toolbar-buttons", "Toolbar", "Buttons show", "SORT, VIEW and SETTINGS show: words, icons or both (icons if not set)", &[]) },
     words("path-separator", "Toolbar", "Between folders", "the sign between the path's folders: chevron, slash or backslash", &[("chevron", "\u{203a}"), ("slash", "/"), ("backslash", "\\")]),
     words("path-current", "Toolbar", "Folder you\u{2019}re in", "how the path's last folder stands out: box, bold or plain", &[("box", "In a box"), ("bold", "Bold"), ("plain", "Plain")]),
     words("filter-width", "Toolbar", "Search bar", "how wide the search bar is: auto (by the window), narrow, normal or wide", &[("auto", "Automatic"), ("narrow", "Narrow"), ("normal", "Normal"), ("wide", "Wide")]),

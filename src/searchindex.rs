@@ -318,7 +318,7 @@ impl Recorder {
         let k = keep.clone();
         // The new files are made here, so they're there before the walk starts.
         let outs = places.iter().map(Out::create).collect();
-        shell::background("search index", move || write_all(&places, outs, rx, &k)).then_some(Recorder { tap: Tap { tx, roots }, keep })
+        shell::quiet_background("search index", move || write_all(&places, outs, rx, &k)).then_some(Recorder { tap: Tap { tx, roots }, keep })
     }
 
     pub fn tap(&self) -> &Tap {

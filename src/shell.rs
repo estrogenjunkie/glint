@@ -44,6 +44,59 @@ pub fn background(name: &str, job: impl FnOnce() + Send + 'static) -> bool {
     std::thread::Builder::new().name(name.to_string()).spawn(job).is_ok()
 }
 
+/// Like [`background`], for work nobody is waiting on second by second (folder sizes, searches,
+/// thumbnails, the search index): the thread runs gently, as Windows' efficiency mode does, so
+/// games and other apps stay smooth. Results are the same, just a little slower under load.
+pub fn quiet_background(name: &str, job: impl FnOnce() + Send + 'static) -> bool {
+    std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            quiet_thread();
+            job()
+        })
+        .is_ok()
+}
+
+/// Makes the calling thread gentle: Windows' "EcoQoS" (it may run on the slower, frugal processor
+/// cores at a lower clock) and a priority a step below normal. Windows 10 before 1709 doesn't know
+/// EcoQoS; the priority still applies. Needs no admin.
+pub fn quiet_thread() {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadInformation, SetThreadPriority, ThreadPowerThrottling, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_BELOW_NORMAL,
+    };
+    let state = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+    };
+    // SAFETY: the pseudo-handle of this thread; `state` lives through the call.
+    unsafe {
+        let _ = SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &state as *const _ as *const core::ffi::c_void, std::mem::size_of::<THREAD_POWER_THROTTLING_STATE>() as u32);
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}
+
+/// Windows' efficiency mode for the whole of Glint (the green leaf in Task Manager) while it's
+/// hidden in the background, and back to normal when its window shows again. Needs no admin.
+pub fn efficiency_mode(on: bool) {
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, SetPriorityClass, SetProcessInformation, ProcessPowerThrottling, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+    };
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        // Off: Windows decides again (ControlMask 0), as for any app.
+        ControlMask: if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+        StateMask: if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+    };
+    // SAFETY: the pseudo-handle of this process; `state` lives through the call.
+    unsafe {
+        let _ = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state as *const _ as *const core::ffi::c_void, std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32);
+        let _ = SetPriorityClass(GetCurrentProcess(), if on { IDLE_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS });
+    }
+}
+
 /// COM for a background thread (the shell needs it for icons, type names and opening files),
 /// released when dropped. Make one at the top of the thread.
 pub struct ComGuard(bool);

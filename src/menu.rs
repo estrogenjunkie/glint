@@ -55,6 +55,10 @@ const PICK_SELECT_ALL: u32 = 25;
 const PICK_TERMINAL_HERE: u32 = 26;
 const PICK_NEW_WINDOW: u32 = 27;
 const PICK_SORT_NAME: u32 = 30;
+// Group by (groups.rs): none, Date modified, Type.
+const PICK_GROUP_NONE: u32 = 101;
+const PICK_GROUP_DATE: u32 = 102;
+const PICK_GROUP_TYPE: u32 = 103;
 const PICK_SORT_DATE: u32 = 31;
 const PICK_SORT_TYPE: u32 = 32;
 const PICK_SORT_SIZE: u32 = 33;
@@ -300,7 +304,12 @@ pub fn for_background(app: &AppState, at: Point, how: How) -> Effect {
         MenuItem::new(PICK_ASCENDING, "Ascending").checked(!t.descending && !custom),
         MenuItem::new(PICK_DESCENDING, "Descending").checked(t.descending && !custom),
     ];
-    let mut items = vec![view_menu(app), MenuItem::submenu("Sort by", sort), MenuItem::new(PICK_REFRESH, "Refresh\tF5"), MenuItem::separator()];
+    let mut items = vec![view_menu(app), MenuItem::submenu("Sort by", sort)];
+    // Group by: not on This PC or Home, which have their own layout.
+    if !t.path.is_empty() && !crate::recent::is_recent(&t.path) {
+        items.push(group_menu(t.group_by, [PICK_GROUP_NONE, PICK_GROUP_DATE, PICK_GROUP_TYPE]));
+    }
+    items.extend([MenuItem::new(PICK_REFRESH, "Refresh\tF5"), MenuItem::separator()]);
     // (Only when there is something: as Explorer's "Undo" is.)
     if app.history.can_undo() {
         items.push(MenuItem::new(PICK_UNDO, "Undo\tCtrl+Z"));
@@ -341,6 +350,18 @@ pub fn for_background(app: &AppState, at: Point, how: How) -> Effect {
         items.push(MenuItem::new(PICK_PROPERTIES, "Properties\tAlt+Enter"));
     }
     finish(items, MENU_BACKGROUND, 0, at, how, app, || (!inside).then(|| ShellTarget::Background(t.path.clone())))
+}
+
+/// "Group by ›": None, Date modified and Type, the tab's checked (the SORT menu has it too, with
+/// its own `ids`).
+pub fn group_menu(now: crate::groups::GroupBy, ids: [u32; 3]) -> MenuItem {
+    use crate::groups::GroupBy;
+    let items = [(GroupBy::None, "None"), (GroupBy::Date, "Date modified"), (GroupBy::Type, "Type")]
+        .iter()
+        .zip(ids)
+        .map(|((by, label), id)| MenuItem::new(id, label).checked(now == *by))
+        .collect();
+    MenuItem::submenu("Group by", items)
 }
 
 /// "View ›": the six views, the tab's checked, with Explorer's keys (Ctrl+Shift+1 to 6).
@@ -506,6 +527,9 @@ pub fn pick(id: u32, app: &mut AppState) -> Effect {
         PICK_SORT_SIZE => Command::SetSort(SortKey::Size, app.tab().descending),
         PICK_SORT_DIMENSIONS => Command::SetSort(SortKey::Dimensions, app.tab().descending),
         PICK_SORT_LENGTH => Command::SetSort(SortKey::Length, app.tab().descending),
+        PICK_GROUP_NONE => Command::SetGroup(crate::groups::GroupBy::None),
+        PICK_GROUP_DATE => Command::SetGroup(crate::groups::GroupBy::Date),
+        PICK_GROUP_TYPE => Command::SetGroup(crate::groups::GroupBy::Type),
         PICK_ASCENDING => Command::SetSort(app.tab().sort, false),
         PICK_DESCENDING => Command::SetSort(app.tab().sort, true),
         PICK_PIN => match selected_folder(app) {

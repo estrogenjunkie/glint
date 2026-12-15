@@ -294,33 +294,6 @@ fn draw_now(r: &mut Renderer, theme: &Theme, bar: Rect) -> f32 {
     bar.x + width(theme)
 }
 
-/// A smaller logo for a smaller title bar `bar` (the sort order's editor, slim): the chrome
-/// wordmark at the bar's height, or the skin's own word in a small slanted box 18 tall. Returns
-/// where it ends.
-pub fn draw_small(r: &mut Renderer, theme: &Theme, bar: Rect) -> f32 {
-    if theme.logo_style == LogoStyle::None {
-        return bar.x;
-    }
-    if theme.chrome_logo() {
-        let caps = theme.logo_style == LogoStyle::Caps;
-        let p = place(bar, r.scale(), caps);
-        r.wordmark(theme.dark, caps, p.index, p.rect, p.exact);
-        return p.rect.right();
-    }
-    let h = 18.0;
-    let style = TextStyle::new(theme.logo_ink).size(10.0).bold().align(Align::Center);
-    let w = (r.measure(&theme.logo_text, &style) + 16.0).ceil();
-    let (x, y) = (bar.x + 12.0, (bar.y + (bar.h - h) / 2.0).round());
-    let (lean, corner) = (theme.logo_lean(h), theme.corner(h));
-    if corner > 0.0 {
-        r.fill_paint_down(Rect::new(x, y, w, h), corner, &theme.logo_paint, y, y + h);
-    } else {
-        r.fill_polygon_paint(&[Point::new(x + lean, y), Point::new(x + w, y), Point::new(x + w - lean, y + h), Point::new(x, y + h)], &theme.logo_paint);
-    }
-    r.text(&theme.logo_text, Rect::new(x, y, w, h), &style);
-    x + w
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -615,6 +615,10 @@ fn change_view(t: &mut Tab, mode: ViewMode) {
     t.scroll = 0.0;
     t.lines = None;
     t.reveal_focus = true;
+    // Groups show in some views only (groups.rs).
+    if !t.group_by.is_none() {
+        t.rebuild_view();
+    }
 }
 
 #[cfg(test)]

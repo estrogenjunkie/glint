@@ -72,7 +72,7 @@ impl AppState {
         let used = diskspace::used_space(&drive);
         let (tx, hwnd) = (self.tx.clone(), self.hwnd.clone());
         let (c, stop, d) = (counted.clone(), cancel.clone(), drive.clone());
-        let started = shell::background("disk space", move || {
+        let started = shell::quiet_background("disk space", move || {
             let mut last = Instant::now();
             let mut tick = || {
                 if last.elapsed().as_millis() >= PROGRESS_EVERY_MS {

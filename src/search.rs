@@ -194,7 +194,7 @@ pub fn start(ask: Ask, listing: Folder, mut send: impl FnMut(Batch) -> bool + Se
         // list, so thousands of sets sent one by one would freeze it.
         let (tx, rx) = channel::<Found>();
         let stop = cancel.clone();
-        let gathering = shell::background("find duplicates", move || {
+        let gathering = shell::quiet_background("find duplicates", move || {
             // Each set's files carry the set's number in `free` (folder.rs), which the list draws
             // them by. At most LIMIT files, as in a search (the set that gets there is shown whole).
             let (mut set, mut found, mut files, mut last_sent) = (0u64, Vec::new(), 0, Instant::now());
@@ -234,7 +234,7 @@ pub fn start(ask: Ask, listing: Folder, mut send: impl FnMut(Batch) -> bool + Se
             }
         });
         let started = gathering
-            && shell::background("find duplicates", move || {
+            && shell::quiet_background("find duplicates", move || {
                 let _com = ComGuard::init();
                 if let Some(summary) = crate::dupes::find(&dir, show_hidden, show_system, &flag, &mut |group| tx.send(Found::Set(group)).is_ok()) {
                     let _ = tx.send(Found::End(summary));
@@ -246,7 +246,7 @@ pub fn start(ask: Ask, listing: Folder, mut send: impl FnMut(Batch) -> bool + Se
         let found = Some(crate::dupes::Summary::default());
         return Ok(Search { root, query, generation, cancel, fresh: false, done: false, capped: false, started: Instant::now(), listing, dupes: found, deep });
     }
-    let started = shell::background("search subfolders", move || {
+    let started = shell::quiet_background("search subfolders", move || {
         if pause && !wait(&flag, TYPING_PAUSE) {
             return;
         }
@@ -437,7 +437,7 @@ fn walk(
     let mut running = 0;
     for _ in 0..threads {
         let (work, cancel, tx, filter, tap) = (work.clone(), cancel.clone(), tx.clone(), filter.clone(), tap.cloned());
-        if shell::background("search subfolders", move || search_folders(&work, &filter, show_hidden, show_system, deep, tap.as_ref(), &cancel, &tx)) {
+        if shell::quiet_background("search subfolders", move || search_folders(&work, &filter, show_hidden, show_system, deep, tap.as_ref(), &cancel, &tx)) {
             running += 1;
         }
     }

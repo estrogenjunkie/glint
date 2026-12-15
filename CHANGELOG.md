@@ -1,5 +1,17 @@
 # Changelog
 
+## 26.12.4 · 15/12/2026 08:48
+
+- Added reordering Quick access by dragging
+- Added Undo after deleting to the Recycle Bin
+- Added grouping by date and type in SORT > Group by
+- Added Settings > Files > Video preview > Frame rate
+- Added a DOCS button to the Folder rules editor
+- Changed toolbar buttons to icons only
+- Changed Folder rules and Skin editor to one layout
+- Improved Recycle Bin speed for big deletes
+- Improved background work to use less CPU
+
 ## 26.12.3 · 12/12/2026 19:08
 
 - Added Lilac skin, now the default

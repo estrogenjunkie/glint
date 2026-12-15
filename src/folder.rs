@@ -132,6 +132,9 @@ pub struct Folder {
     pub home: Option<Box<crate::recent::Parts>>,
     /// Inside an archive that needs a password first (archive.rs): which one, to ask for it.
     pub ask: Option<crate::archive::Ask>,
+    /// A network folder's last seen files (lastseen.rs), not what's there now: when they were seen,
+    /// as a FILETIME. Read only.
+    pub last_seen: Option<u64>,
 }
 
 /// A drive for This PC and the sidebar.
@@ -170,6 +173,8 @@ pub enum SortKey {
 /// "This is a file, not a folder.": what reading a path that is a file says. Going to a file
 /// opens it instead (app.rs, `navigate`).
 pub const NOT_A_FOLDER: &str = "This is a file, not a folder.";
+/// A network folder whose server can't be reached (lastseen.rs shows its last seen files then).
+pub const NETWORK_GONE: &str = "The network location can't be reached.";
 
 /// Whether `path` is one of Glint's places that aren't folders: the Recycle Bin or Recent. Nothing
 /// can be made, pasted or dropped there.
@@ -427,7 +432,9 @@ fn explain(code: u32, system: &str) -> String {
         5 => "You don't have permission to open this folder.".into(),
         2 | 3 => "This folder doesn't exist.".into(),
         21 => "The drive isn't ready. Is there a disc or card in it?".into(),
-        53 | 67 => "The network location can't be reached.".into(),
+        // (Path not found on the network, no network, name gone, network unreachable, semaphore
+        // timeout, network not there...)
+        51 | 53 | 59 | 64 | 67 | 121 | 1222 | 1231 | 1232 => NETWORK_GONE.into(),
         206 => "The path is too long.".into(),
         267 => NOT_A_FOLDER.into(),
         1392 => "The disk is damaged or unreadable.".into(),

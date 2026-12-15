@@ -11,16 +11,18 @@
 //! moving the file, or ejecting its drive, shuts the engine down at once (`let_go`): it has the
 //! file open until then.
 //!
-//! While something is playing, a timer on the window (`wake_in`) repaints it about 30 times a
-//! second; nothing runs when nothing plays. Where Media Foundation isn't there (some Windows N
+//! While something is playing, the window is repainted 30, 60, 120 or 240 times a second (Settings >
+//! Files > Video preview): at 30 by a timer on the window (`wake_in`), faster by a thread of its
+//! own on a high-resolution timer (`pace`), as window timers don't go below about 16 ms. Nothing
+//! runs when nothing plays. Where Media Foundation isn't there (some Windows N
 //! editions, Wine), `Video::open` fails and the preview says it can't play the file. It says so too
 //! for a file the engine reports an error on, or never gets going on (some broken files make it go
 //! quiet instead, see `Watch`); play and seek then do nothing.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::core::{implement, BSTR};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -32,7 +34,9 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA, MF_MEDIA_ENGINE_EVENT_SEEKED, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::Threading::{CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS};
+use windows::Win32::UI::WindowsAndMessaging::{IsWindow, KillTimer, SetTimer};
 
 use crate::thumbs::Picture;
 
@@ -48,8 +52,15 @@ pub fn is_video(ext: &str) -> bool {
 const FADE_IN_MS: f64 = 200.0;
 /// ...and out over this long before a pause or a stop.
 const FADE_OUT_MS: f64 = 120.0;
-/// While playing, the window is repainted this often (milliseconds).
+/// While playing, the window is repainted this often (milliseconds) at the default 30 fps.
 pub const FRAME_MS: u32 = 30;
+
+/// How often to repaint a playing video for a frame rate from Settings, in microseconds (30 fps
+/// keeps the old 30 ms).
+pub fn frame_us(fps: f32) -> u32 {
+    let fps = crate::settings::video_fps_choice(fps);
+    if fps <= 30.0 { FRAME_MS * 1000 } else { (1_000_000.0 / fps).round() as u32 }
+}
 /// The window's timers (any number the window's own timers don't use).
 const WAKE_TIMER: usize = 0x6c70;
 const FADE_TIMER: usize = 0x6c71;
@@ -514,6 +525,7 @@ unsafe extern "system" fn fade_out(hwnd: HWND, _msg: u32, _id: usize, _time: u32
 
 /// Repaints the window in `ms` milliseconds (again and again until `stop_waking`).
 pub fn wake_in(hwnd: HWND, ms: u32) {
+    stop_pacer(hwnd);
     // SAFETY: a timer on the window; setting it again just moves it.
     unsafe {
         SetTimer(Some(hwnd), WAKE_TIMER, ms.max(10), Some(wake));
@@ -521,9 +533,108 @@ pub fn wake_in(hwnd: HWND, ms: u32) {
 }
 
 pub fn stop_waking(hwnd: HWND) {
+    stop_pacer(hwnd);
     // SAFETY: our own timer (fine if it isn't running).
     unsafe {
         let _ = KillTimer(Some(hwnd), WAKE_TIMER);
+    }
+}
+
+/// A thread repainting a window every so many microseconds, for a video at 60, 120 or 240 fps.
+struct Pacer {
+    hwnd: isize,
+    period_us: Arc<AtomicU32>,
+    stop: Arc<AtomicBool>,
+}
+
+thread_local! {
+    /// The pacers running, one per window at most (on the window's thread).
+    static PACERS: RefCell<Vec<Pacer>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Repaints the window every `us` microseconds, more precisely than a window timer can, until
+/// `stop_waking` (or `wake_in`). Called again, it only changes how often.
+pub fn pace(hwnd: HWND, us: u32) {
+    // SAFETY: our own timer (fine if it isn't running).
+    unsafe {
+        let _ = KillTimer(Some(hwnd), WAKE_TIMER);
+    }
+    let key = hwnd.0 as isize;
+    let started = PACERS.with(|p| {
+        let mut p = p.borrow_mut();
+        if let Some(x) = p.iter().find(|x| x.hwnd == key) {
+            x.period_us.store(us, Ordering::SeqCst);
+            return true;
+        }
+        let period_us = Arc::new(AtomicU32::new(us));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (period, quit) = (period_us.clone(), stop.clone());
+        let spawned = std::thread::Builder::new().name("video frames".into()).stack_size(64 * 1024).spawn(move || pacer_loop(key, &period, &quit));
+        if spawned.is_ok() {
+            p.push(Pacer { hwnd: key, period_us, stop });
+        }
+        spawned.is_ok()
+    });
+    if !started {
+        // No thread: a window timer, as fast as it goes.
+        // SAFETY: a timer on the window.
+        unsafe {
+            SetTimer(Some(hwnd), WAKE_TIMER, (us / 1000).max(10), Some(wake));
+        }
+    }
+}
+
+fn stop_pacer(hwnd: HWND) {
+    let key = hwnd.0 as isize;
+    PACERS.with(|p| {
+        p.borrow_mut().retain(|x| {
+            if x.hwnd == key {
+                // The thread sees it at its next wake (within one frame) and ends.
+                x.stop.store(true, Ordering::SeqCst);
+                false
+            } else {
+                true
+            }
+        })
+    });
+}
+
+/// The pacer's thread: waits on a high-resolution timer (Windows 10 1803 on; before that an
+/// ordinary waitable timer), then marks the window for repainting. Painting stays on the window's
+/// own thread, and Windows folds repaints asked for faster than it draws into one.
+fn pacer_loop(hwnd: isize, period_us: &AtomicU32, stop: &AtomicBool) {
+    // SAFETY: a timer handle of our own, closed at the end; the window is only asked to repaint
+    // (from any thread that's allowed), and only while it still exists.
+    unsafe {
+        let timer = CreateWaitableTimerExW(None, windows::core::PCWSTR::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+            .or_else(|_| CreateWaitableTimerExW(None, windows::core::PCWSTR::null(), Default::default(), TIMER_ALL_ACCESS.0))
+            .ok();
+        let window = HWND(hwnd as *mut _);
+        let mut next = Instant::now();
+        while !stop.load(Ordering::SeqCst) {
+            next += Duration::from_micros(period_us.load(Ordering::SeqCst).clamp(1000, 1_000_000) as u64);
+            let now = Instant::now();
+            if next < now {
+                // Behind (a busy PC): carry on from now, no burst of repaints to catch up.
+                next = now;
+            }
+            let wait = next - now;
+            // Relative due times are negative, in 100 ns steps.
+            let due = -((wait.as_nanos() / 100) as i64).max(1);
+            match &timer {
+                Some(t) if SetWaitableTimer(*t, &due, 0, None, None, false).is_ok() => {
+                    WaitForSingleObject(*t, INFINITE);
+                }
+                _ => std::thread::sleep(wait),
+            }
+            if stop.load(Ordering::SeqCst) || !IsWindow(Some(window)).as_bool() {
+                break;
+            }
+            let _ = InvalidateRect(Some(window), None, false);
+        }
+        if let Some(t) = timer {
+            let _ = CloseHandle(t);
+        }
     }
 }
 
@@ -543,6 +654,22 @@ pub fn clock(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Settings' frame rates as repaint times: 30 fps keeps the old 30 ms, 60, 120 and 240 are exact,
+    /// and a number from a hand-edited file goes to the nearest choice.
+    #[test]
+    fn frame_rates_become_repaint_times() {
+        assert_eq!(frame_us(30.0), 30_000);
+        assert_eq!(frame_us(60.0), 16_667);
+        assert_eq!(frame_us(120.0), 8_333);
+        assert_eq!(frame_us(144.0), 8_333);
+        assert_eq!(frame_us(240.0), 4_167);
+        assert_eq!(frame_us(1000.0), 4_167);
+        assert_eq!(frame_us(50.0), 16_667);
+        assert_eq!(frame_us(0.0), 30_000);
+        assert_eq!(frame_us(f32::NAN), 30_000);
+        assert_eq!(frame_us(-5.0), 30_000);
+    }
 
     /// A frame's rows come out of the locked bitmap (whose rows can be further apart than a row)
     /// one after another, into the frame's own buffer; a short bitmap copies nothing.

@@ -464,7 +464,9 @@ pub fn show(owner: HWND, list: &DropList) -> u32 {
         };
         let is_slider = |open: &Open, i: usize| open.sliders.get(i).is_some_and(Option::is_some);
         loop {
-            if GetCapture() != hwnd || (GetForegroundWindow() != owner && GetForegroundWindow() != owner_of(owner)) {
+            // (A hidden test copy is never in front, testhide.rs: there only the capture counts.)
+            let front = crate::testhide::on() || GetForegroundWindow() == owner || GetForegroundWindow() == owner_of(owner);
+            if GetCapture() != hwnd || !front {
                 break;
             }
             if !GetMessageW(&mut msg, None, 0, 0).as_bool() {

@@ -13,7 +13,8 @@
 //! Quick access places can be taken out (right-click > Remove from Quick access) and brought back
 //! (right-click > Show in Quick access ›). Pinned folders (Ctrl+D, "Pin to sidebar", or dropped on
 //! "Pinned") can be renamed - only the name shown here, in a name box over the row - moved up or
-//! down and unpinned. Both are kept in the settings (app/places.rs).
+//! down (also by dragging) and unpinned. Quick access places can be dragged into a new order too.
+//! All of it is kept in the settings (app/places.rs).
 //!
 //! Icons: each place's real Windows icon is looked up on a background thread - asking a sleeping
 //! DVD drive or a lost network drive for its icon can take seconds, and the window must never wait
@@ -156,11 +157,14 @@ struct MenuFor {
     path: Option<String>,
 }
 
-/// A pinned folder pressed with the left button: a click opens it when the button comes up; moved
-/// up or down past a few DIPs, it's dragged to a new place in "Pinned" instead.
+/// A pinned folder or a Quick access place pressed with the left button: a click opens it when the
+/// button comes up; moved up or down past a few DIPs, it's dragged to a new place in its own group
+/// ("Pinned" or "Quick access") instead.
 #[derive(Clone, Debug)]
 struct PinPress {
     path: String,
+    /// A Quick access place (its id: "documents", "recycle"...), not a pinned folder.
+    quick: Option<String>,
     /// Where the button went down (window DIPs).
     at: Point,
     /// Being dragged; `to`: the place it would go (0 = first).
@@ -311,6 +315,23 @@ impl Sidebar {
         all
     }
 
+    /// A Quick access place's id ("home", "documents"..., "recycle").
+    fn quick_id(&self, item: Item) -> String {
+        match item {
+            Item::Known(i) => self.known.get(i).map(|k| k.name.to_lowercase()).unwrap_or_default(),
+            _ => BIN_ID.to_string(),
+        }
+    }
+
+    /// Every Quick access place (shown or not) in the order the user dragged them into; places never
+    /// dragged keep Glint's own order, after the dragged ones.
+    fn quick_order(&self, app: &AppState) -> Vec<Item> {
+        let mut all: Vec<Item> = (0..self.known.len()).map(Item::Known).collect();
+        all.push(Item::Bin);
+        all.sort_by_key(|&item| app.place_rank(&self.quick_id(item)));
+        all
+    }
+
     /// Lays the lines out again (the drives, pins or hidden places may have changed since last time).
     fn rebuild(&mut self, app: &AppState) {
         self.panels = app.theme.sidebar_style == SidebarStyle::Panels;
@@ -355,14 +376,11 @@ impl Sidebar {
         push(&mut self.items, Item::QuickHeading, top, heading_h);
         let before = self.items.len();
         let mut gap = first;
-        for (i, k) in self.known.iter().enumerate() {
-            if !app.is_place_hidden(&k.name.to_lowercase()) {
-                push(&mut self.items, Item::Known(i), gap, row_h);
+        for item in self.quick_order(app) {
+            if !app.is_place_hidden(&self.quick_id(item)) {
+                push(&mut self.items, item, gap, row_h);
                 gap = 0.0;
             }
-        }
-        if !app.is_place_hidden(BIN_ID) {
-            push(&mut self.items, Item::Bin, gap, row_h);
         }
         if self.items.len() == before {
             push(&mut self.items, Item::QuickHint, first, row_h);
@@ -663,20 +681,29 @@ impl Sidebar {
 
     /// Where a pinned folder dragged to height `y` (window DIPs) would go: before the first pinned
     /// folder whose middle is below it (0 = first), or last.
-    fn pin_slot(&self, y: f32) -> usize {
+    fn pin_slot(&self, y: f32, quick: bool) -> usize {
         let y = y - self.rect.y + self.scroll;
-        let pins: Vec<&Placed> = self.items.iter().filter(|p| matches!(p.item, Item::Pin(_))).collect();
+        let pins: Vec<&Placed> = self.items.iter().filter(|p| Self::in_group(p.item, quick)).collect();
         pins.iter().position(|p| y < p.top + p.h / 2.0).unwrap_or(pins.len())
     }
 
     /// Where the line showing a dragged pinned folder's new place goes (window DIPs, its middle).
-    fn pin_slot_y(&self, to: usize) -> Option<f32> {
-        let pins: Vec<&Placed> = self.items.iter().filter(|p| matches!(p.item, Item::Pin(_))).collect();
+    fn pin_slot_y(&self, to: usize, quick: bool) -> Option<f32> {
+        let pins: Vec<&Placed> = self.items.iter().filter(|p| Self::in_group(p.item, quick)).collect();
         let y = match pins.get(to) {
             Some(p) => p.top,
             None => pins.last().map(|p| p.top + p.h)?,
         };
         Some(self.rect.y + y - self.scroll)
+    }
+
+    /// Whether a line is one of the lines dragged among: Quick access places (`quick`) or pinned folders.
+    fn in_group(item: Item, quick: bool) -> bool {
+        if quick {
+            matches!(item, Item::Known(_) | Item::Bin)
+        } else {
+            matches!(item, Item::Pin(_))
+        }
     }
 
     /// The row of a line on screen (None when there's no such line).
@@ -1192,7 +1219,7 @@ impl Component for Sidebar {
         }
         self.tip_here = tip_here;
         // A pinned folder being dragged: a line where it would go.
-        if let Some(y) = self.pin_press.as_ref().filter(|p| p.moving).and_then(|p| self.pin_slot_y(p.to)) {
+        if let Some(y) = self.pin_press.as_ref().filter(|p| p.moving).and_then(|p| self.pin_slot_y(p.to, p.quick.is_some())) {
             let (x, w) = if self.panels { self.panel_across() } else { (self.rect.x, self.rect.w - lane) };
             r.fill_rect(Rect::new(x + 6.0, r.snap(y - 1.0), (w - 12.0).max(0.0), 2.0), theme.accent);
         }
@@ -1241,7 +1268,7 @@ impl Component for Sidebar {
                     self.anim.stop();
                     self.scroll = (self.scroll + step * 0.5).clamp(0.0, self.max_scroll());
                 }
-                p.to = self.pin_slot(e.pos.y.clamp(self.rect.y, self.rect.bottom()));
+                p.to = self.pin_slot(e.pos.y.clamp(self.rect.y, self.rect.bottom()), p.quick.is_some());
                 self.tip_shown = false;
             }
             self.pin_press = Some(p);
@@ -1319,7 +1346,12 @@ impl Component for Sidebar {
         match (e.button, path) {
             // A pinned folder opens when the button comes up, unless it's dragged to a new place.
             (MouseButton::Left, Some(path)) if matches!(item, Item::Pin(_)) && app.settings.pinned.len() > 1 => {
-                self.pin_press = Some(PinPress { path, at: e.pos, moving: false, to: 0 });
+                self.pin_press = Some(PinPress { path, quick: None, at: e.pos, moving: false, to: 0 });
+                Effect::None
+            }
+            // A Quick access place too: dragged up or down, it goes to a new place in Quick access.
+            (MouseButton::Left, Some(path)) if matches!(item, Item::Known(_) | Item::Bin) && self.items.iter().filter(|p| Self::in_group(p.item, true)).count() > 1 => {
+                self.pin_press = Some(PinPress { path, quick: Some(self.quick_id(item)), at: e.pos, moving: false, to: 0 });
                 Effect::None
             }
             (MouseButton::Left, Some(path)) => Effect::Command(Command::Navigate(path)),
@@ -1341,7 +1373,16 @@ impl Component for Sidebar {
             if !p.moving {
                 return Effect::Command(Command::Navigate(p.path));
             }
-            app.place_pin(&p.path, p.to);
+            match &p.quick {
+                Some(id) => {
+                    // Before the place shown at `to` (or last); the hidden ones keep their places.
+                    let shown: Vec<Item> = self.items.iter().map(|q| q.item).filter(|&i| Self::in_group(i, true)).collect();
+                    let before = shown.get(p.to).map(|&i| self.quick_id(i));
+                    let all: Vec<String> = self.quick_order(app).into_iter().map(|i| self.quick_id(i)).collect();
+                    app.place_quick(&all, id, before.as_deref());
+                }
+                None => app.place_pin(&p.path, p.to),
+            }
             self.rebuild(app);
             return Effect::Redraw;
         }

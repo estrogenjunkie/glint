@@ -152,6 +152,10 @@ impl AppState {
             self.say(ARCHIVE_NOTE);
             return false;
         }
+        if self.tab().folder.last_seen.is_some() {
+            self.say("This folder is offline. Its last seen files can't be changed.");
+            return false;
+        }
         !self.tab().waiting_long()
     }
 
@@ -694,9 +698,17 @@ impl AppState {
         if after.history.is_some() {
             self.history.busy = false;
         }
+        // A delete to the Recycle Bin says so, with an Undo button in the status bar (instead of
+        // asking first: the "Ask before deleting" setting still asks if it's switched on).
+        let mut binned = None;
         match after.history.clone() {
             None => {
                 if let Some(step) = outcome.undo.take() {
+                    // (Also when part of it didn't go: what did go can still come back. Undo shows
+                    // only after a note that ends with what's in the bin.)
+                    if let crate::undo::Step::Recycled { paths } = &step {
+                        binned = Some(format!("{} moved to the Recycle Bin.", items_text(paths)));
+                    }
                     self.history.done(step);
                 }
             }
@@ -771,8 +783,12 @@ impl AppState {
                 self.reopen_rename(&dir, file_name(path), typed);
             }
         }
-        if let Some(note) = outcome.note {
-            self.say(note); // after the reading, which clears notes
+        // (A delete to the Recycle Bin that went without a problem says so with Undo after it.)
+        match (outcome.note, binned) {
+            (Some(note), Some(_)) if note.ends_with("moved to the Recycle Bin.") => self.say_undoable(note),
+            (None, Some(note)) => self.say_undoable(note),
+            (Some(note), _) => self.say(note), // after the reading, which clears notes
+            (None, None) => {}
         }
     }
 

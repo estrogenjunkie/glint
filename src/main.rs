@@ -47,6 +47,8 @@ mod bugreport;
 mod catcher;
 mod testhide;
 mod archive;
+mod lastseen;
+mod fastbin;
 mod app;
 mod codebox;
 mod complete;
@@ -122,6 +124,7 @@ mod updatewin;
 mod video;
 mod wallgif;
 mod views;
+mod groups;
 mod watch;
 mod window;
 mod winekey;
@@ -245,7 +248,7 @@ fn main() {
     let same_tabs = after_update.then(|| settings::Settings { startup: settings::Startup::Restore, ..loaded.clone() });
     let (tabs, active) = match &target {
         // An extra window (Ctrl+N) opens just its folder.
-        Some(t) if !main => (vec![settings::SavedTab { path: t.folder.clone(), sort_column: loaded.sort_column, sort_descending: loaded.sort_descending, view: None, pinned: false, back: Vec::new(), forward: Vec::new() }], 0),
+        Some(t) if !main => (vec![settings::SavedTab { path: t.folder.clone(), sort_column: loaded.sort_column, sort_descending: loaded.sort_descending, view: None, pinned: false, back: Vec::new(), forward: Vec::new(), group: Default::default() }], 0),
         _ => settings::initial_tabs(same_tabs.as_ref().unwrap_or(&loaded), target.as_ref().map(|t| t.folder.as_str()), &loaded.home_place()),
     };
     log::line(&format!(

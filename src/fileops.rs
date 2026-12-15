@@ -1259,6 +1259,57 @@ pub(crate) fn make_shortcut(target: &str, lnk: &str) -> Result<(), HRESULT> {
 }
 
 fn delete(paths: &[String], recycle: bool) -> Outcome {
+    // Folders and many items on this PC's own drives go into the bin at once (fastbin.rs); what it
+    // leaves goes Windows' way below.
+    if recycle {
+        if let Some(fast) = crate::fastbin::recycle(paths) {
+            return fast_then_windows(paths, fast);
+        }
+    }
+    windows_delete(paths, recycle)
+}
+
+/// After the fast way (fastbin.rs) took `fast.binned`: Windows' way for the rest, then one outcome
+/// for both, as if it were one delete.
+fn fast_then_windows(paths: &[String], fast: crate::fastbin::Done) -> Outcome {
+    let mut changed = distinct_parents(paths);
+    changed.push(crate::recycle::LOCATION.to_string());
+    let rest = (!fast.left.is_empty()).then(|| windows_delete(&fast.left, true));
+    let mut gone = fast.binned.clone();
+    let mut note = None;
+    let mut ok = true;
+    if let Some(r) = rest {
+        ok = r.ok;
+        if let Some(crate::undo::Step::Recycled { paths }) = r.undo {
+            gone.extend(paths);
+        }
+        // (Windows' own words when something went wrong or was deleted for good.)
+        note = r.note.filter(|n| !n.ends_with("moved to the Recycle Bin."));
+        for c in r.changed {
+            if !changed.iter().any(|x| same_path(x, &c)) {
+                changed.push(c);
+            }
+        }
+    }
+    let note = fast_note(note, &gone);
+    let undo = (!gone.is_empty()).then_some(crate::undo::Step::Recycled { paths: gone });
+    Outcome { ok, changed, undo, note: Some(note), ..Default::default() }
+}
+
+/// The note after the fast way and Windows' way: what went into the bin, last (so the status bar
+/// shows Undo after it), after Windows' own words about the rest (a locked file whose box was
+/// cancelled: "Cancelled before it was finished." alone hid that the others were in the bin).
+fn fast_note(windows: Option<String>, gone: &[String]) -> String {
+    let binned = format!("{} moved to the Recycle Bin.", items_text(gone));
+    match windows {
+        Some(w) if !gone.is_empty() => format!("{} {binned}", w.trim_end()),
+        Some(w) => w,
+        None => binned,
+    }
+}
+
+/// Deletes `paths` with Windows' copy engine: to the Recycle Bin, or for good.
+fn windows_delete(paths: &[String], recycle: bool) -> Outcome {
     let mut changed = distinct_parents(paths);
     if recycle {
         // Tabs showing the Recycle Bin read it again too.
@@ -1302,11 +1353,11 @@ fn delete(paths: &[String], recycle: bool) -> Outcome {
     let for_good = |p: &String| gone_for_good.contains(&path_key(p));
     let gone: Vec<String> = paths.iter().filter(|p| !exists(p) && !for_good(p)).cloned().collect();
     let note = if !recycle || gone.is_empty() {
-        format!("{} deleted", items_text(paths))
+        format!("{} deleted.", items_text(paths))
     } else if done.gone_for_good.is_empty() {
-        format!("{} moved to the Recycle Bin", items_text(paths))
+        format!("{} moved to the Recycle Bin.", items_text(paths))
     } else {
-        format!("{} moved to the Recycle Bin, {} deleted", items_text(&gone), items_text(&done.gone_for_good))
+        format!("{} moved to the Recycle Bin, {} deleted.", items_text(&gone), items_text(&done.gone_for_good))
     };
     let undo = (recycle && !gone.is_empty()).then_some(crate::undo::Step::Recycled { paths: gone });
     let mut out = Outcome { ok: done.ok(), changed, undo, ..Default::default() };
@@ -2635,6 +2686,14 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_rest_still_says_what_went_into_the_bin() {
+        let gone = vec!["X:\\a\\big".to_string(), "X:\\a\\b.txt".to_string()];
+        assert_eq!(fast_note(Some("Cancelled before it was finished.".into()), &gone), "Cancelled before it was finished. 2 items moved to the Recycle Bin.");
+        assert_eq!(fast_note(None, &gone), "2 items moved to the Recycle Bin.");
+        assert_eq!(fast_note(Some("Cancelled before it was finished.".into()), &[]), "Cancelled before it was finished.");
+    }
+
+    #[test]
     fn deleting_for_good_leaves_nothing_to_undo() {
         let _com = ComGuard::init();
         let s = Scratch::new("for-good");
@@ -2645,7 +2704,7 @@ mod tests {
         assert!(out.ok, "{:?}", out.note);
         assert!(out.undo.is_none(), "there's no way back");
         assert!(!exists(&file) && !exists(&s.at("F")));
-        assert_eq!(out.note.as_deref(), Some("2 items deleted"));
+        assert_eq!(out.note.as_deref(), Some("2 items deleted."));
     }
 
     #[test]

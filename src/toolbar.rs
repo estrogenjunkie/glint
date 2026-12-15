@@ -25,6 +25,7 @@
 //! (Ctrl+F).
 
 use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use windows::Win32::UI::Shell::{SHAutoComplete, SHACF_AUTOAPPEND_FORCE_OFF, SHACF_AUTOSUGGEST_FORCE_ON, SHACF_FILESYS_DIRS};
 
 use crate::app::{AppState, SortKey};
@@ -56,6 +57,9 @@ const FILTER_BOX: u16 = 101;
 
 /// Our popup menus, told apart in `menu_pick`.
 const MENU_SORT: u32 = 1;
+/// The window timer that shows what SORT, VIEW or SETTINGS is, when they show only icons, once the
+/// mouse has rested on one; window.rs hands it to [`Toolbar::tip_due`].
+pub const TIP_TIMER: usize = 15;
 
 /// Whether the menu `tag` drops from a button (SORT, VIEW, SETTINGS, the hidden steps, Back and
 /// Forward's lists), so Glint draws it itself, like the Settings window's drop-downs. A right-click
@@ -205,6 +209,10 @@ pub struct Toolbar {
     filter_fixed: Option<f32>,
     /// The skin's older Windows, if any (taken in `layout`): its own toolbar (retrotool.rs).
     era: Era,
+    /// The main window (for the tip's timer).
+    hwnd: HWND,
+    /// The button under the mouse shows its word under it (icons only; TIP_TIMER ran out).
+    tip_shown: bool,
 }
 
 impl Toolbar {
@@ -243,6 +251,8 @@ impl Toolbar {
             caps: true,
             filter_fixed: None,
             era: Era::None,
+            hwnd,
+            tip_shown: false,
         }
     }
 
@@ -333,6 +343,63 @@ impl Toolbar {
             4 => refresh,
             _ => Rect::new(refresh.right() + 2.0, y, n, n),
         }
+    }
+
+    /// The word of SORT, VIEW or SETTINGS when it's under the mouse and shows only its icon.
+    fn tip_word(&self) -> Option<(Part, &'static str)> {
+        if self.buttons != ToolButtons::Icons {
+            return None;
+        }
+        match self.hover? {
+            Part::Sort => Some((Part::Sort, "Sort")),
+            Part::View => Some((Part::View, "View")),
+            Part::Settings => Some((Part::Settings, "Settings")),
+            _ => None,
+        }
+    }
+
+    /// The mouse went onto another part (or off the toolbar): a shown word goes, and resting on
+    /// an icon-only button starts the wait for its word (TIP_TIMER).
+    fn wait_for_tip(&mut self) {
+        self.tip_shown = false;
+        if self.hwnd.is_invalid() {
+            return;
+        }
+        // SAFETY: a one-off timer on our own window.
+        unsafe {
+            if self.tip_word().is_some() {
+                SetTimer(Some(self.hwnd), TIP_TIMER, crate::list::TIP_WAIT_MS, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), TIP_TIMER);
+            }
+        }
+    }
+
+    /// A click: no word under the button (it would cover the menu).
+    fn hover_tip_off(&mut self) {
+        self.tip_shown = false;
+        if !self.hwnd.is_invalid() {
+            // SAFETY: stops our own one-off timer.
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIP_TIMER);
+            }
+        }
+    }
+
+    /// TIP_TIMER ran out (window.rs): the icon-only button under the mouse shows its word.
+    pub fn tip_due(&mut self) -> Effect {
+        if self.tip_shown || self.tip_word().is_none() || self.pressed.is_some() {
+            return Effect::None;
+        }
+        self.tip_shown = true;
+        Effect::Redraw
+    }
+
+    /// Draws the word under an icon-only button; called by the window after every part is drawn,
+    /// so it can reach over the list (`inside`: the window inside its border).
+    pub fn paint_tip(&self, r: &mut Renderer, theme: &Theme, inside: Rect) {
+        let Some((part, word)) = self.tip_word().filter(|_| self.tip_shown) else { return };
+        crate::list::paint_tip(r, theme, word, self.rect_of(part), inside, size::FONT);
     }
 
     /// How wide a word button is whose words take `words` DIPs: narrower with only an icon, wider
@@ -653,6 +720,8 @@ impl Toolbar {
                 MenuItem::separator(),
                 MenuItem::new(5, "Ascending").checked(!t.descending && !here),
                 MenuItem::new(6, "Descending").checked(t.descending && !here),
+                MenuItem::separator(),
+                crate::menu::group_menu(t.group_by, [12, 13, 14]),
                 MenuItem::separator(),
                 // (Not checked while a column sorts this folder for now: picking it brings the rules back.)
                 MenuItem::new(8, "Sort rules").checked(custom && !t.column_now),
@@ -1079,7 +1148,10 @@ impl Component for Toolbar {
         self.mouse = (hover == Some(Part::Path)).then_some(e.pos);
         let after = self.mouse.map(|m| self.path_hit(m));
         if hover != self.hover || before != after {
-            self.hover = hover;
+            if hover != self.hover {
+                self.hover = hover;
+                self.wait_for_tip();
+            }
             return Effect::Redraw;
         }
         Effect::None
@@ -1087,6 +1159,7 @@ impl Component for Toolbar {
 
     fn mouse_leave(&mut self, _ctx: &Ctx, _app: &mut AppState) -> Effect {
         let had = self.hover.take().is_some();
+        self.wait_for_tip();
         self.mouse = None;
         if had {
             Effect::Redraw
@@ -1096,6 +1169,7 @@ impl Component for Toolbar {
     }
 
     fn mouse_down(&mut self, ctx: &Ctx, e: &MouseEvent, app: &mut AppState) -> Effect {
+        self.hover_tip_off();
         self.pressed = None;
         self.pressed_step = None;
         self.go_text = None;
@@ -1280,6 +1354,10 @@ impl Component for Toolbar {
             (MENU_SORT, 11) => Effect::Command(Command::SetSort(SortKey::Length, app.tab().descending)),
             (MENU_SORT, 8) => Effect::Command(Command::SetCustomSort(!app.settings.custom_sort || app.tab().column_now)),
             (MENU_SORT, 9) => Effect::Command(Command::OpenSortEditor),
+            (MENU_SORT, 12..=14) => {
+                use crate::groups::GroupBy;
+                Effect::Command(Command::SetGroup([GroupBy::None, GroupBy::Date, GroupBy::Type][item as usize - 12]))
+            }
             (MENU_SETTINGS, _) => self.settings_pick(item),
             (MENU_VIEW, VIEW_RULES) => Effect::Command(Command::OpenSortEditor),
             (MENU_VIEW, VIEW_CUSTOM) => Effect::Command(Command::SetCustomViews(!app.settings.custom_views)),

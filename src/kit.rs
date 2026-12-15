@@ -51,8 +51,6 @@ pub mod size {
     pub const TOGGLE_H: f32 = 20.0;
     /// A checkbox.
     pub const CHECK: f32 = 16.0;
-    /// Drop-downs and text boxes.
-    pub const FIELD_H: f32 = 30.0;
     pub const BUTTON_H: f32 = 28.0;
     /// Buttons lean like SORT and SETTINGS (on a side with another button beside it).
     pub const BUTTON_LEAN: f32 = 8.0;
@@ -62,7 +60,6 @@ pub mod size {
     /// The explanation under a setting's title.
     pub const NOTE_FONT: f32 = 11.0;
     pub const HEADING_FONT: f32 = 12.5;
-    pub const PAGE_TITLE_FONT: f32 = 20.0;
     pub const NAV_FONT: f32 = 12.5;
     /// The close button of a window's own title bar, and its marble (`caption-buttons: marbles`).
     pub const CLOSE_W: f32 = 46.0;
@@ -668,22 +665,8 @@ pub fn separator(r: &mut Renderer, theme: &Theme, x: f32, y: f32, w: f32) {
     r.fill_rect(Rect::new(x, y, w, 1.0), color);
 }
 
-/// 98 / 2000: a group box with its title sitting on its top line, the line broken behind the words
-/// (`heading` is the title's row above the box `card`, as laid out for the other skins).
-pub fn titled_group(r: &mut Renderer, theme: &Theme, card: Rect, heading: Rect, text: &str) {
-    let top = r.snap(heading.y + heading.h / 2.0);
-    let group = Rect::new(card.x, top, card.w, (card.bottom() - top).max(0.0));
-    crate::retroctl::group_box(r, theme, group);
-    let style = TextStyle::new(theme.text);
-    let w = r.measure(text, &style).ceil();
-    let x = r.snap(group.x + 8.0);
-    r.fill_rect(Rect::new(x - 2.0, top - 7.0, w + 4.0, 14.0), theme.toolbar);
-    r.text(text, Rect::new(x, top - 10.0, w + 2.0, 20.0), &style);
-}
-
 /// A group box like File Explorer's Folder Options: a hairline frame round `rect` with the group's
-/// title sitting on its top line, the line broken behind the words (98 / 2000 draw theirs raised,
-/// as `titled_group` does).
+/// title sitting on its top line, the line broken behind the words (raised in 98 / 2000).
 pub fn group(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str) {
     let style = TextStyle::new(if panels(theme) { theme.panel_header_text } else { theme.text }).size(size::HEADING_FONT).semibold();
     let w = r.measure(text, &style).ceil();
@@ -710,7 +693,7 @@ pub fn group(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str) {
 }
 
 /// A small heading above a card ("Starting", "Layout"), in the colour of the sidebar's headings
-/// when the sidebar is in panels (98 / 2000 put theirs on the box's line: `titled_group`).
+/// when the sidebar is in panels.
 pub fn heading(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str) {
     if theme.era.old() {
         let style = TextStyle::new(crate::retroctl::group_title(theme)).size(12.0);
@@ -780,17 +763,6 @@ fn nav_entry(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, selected: 
     if look.focused {
         focus_ring(r, theme, rect.inset(2.0, 2.0), 0.0);
     }
-}
-
-/// A page's title ("Appearance") at the top of a window's page: big and light in Glint's own
-/// skins; an older Windows' bold heading in the dialog font, or 7's dark blue Control Panel title.
-pub fn page_title(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str) {
-    let style = match theme.era {
-        crate::theme::Era::None => TextStyle::new(theme.text_strong).size(size::PAGE_TITLE_FONT).semibold(),
-        crate::theme::Era::Win7 => TextStyle::new(Color::hex(0x1e395b)).size(17.0),
-        _ => TextStyle::new(theme.text_strong).size(14.0).bold(),
-    };
-    r.text(text, rect, &style);
 }
 
 /// Behind a window's page list (the column `column`, already in the sidebar's paint): an older

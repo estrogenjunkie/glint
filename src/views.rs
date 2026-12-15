@@ -14,6 +14,7 @@
 
 use std::ops::Range;
 
+use crate::groups::Group;
 use crate::settings::ViewMode;
 use crate::ui::Rect;
 
@@ -30,6 +31,8 @@ pub const TILE_PAD: f32 = 8.0;
 pub const TILE_TEXT_GAP: f32 = 6.0;
 /// A column of the List view, at the normal text size.
 pub const LIST_COLUMN_W: f32 = 250.0;
+/// Space above a group's heading (Group by), after the group before it.
+pub const GROUP_GAP: f32 = 6.0;
 
 /// How the items flow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,7 +103,7 @@ pub enum Step {
 
 /// Where the items of one listing sit in the list, for one frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Geometry {
+pub struct Geometry<'a> {
     pub flow: Flow,
     /// Where the items scroll (under the column titles when there are some).
     pub area: Rect,
@@ -113,30 +116,132 @@ pub struct Geometry {
     pub count: usize,
     /// Space before the first line and around the tiles.
     pub pad: f32,
+    /// Group by (groups.rs): each group's heading, `head` high, comes before its items, and every
+    /// group starts a new line. Empty: no groups. (Not in the List view.)
+    pub groups: &'a [Group],
+    pub head: f32,
 }
 
-impl Geometry {
+impl<'a> Geometry<'a> {
     /// Details and Tree: rows `row_h` high, as wide as the list.
-    pub fn rows(area: Rect, row_h: f32, count: usize) -> Geometry {
-        Geometry { flow: Flow::Rows, area, cell_w: area.w, cell_h: row_h.max(1.0), per_line: 1, count, pad: 0.0 }
+    pub fn rows(area: Rect, row_h: f32, count: usize) -> Geometry<'a> {
+        Geometry { flow: Flow::Rows, area, cell_w: area.w, cell_h: row_h.max(1.0), per_line: 1, count, pad: 0.0, groups: &[], head: 0.0 }
     }
 
     /// List: columns of names `col_w` wide, `row_h` per name, as many names per column as fit
     /// above the scrollbar's room at the bottom.
-    pub fn columns(area: Rect, row_h: f32, col_w: f32, count: usize) -> Geometry {
+    pub fn columns(area: Rect, row_h: f32, col_w: f32, count: usize) -> Geometry<'a> {
         let row_h = row_h.max(1.0);
         let usable = area.h - SCROLL_GUTTER - 2.0 * 2.0;
         let per_line = ((usable / row_h).floor() as usize).max(1);
-        Geometry { flow: Flow::Columns, area, cell_w: col_w.max(40.0), cell_h: row_h, per_line, count, pad: 2.0 }
+        Geometry { flow: Flow::Columns, area, cell_w: col_w.max(40.0), cell_h: row_h, per_line, count, pad: 2.0, groups: &[], head: 0.0 }
     }
 
     /// The icon views: as many tiles across as fit (at least `tile.min_w` wide each), spread to
     /// fill the width.
-    pub fn grid(area: Rect, tile: Tile, count: usize) -> Geometry {
+    pub fn grid(area: Rect, tile: Tile, count: usize) -> Geometry<'a> {
         let usable = area.w - SCROLL_GUTTER - 2.0 * GRID_PAD;
         let per_line = ((usable / tile.min_w).floor() as usize).max(1);
         let cell_w = (usable / per_line as f32).max(tile.min_w);
-        Geometry { flow: Flow::Grid, area, cell_w, cell_h: tile.h(), per_line, count, pad: GRID_PAD }
+        Geometry { flow: Flow::Grid, area, cell_w, cell_h: tile.h(), per_line, count, pad: GRID_PAD, groups: &[], head: 0.0 }
+    }
+
+    /// The same, with the items under the groups' headings, `head` high (none in the List view).
+    pub fn grouped(self, groups: &'a [Group], head: f32) -> Geometry<'a> {
+        if self.flow == Flow::Columns || groups.is_empty() {
+            return self;
+        }
+        Geometry { groups, head, ..self }
+    }
+
+    fn has_groups(&self) -> bool {
+        !self.groups.is_empty()
+    }
+
+    /// A group's lines of items.
+    fn group_lines(&self, g: &Group) -> usize {
+        g.len.div_ceil(self.per_line.max(1))
+    }
+
+    /// How long group `g` is, its heading and items, without the gap after it.
+    fn group_len(&self, g: &Group) -> f32 {
+        self.head + self.group_lines(g) as f32 * self.cell_h
+    }
+
+    /// Where each group starts, down from the top of everything (unscrolled), in order.
+    fn group_tops(&self) -> impl Iterator<Item = (usize, f32)> + '_ {
+        let mut y = self.pad;
+        self.groups.iter().enumerate().map(move |(i, g)| {
+            let top = y;
+            y += self.group_len(g) + GROUP_GAP;
+            (i, top)
+        })
+    }
+
+    /// The group item `row` is in.
+    fn group_of(&self, row: usize) -> usize {
+        self.groups.partition_point(|g| g.start + g.len <= row).min(self.groups.len().saturating_sub(1))
+    }
+
+    fn group_top(&self, gi: usize) -> f32 {
+        self.group_tops().nth(gi).map_or(self.pad, |(_, t)| t)
+    }
+
+    /// Where item `row`'s line starts, down from the top of everything, and whether it's its
+    /// group's first line (grouped only).
+    fn line_top(&self, row: usize) -> (f32, bool) {
+        let gi = self.group_of(row);
+        let g = &self.groups[gi];
+        let line = row.saturating_sub(g.start) / self.per_line.max(1);
+        (self.group_top(gi) + self.head + line as f32 * self.cell_h, line == 0)
+    }
+
+    /// Group `gi`'s heading on screen, with the list scrolled by `scroll`.
+    pub fn heading(&self, gi: usize, scroll: f32) -> Rect {
+        let a = self.area;
+        let x = if self.flow == Flow::Grid { a.x + self.pad } else { a.x };
+        let w = if self.flow == Flow::Grid { a.w - SCROLL_GUTTER - 2.0 * self.pad } else { a.w };
+        Rect::new(x, a.y + self.group_top(gi) - scroll, w.max(0.0), self.head)
+    }
+
+    /// The headings at least partly on screen.
+    pub fn headings(&self, scroll: f32) -> Vec<usize> {
+        let view = self.view();
+        self.group_tops().filter(|&(_, top)| top + self.head > scroll && top < scroll + view).map(|(i, _)| i).collect()
+    }
+
+    /// The group whose heading is under `p`.
+    pub fn heading_at(&self, p: crate::ui::Point, scroll: f32) -> Option<usize> {
+        if !self.has_groups() || !self.area.contains(p) {
+            return None;
+        }
+        self.headings(scroll).into_iter().find(|&i| self.heading(i, scroll).contains(p))
+    }
+
+    /// The items whose lines meet the span `from`..`to` (down from the top of everything).
+    fn grouped_span(&self, from: f32, to: f32) -> Range<usize> {
+        let n = self.per_line.max(1);
+        let (mut first, mut last) = (None, 0);
+        for (i, top) in self.group_tops() {
+            let g = &self.groups[i];
+            let items = top + self.head;
+            let end = items + self.group_lines(g) as f32 * self.cell_h;
+            if g.len == 0 || end <= from || items >= to {
+                continue;
+            }
+            let l0 = (((from - items) / self.cell_h).floor().max(0.0)) as usize;
+            let l1 = (((to - items) / self.cell_h).ceil().max(0.0) as usize).min(self.group_lines(g));
+            let a = g.start + (l0 * n).min(g.len);
+            let b = g.start + (l1 * n).min(g.len);
+            if a < b {
+                first.get_or_insert(a);
+                last = b;
+            }
+        }
+        match first {
+            Some(f) => f.min(self.count)..last.min(self.count),
+            None => 0..0,
+        }
     }
 
     /// Whether it scrolls sideways (the List view).
@@ -160,6 +265,10 @@ impl Geometry {
 
     /// The length of everything, in the direction the list scrolls.
     pub fn content(&self) -> f32 {
+        if self.has_groups() {
+            let last = self.groups.len() - 1;
+            return self.group_top(last) + self.group_len(&self.groups[last]) + if self.flow == Flow::Rows { 4.0 } else { self.pad };
+        }
         match self.flow {
             // (A little room under the last row, as before there were views.)
             Flow::Rows => self.count as f32 * self.cell_h + 4.0,
@@ -188,8 +297,15 @@ impl Geometry {
 
     /// Where item `row`'s cell is on screen, with the list scrolled by `scroll`.
     pub fn cell(&self, row: usize, scroll: f32) -> Rect {
-        let (line, k) = self.place(row);
         let a = self.area;
+        if self.has_groups() {
+            let g = &self.groups[self.group_of(row)];
+            let k = row.saturating_sub(g.start) % self.per_line.max(1);
+            let (top, _) = self.line_top(row);
+            let x = if self.flow == Flow::Grid { a.x + self.pad + k as f32 * self.cell_w } else { a.x };
+            return Rect::new(x, a.y + top - scroll, self.cell_w, self.cell_h);
+        }
+        let (line, k) = self.place(row);
         match self.flow {
             Flow::Rows => Rect::new(a.x, a.y + row as f32 * self.cell_h - scroll, a.w, self.cell_h),
             Flow::Columns => Rect::new(a.x + self.pad + line as f32 * self.cell_w - scroll, a.y + self.pad + k as f32 * self.cell_h, self.cell_w, self.cell_h),
@@ -212,6 +328,33 @@ impl Geometry {
     pub fn row_at(&self, p: crate::ui::Point, scroll: f32) -> Option<usize> {
         let a = self.area;
         if !a.contains(p) {
+            return None;
+        }
+        if self.has_groups() {
+            let y = p.y - a.y + scroll;
+            let n = self.per_line.max(1);
+            for (i, top) in self.group_tops() {
+                let g = &self.groups[i];
+                let items = top + self.head;
+                if y < items || y >= items + self.group_lines(g) as f32 * self.cell_h {
+                    continue;
+                }
+                let line = ((y - items) / self.cell_h) as usize;
+                let k = if self.flow == Flow::Grid {
+                    let x = p.x - a.x - self.pad;
+                    if x < 0.0 || x >= n as f32 * self.cell_w {
+                        return None;
+                    }
+                    line * n + (x / self.cell_w) as usize
+                } else {
+                    line
+                };
+                let row = (k < g.len).then_some(g.start + k)?;
+                return match self.flow {
+                    Flow::Grid => Self::tile(self.cell(row, scroll)).contains(p).then_some(row),
+                    _ => Some(row),
+                };
+            }
             return None;
         }
         match self.flow {
@@ -239,6 +382,9 @@ impl Geometry {
 
     /// The items whose cells are (partly) on screen.
     pub fn visible(&self, scroll: f32) -> Range<usize> {
+        if self.has_groups() {
+            return self.grouped_span(scroll, scroll + self.view());
+        }
         let line = self.line();
         let first = ((scroll - self.pad) / line).floor().max(0.0) as usize;
         let last = ((scroll + self.view() - self.pad) / line).ceil().max(0.0) as usize;
@@ -261,6 +407,9 @@ impl Geometry {
     /// The items whose lines fall within `r` (in the direction the list scrolls).
     fn visible_in(&self, r: Rect, scroll: f32) -> Range<usize> {
         let (from, len) = if self.sideways() { (r.x - self.area.x, r.w) } else { (r.y - self.area.y, r.h) };
+        if self.has_groups() {
+            return self.grouped_span(from + scroll, from + len + scroll);
+        }
         let line = self.line();
         let first = ((from + scroll - self.pad) / line).floor().max(0.0) as usize;
         let last = ((from + len + scroll - self.pad) / line).ceil().max(0.0) as usize + 1;
@@ -269,6 +418,21 @@ impl Geometry {
 
     /// Where to scroll so item `row` is fully on screen (`scroll` when it already is).
     pub fn reveal(&self, row: usize, scroll: f32) -> f32 {
+        if self.has_groups() {
+            let (top, first) = self.line_top(row);
+            // A group's first line comes with its heading.
+            let start = if first { top - self.head } else { top };
+            let end = top + self.cell_h;
+            let margin = if self.flow == Flow::Rows { 4.0 } else { self.pad };
+            let to = if start < scroll {
+                if start <= self.pad + self.head { 0.0 } else { start }
+            } else if end > scroll + self.view() {
+                end - self.view() + margin
+            } else {
+                scroll
+            };
+            return to.clamp(0.0, self.max_scroll());
+        }
         let (line, _) = self.place(row);
         let (start, margin) = match self.flow {
             Flow::Rows => (row as f32 * self.cell_h, 4.0),
@@ -291,6 +455,10 @@ impl Geometry {
 
     /// Where to scroll to put item `row` in the middle (far away: going up to a big folder).
     pub fn centre(&self, row: usize) -> f32 {
+        if self.has_groups() {
+            let (top, _) = self.line_top(row);
+            return (top - self.view() / 2.0 + self.cell_h / 2.0).clamp(0.0, self.max_scroll());
+        }
         let (line, _) = self.place(row);
         let start = self.pad + line as f32 * self.line();
         (start - self.view() / 2.0 + self.line() / 2.0).clamp(0.0, self.max_scroll())
@@ -321,12 +489,48 @@ impl Geometry {
                 row
             }
         };
+        if self.has_groups() && self.flow == Flow::Grid && matches!(key, Step::Up | Step::Down) {
+            return self.grouped_step(row, key == Step::Down);
+        }
         match (self.flow, key) {
             (Flow::Rows, Step::Up) | (Flow::Columns, Step::Up) | (Flow::Grid, Step::Left) => back(1),
             (Flow::Rows, Step::Down) | (Flow::Columns, Step::Down) | (Flow::Grid, Step::Right) => (row + 1).min(last),
             (Flow::Grid, Step::Up) | (Flow::Columns, Step::Left) => back(n),
             (Flow::Grid, Step::Down) | (Flow::Columns, Step::Right) => on(n),
             (Flow::Rows, Step::Left | Step::Right) => row,
+        }
+    }
+
+    /// Up or down a line of tiles with groups: in the same place along the line, into the group
+    /// before or after at its ends (its nearest line, the last tile when it's shorter).
+    fn grouped_step(&self, row: usize, down: bool) -> usize {
+        let n = self.per_line.max(1);
+        let gi = self.group_of(row);
+        let g = &self.groups[gi];
+        let k = row - g.start;
+        let col = k % n;
+        if down {
+            if k + n < g.len {
+                return row + n;
+            }
+            if k / n < (g.len - 1) / n {
+                return g.start + g.len - 1;
+            }
+            match self.groups[gi + 1..].iter().find(|g| g.len > 0) {
+                Some(next) => next.start + col.min(next.len - 1),
+                None => row,
+            }
+        } else {
+            if k >= n {
+                return row - n;
+            }
+            match self.groups[..gi].iter().rev().find(|g| g.len > 0) {
+                Some(prev) => {
+                    let last_line = (prev.len - 1) / n;
+                    prev.start + (last_line * n + col).min(prev.len - 1)
+                }
+                None => row,
+            }
         }
     }
 
@@ -341,6 +545,10 @@ impl Geometry {
 
     /// The first item at least partly on screen (where paging starts without a cursor).
     pub fn first_shown(&self, scroll: f32) -> usize {
+        if self.has_groups() {
+            let v = self.visible(scroll);
+            return (v.start..v.end).find(|&r| self.cell(r, scroll).y >= self.area.y).unwrap_or(v.start).min(self.count.saturating_sub(1));
+        }
         let line = ((scroll - self.pad) / self.line()).ceil().max(0.0) as usize;
         (line * self.per_line).min(self.count.saturating_sub(1))
     }
@@ -435,6 +643,84 @@ mod tests {
         hit.sort_unstable();
         assert_eq!(hit, vec![0, 1, g.per_line, g.per_line + 1]);
         assert!(g.touching(Rect::new(AREA.x, AREA.y, 3.0, 3.0), 0.0).is_empty(), "the margin touches nothing");
+    }
+
+    fn groups(spans: &[(usize, usize, bool)]) -> Vec<Group> {
+        spans.iter().enumerate().map(|(i, &(start, len, folded))| Group { key: format!("{i}"), name: format!("G{i}"), start, len, total: len.max(1), folded }).collect()
+    }
+
+    #[test]
+    fn grouped_rows_sit_under_their_headings() {
+        // Three groups: 2 items, one folded (0 shown), 3 items. Headings 30 high, rows 28.
+        let gs = groups(&[(0, 2, false), (2, 0, true), (2, 3, false)]);
+        let g = Geometry::rows(AREA, 28.0, 5).grouped(&gs, 30.0);
+        let y = |row| g.cell(row, 0.0).y - AREA.y;
+        assert_eq!((y(0), y(1)), (30.0, 58.0));
+        // The folded group: its heading only. Then the third.
+        let third = 30.0 + 56.0 + GROUP_GAP + 30.0 + GROUP_GAP;
+        assert_eq!(g.heading(2, 0.0).y - AREA.y, third);
+        assert_eq!(y(2), third + 30.0);
+        assert_eq!(g.content(), third + 30.0 + 3.0 * 28.0 + 4.0);
+        // A heading is no item; the item under the mouse is found below it.
+        let at = |dy: f32| Point::new(150.0, AREA.y + dy);
+        assert_eq!(g.row_at(at(10.0), 0.0), None);
+        assert_eq!(g.heading_at(at(10.0), 0.0), Some(0));
+        assert_eq!(g.heading_at(at(30.0 + 56.0 + GROUP_GAP + 5.0), 0.0), Some(1), "the folded group's heading");
+        assert_eq!(g.row_at(at(31.0), 0.0), Some(0));
+        assert_eq!(g.row_at(at(third + 30.0 + 29.0), 0.0), Some(3));
+        assert_eq!(g.visible(0.0), 0..5);
+        // Down from the last item of a group goes on to the next group's first.
+        assert_eq!(g.step(1, Step::Down), 2);
+        // Revealing a group's first item brings its heading too.
+        let tall = groups(&[(0, 20, false), (20, 20, false)]);
+        let t = Geometry::rows(AREA, 28.0, 40).grouped(&tall, 30.0);
+        let s = t.reveal(20, 0.0);
+        assert!(t.shows(20, s));
+        let back = t.reveal(20, 2000.0_f32.min(t.max_scroll()));
+        assert_eq!(back, t.heading(1, 0.0).y - AREA.y, "scrolled up to the heading");
+    }
+
+    #[test]
+    fn grouped_tiles_start_a_new_line_per_group() {
+        let tile = Tile::of(ViewMode::Large);
+        // 4 tiles a line (see tiles_fill_the_width_and_wrap). Groups of 5 and 2.
+        let gs = groups(&[(0, 5, false), (5, 2, false)]);
+        let g = Geometry::grid(AREA, tile, 7).grouped(&gs, 30.0);
+        assert_eq!(g.per_line, 4);
+        // The 5th tile wraps; the second group starts at the left on a line of its own.
+        assert_eq!(g.cell(4, 0.0).x, g.cell(0, 0.0).x);
+        assert_eq!(g.cell(5, 0.0).x, g.cell(0, 0.0).x);
+        assert!(g.cell(5, 0.0).y > g.cell(4, 0.0).bottom());
+        // Arrows: down from tile 1 of the first line goes to tile 4 (the shorter line's last),
+        // down again into the next group, keeping its place along the line where it can.
+        assert_eq!(g.step(1, Step::Down), 4);
+        assert_eq!(g.step(4, Step::Down), 5);
+        assert_eq!(g.step(3, Step::Down), 4, "into the shorter last line");
+        assert_eq!(g.step(6, Step::Up), 4, "up into the group before, at its place");
+        assert_eq!(g.step(5, Step::Up), 4);
+        assert_eq!(g.step(6, Step::Down), 6, "the end");
+        // Left and right go on across groups.
+        assert_eq!((g.step(4, Step::Right), g.step(5, Step::Left)), (5, 4));
+        let c = g.cell(5, 0.0);
+        assert_eq!(g.row_at(Point::new(c.x + 20.0, c.y + 20.0), 0.0), Some(5));
+        assert_eq!(g.visible(0.0), 0..7);
+    }
+
+    #[test]
+    fn the_list_view_has_no_groups() {
+        let gs = groups(&[(0, 2, false)]);
+        let g = Geometry::columns(AREA, 28.0, 250.0, 2).grouped(&gs, 30.0);
+        assert!(g.groups.is_empty());
+    }
+
+    #[test]
+    fn every_group_folded_is_only_headings() {
+        let gs = groups(&[(0, 0, true), (0, 0, true)]);
+        let g = Geometry::rows(AREA, 28.0, 0).grouped(&gs, 30.0);
+        assert_eq!(g.visible(0.0), 0..0);
+        assert_eq!(g.headings(0.0), vec![0, 1]);
+        assert_eq!(g.step(0, Step::Down), 0);
+        assert_eq!(g.row_at(Point::new(150.0, AREA.y + 5.0), 0.0), None);
     }
 
     #[test]

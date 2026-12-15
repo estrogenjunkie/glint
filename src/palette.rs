@@ -17,7 +17,7 @@ use std::cell::Cell;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_UP,
+    GetKeyState, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{GetParent, SendMessageW, WM_CHAR, WM_KEYDOWN, WM_SYSCHAR, WM_SYSKEYDOWN};
@@ -520,10 +520,7 @@ impl CommandBox {
         if let Some(b) = self.edit.as_mut() {
             b.hide();
         }
-        // SAFETY: handing the keyboard to our own window.
-        unsafe {
-            let _ = SetFocus(Some(window));
-        }
+        crate::testhide::focus(window);
     }
 
     /// Whether `p` is on the box (the pointer there is a plain arrow).

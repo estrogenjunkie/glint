@@ -485,7 +485,7 @@ impl Service {
 
     fn start_thread(&self) -> bool {
         let (shared, tx) = (self.shared.clone(), self.tx.clone());
-        shell::background("thumbnails", move || work(&shared, &tx))
+        shell::quiet_background("thumbnails", move || work(&shared, &tx))
     }
 
     /// Takes in what the thread finished.

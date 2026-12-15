@@ -1,6 +1,6 @@
 [package]
 name = "glint"
-version = "26.12.3"
+version = "26.12.4"
 edition = "2021"
 description = "A fast, lightweight file explorer for Windows that draws everything itself"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -61,6 +61,8 @@ features = [
     "Win32_Media_MediaFoundation",
     "Win32_Networking_WinHttp",
     "Win32_Security",
+    # Your user id as text, for your folder in the Recycle Bin (fastbin.rs).
+    "Win32_Security_Authorization",
     # Working out a file's fingerprint (SHA-256, MD5, SHA-1) in the details panel (details.rs).
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",

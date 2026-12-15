@@ -45,11 +45,11 @@ pub const UPDATE_AUTOMATICALLY: &str = "Installs a new version as soon as an aut
 /// What "Row size" changes, behind its (i).
 pub const ROW_SIZE: &str = "Only changes spacing.";
 
-/// What "Skin editor layout" changes, behind its (i).
-pub const SKIN_EDITOR_LAYOUT: &str = "Only affects the docked window.";
-
 /// Where the columns picked in Settings show, under "Default columns".
 pub const DEFAULT_COLUMNS: &str = "The same columns show in every folder.";
+
+/// What "Frame rate" under Video preview changes, behind its (i).
+pub const VIDEO_FPS: &str = "Increases the frame rate of video previews, at the cost of slightly more CPU and GPU use.";
 
 /// The file size the "Size format" choices show as their example.
 const SIZE_EXAMPLE: u64 = 3_247_000;
@@ -86,7 +86,6 @@ pub const LIVE: &[&str] = &[
     "Skin",
     "Theme",
     "@SkinEditor",
-    "SkinsWindow",
     "Size",
     "ShowSidebar",
     "ShowDetails",
@@ -103,8 +102,8 @@ pub const LIVE: &[&str] = &[
     "FoldersFirst",
     "CustomSort",
     "CustomViews",
-    "SortWindow",
     "ConfirmDelete",
+    "VideoFps",
     // Mouse and keyboard
     "SingleClick",
     "DoubleClickUp",
@@ -570,7 +569,7 @@ pub fn page(i: usize, f: &Facts) -> Vec<Item> {
     let items = match i {
         0 => general(f),
         1 => look(f),
-        2 => files(),
+        2 => files(f),
         3 => keys_page(f),
         _ => about(f),
     };
@@ -663,14 +662,6 @@ fn look(f: &Facts) -> Vec<Item> {
             Row::new("Skin", "", None, Ctl::Choice("Skin", skin_choices(f))).long(),
             choice("Theme", "Light/dark mode", None, &[(S("system"), "System"), (S("light"), "Light"), (S("dark"), "Dark")]).radios(),
             Row::new("@SkinEditor", "Skins", None, Ctl::Button("EDIT SKINS\u{2026}".into(), Act::SkinEditor)),
-            choice(
-                "SkinsWindow",
-                "Skin editor layout",
-                f.info_open.filter(|k| *k == "SkinsWindow").map(|_| SKIN_EDITOR_LAYOUT),
-                &[(S("compact"), "Compact"), (S("slim"), "Slim"), (S("wide"), "Wide")],
-            )
-            .long()
-            .info(),
         ]),
         Item::Heading("Layout"),
         Item::Card(vec![
@@ -720,7 +711,7 @@ fn look(f: &Facts) -> Vec<Item> {
     ]
 }
 
-fn files() -> Vec<Item> {
+fn files(f: &Facts) -> Vec<Item> {
     use Val::S;
     let column = |name: &'static str, title: &str| Row::new("Columns", title, None, Ctl::ToggleIn("Columns", name)).more();
     // Each choice with an example, in the person's own date and number style (as the column
@@ -764,10 +755,18 @@ fn files() -> Vec<Item> {
             toggle("FoldersFirst", "Folders first", None),
             Row::new("CustomSort", "Sort rules", None, Ctl::ButtonToggle("EDIT\u{2026}".into(), Act::SortEditor, "CustomSort")),
             Row::new("CustomViews", "View rules", None, Ctl::ButtonToggle("EDIT\u{2026}".into(), Act::SortEditor, "CustomViews")).more(),
-            choice("SortWindow", "Rules editor", None, &[(S("compact"), "Compact"), (S("slim"), "Slim"), (S("wide"), "Wide")]).long(),
         ]),
         Item::Heading("Ask before deleting"),
         Item::Card(vec![choice("ConfirmDelete", "", None, &[(S("permanent"), "Only when deleting permanently"), (S("always"), "Always"), (S("never"), "Never")]).radios()]),
+        Item::Heading("Video preview"),
+        Item::Card(vec![choice(
+            "VideoFps",
+            "Frame rate",
+            f.info_open.filter(|k| *k == "VideoFps").map(|_| VIDEO_FPS),
+            &[(Val::N(30.0), "30 fps"), (Val::N(60.0), "60 fps"), (Val::N(120.0), "120 fps"), (Val::N(240.0), "240 fps")],
+        )
+        .long()
+        .info()]),
     ]
 }
 
@@ -1082,6 +1081,9 @@ mod tests {
         // Year first is the same everywhere: "Year first (2026-10-06 14:32)".
         assert_eq!(dates[2].len(), "Year first (2026-10-06 14:32)".len(), "{}", dates[2]);
         assert_eq!(title_of("SizeFormat").as_deref(), Some("Size format"));
+        // Video preview: the frame rate, four choices, 30 first.
+        assert_eq!(title_of("VideoFps").as_deref(), Some("Frame rate"));
+        assert_eq!(labels("VideoFps"), ["30 fps", "60 fps", "120 fps", "240 fps"]);
         let sizes = labels("SizeFormat");
         assert_eq!(sizes.len(), 2);
         assert!(sizes[0].starts_with("Automatic (3") && sizes[0].ends_with(" MB)"), "{}", sizes[0]);
@@ -1099,14 +1101,13 @@ mod tests {
         assert_eq!(title_of("FoldersFirst").as_deref(), Some("Folders first"));
         assert_eq!(title_of("CustomSort").as_deref(), Some("Sort rules"));
         assert_eq!(title_of("CustomViews").as_deref(), Some("View rules"));
-        assert_eq!(title_of("SortWindow").as_deref(), Some("Rules editor"));
     }
 
     /// An (i) shows its words only while it's open, on the row it belongs to.
     #[test]
     fn the_i_rows_say_their_words_when_open() {
         let Value::Object(values) = serde_json::to_value(Settings::default()).unwrap() else { panic!() };
-        for (p, key, words) in [(0, "StayRunning", STAY_RUNNING), (0, "WinEAfterQuit", TEMP_WIN_E_FIX), (1, "Size", ROW_SIZE), (1, "SkinsWindow", SKIN_EDITOR_LAYOUT), (ABOUT, "UpdateAutomatically", UPDATE_AUTOMATICALLY)] {
+        for (p, key, words) in [(0, "StayRunning", STAY_RUNNING), (0, "WinEAfterQuit", TEMP_WIN_E_FIX), (1, "Size", ROW_SIZE), (ABOUT, "UpdateAutomatically", UPDATE_AUTOMATICALLY)] {
             let closed = page(p, &facts(&values));
             let row = rows(&closed).find(|r| r.key == key).unwrap_or_else(|| panic!("{key}"));
             assert!(row.info && row.note.is_none(), "{key}");

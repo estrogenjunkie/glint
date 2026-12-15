@@ -736,33 +736,6 @@ pub enum SettingsSkins {
     Tiles,
 }
 
-/// How the Skins window is laid out ("Skins window" on the Appearance page).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SkinsWindow {
-    /// One column, 420 wide: the skin in a drop-down at the top with undo, redo and a menu of the
-    /// rest, sections that fold, and one search for every setting.
-    #[default]
-    Compact,
-    /// Two columns, 600 wide: a narrow list of the skins, small icon buttons, smaller rows.
-    Slim,
-    /// Two columns, 780 wide: the list of the skins with its nine buttons, big rows.
-    Wide,
-}
-
-/// How the sort order's editor is laid out ("Sort editor" on the Files and folders page).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SortWindow {
-    /// 360 wide: one row at the top (the switch, undo, redo and a menu of the rest), the rules a
-    /// little smaller, the problems folded into one line under them.
-    #[default]
-    Compact,
-    /// 410 wide: as Wide, with small icon buttons (their names show under the mouse).
-    Slim,
-    /// 470 wide: word buttons (DETACH, GUIDE, START FROM…), every problem written out.
-    Wide,
-}
 
 /// Light or dark.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1022,6 +995,9 @@ pub struct SavedTab {
     pub back: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub forward: Vec<String>,
+    /// Group by ("Group": "date" or "type"; groups.rs).
+    #[serde(skip_serializing_if = "crate::groups::GroupBy::is_none")]
+    pub group: crate::groups::GroupBy,
 }
 
 /// How many Back (and Forward) places a pinned tab saves.
@@ -1060,14 +1036,16 @@ enum SavedTabForm {
         back: Vec<String>,
         #[serde(rename = "Forward", default)]
         forward: Vec<String>,
+        #[serde(rename = "Group", default)]
+        group: Option<String>,
     },
 }
 
 impl From<SavedTabForm> for SavedTab {
     fn from(form: SavedTabForm) -> SavedTab {
         match form {
-            SavedTabForm::Path(path) => SavedTab { path, sort_column: 0, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new() },
-            SavedTabForm::Full { path, sort_column, sort_descending, view, pinned, back, forward } => {
+            SavedTabForm::Path(path) => SavedTab { path, sort_column: 0, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new(), group: Default::default() },
+            SavedTabForm::Full { path, sort_column, sort_descending, view, pinned, back, forward, group } => {
                 // (Only a pinned tab keeps them; a hand edit can't make the file grow without end.)
                 let keep = |mut v: Vec<String>| {
                     if !pinned {
@@ -1077,7 +1055,8 @@ impl From<SavedTabForm> for SavedTab {
                     v
                 };
                 let (back, forward) = (keep(back), keep(forward));
-                SavedTab { path, sort_column, sort_descending, view: view.as_deref().and_then(ViewMode::from_key), pinned, back, forward }
+                let group = group.as_deref().map(crate::groups::GroupBy::from_key).unwrap_or_default();
+                SavedTab { path, sort_column, sort_descending, view: view.as_deref().and_then(ViewMode::from_key), pinned, back, forward, group }
             }
         }
     }
@@ -1112,8 +1091,6 @@ pub struct Settings {
     pub settings_style: SettingsStyle,
     pub settings_show: SettingsShow,
     pub settings_skins: SettingsSkins,
-    /// How the Skins window is laid out.
-    pub skins_window: SkinsWindow,
     /// The Skins window is popped out (its own big window, not beside the main window), and
     /// where it was last: left, top, width, height in screen pixels.
     pub skins_popped: bool,
@@ -1183,6 +1160,9 @@ pub struct Settings {
     /// Quick access places removed from the sidebar (right-click > Remove from Quick access), by
     /// id: home, desktop, documents, downloads, pictures, music, videos, recycle.
     pub hidden_places: Vec<String>,
+    /// The Quick access places in the order they were dragged into (by id, as `hidden_places`);
+    /// empty: Glint's own order.
+    pub place_order: Vec<String>,
     /// Files and folders marked with right-click > Add to Favorites (full paths, newest last):
     /// Home's Favorites list (home.rs).
     pub favorites: Vec<String>,
@@ -1302,8 +1282,6 @@ pub struct Settings {
     /// own, in the middle, wide enough for its lines. (Older versions wrote "SortDetached", docked
     /// at first: it's left out, so everyone starts with it on its own.)
     pub sort_docked: bool,
-    /// How the sort order editor is laid out.
-    pub sort_window: SortWindow,
     /// Where the sort order editor was last on its own: left, top, width, height in screen pixels.
     pub sort_bounds: Option<[i32; 4]>,
     /// The skin editor's guide is hidden.
@@ -1325,6 +1303,9 @@ pub struct Settings {
     pub preview_wrap: bool,
     /// How loud the Space preview plays videos (0 to 1), as last set there.
     pub preview_volume: f32,
+    /// How many times a second the Space preview shows a playing video's newest frame: 30, 60,
+    /// 120 or 240 (Settings > Files > Video preview).
+    pub video_fps: f32,
 }
 
 impl Default for Settings {
@@ -1340,7 +1321,6 @@ impl Default for Settings {
             settings_style: SettingsStyle::Ticks,
             settings_show: SettingsShow::All,
             settings_skins: SettingsSkins::List,
-            skins_window: SkinsWindow::Compact,
             skins_popped: false,
             skins_bounds: None,
             settings_search: true,
@@ -1389,6 +1369,7 @@ impl Default for Settings {
             pinned: Vec::new(),
             pin_names: BTreeMap::new(),
             hidden_places: Vec::new(),
+            place_order: Vec::new(),
             favorites: Vec::new(),
             tab_sets: Vec::new(),
             folder_sizes: true,
@@ -1416,7 +1397,6 @@ impl Default for Settings {
             upgraded: 0,
             sort_guide_shown: false,
             sort_docked: false,
-            sort_window: SortWindow::Compact,
             sort_bounds: None,
             theme_guide_hidden: false,
             rail_group: RailGroup::Quick,
@@ -1427,6 +1407,7 @@ impl Default for Settings {
             preview_info: true,
             preview_wrap: true,
             preview_volume: 0.5,
+            video_fps: 30.0,
         }
     }
 }
@@ -1445,8 +1426,6 @@ const CHOICES: &[&str] = &[
     "SettingsStyle",
     "SettingsShow",
     "SettingsSkins",
-    "SkinsWindow",
-    "SortWindow",
     "SettingsSearch",
     "SettingsDots",
     "SettingsReset",
@@ -1488,6 +1467,7 @@ const CHOICES: &[&str] = &[
     "Pinned",
     "PinNames",
     "HiddenPlaces",
+    "PlaceOrder",
     // Home's Favorites (home.rs).
     "Favorites",
     // Saved groups of tabs (app/forms.rs), and folder sizes (foldersize.rs).
@@ -1509,7 +1489,19 @@ const CHOICES: &[&str] = &[
     "PreviewInfo",
     "PreviewWrap",
     "PreviewVolume",
+    "VideoFps",
 ];
+
+/// The frame rates Settings offers for playing videos; anything else in the file becomes the
+/// nearest of them (and a broken number 30, the default).
+pub const VIDEO_FPS: [f32; 4] = [30.0, 60.0, 120.0, 240.0];
+
+pub fn video_fps_choice(fps: f32) -> f32 {
+    if !fps.is_finite() {
+        return 30.0;
+    }
+    VIDEO_FPS.into_iter().min_by(|a, b| (a - fps).abs().total_cmp(&(b - fps).abs())).unwrap_or(30.0)
+}
 
 /// How many pinned folders, and how many favorites, a settings file may bring back: far more than
 /// anyone adds (nothing stops adding, so what's past this would be lost at the next start).
@@ -1671,6 +1663,14 @@ impl Settings {
             }
             new
         });
+        let mut seen: Vec<String> = Vec::new();
+        self.place_order.retain(|id| {
+            let new = !id.trim().is_empty() && !seen.contains(id);
+            if new {
+                seen.push(id.clone());
+            }
+            new
+        });
         // No skin is the default one; a skin that is no longer built in is Lilac.
         self.skin = crate::skin::id_or_default(&self.skin);
         // Where updates come from: a GitHub repository as owner/name, nothing else (update.rs).
@@ -1704,6 +1704,7 @@ impl Settings {
         }
         self.home_columns = if self.home_columns.is_finite() { self.home_columns.round().clamp(2.0, 6.0) } else { 3.0 };
         self.preview_volume = self.preview_volume.clamp(0.0, 1.0);
+        self.video_fps = video_fps_choice(self.video_fps);
     }
 }
 
@@ -1756,7 +1757,7 @@ pub fn dark_for(mode: ThemeMode) -> bool {
 /// except with "Tabs from last time", where last time's tabs come back too (like a browser), so
 /// they aren't lost; the folder is then the active tab (an already open tab for it is reused).
 pub fn initial_tabs(s: &Settings, opened: Option<&str>, home: &str) -> (Vec<SavedTab>, usize) {
-    let plain = |path: &str| SavedTab { path: path.to_string(), sort_column: s.sort_column, sort_descending: s.sort_descending, view: None, pinned: false, back: Vec::new(), forward: Vec::new() };
+    let plain = |path: &str| SavedTab { path: path.to_string(), sort_column: s.sort_column, sort_descending: s.sort_descending, view: None, pinned: false, back: Vec::new(), forward: Vec::new(), group: Default::default() };
     let restore = s.startup == Startup::Restore;
     // Pinned tabs come back whatever the start says, first in the row as they were.
     let mut tabs: Vec<SavedTab> = if restore { Vec::new() } else { s.tabs.iter().filter(|t| t.pinned).cloned().collect() };
@@ -2193,7 +2194,7 @@ mod tests {
             terminal: Terminal::GitBash,
             ..Default::default()
         };
-        s.tabs = vec![SavedTab { path: "C:\\Users".into(), sort_column: 1, sort_descending: true, view: None, pinned: false, back: Vec::new(), forward: Vec::new() }, SavedTab { path: "".into(), sort_column: 0, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new() }];
+        s.tabs = vec![SavedTab { path: "C:\\Users".into(), sort_column: 1, sort_descending: true, view: None, pinned: false, back: Vec::new(), forward: Vec::new(), group: Default::default() }, SavedTab { path: "".into(), sort_column: 0, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new(), group: Default::default() }];
         s.active_tab = 1;
         s.bounds = Some([10, 20, 1000, 700]);
         s.column_width_map.insert("size".into(), 120.0);
@@ -2286,7 +2287,7 @@ mod tests {
         let (tabs, active) = initial_tabs(&s, None, home);
         assert_eq!((tabs.len(), tabs[0].path.as_str(), tabs[0].sort_column, active), (1, home, 2, 0));
         // By default (Home) the saved tabs stay saved, but Glint starts in the home folder.
-        s.tabs = ["C:\\a", "C:\\b"].iter().map(|p| SavedTab { path: p.to_string(), sort_column: 1, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new() }).collect();
+        s.tabs = ["C:\\a", "C:\\b"].iter().map(|p| SavedTab { path: p.to_string(), sort_column: 1, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new(), group: Default::default() }).collect();
         s.active_tab = 1;
         let (tabs, active) = initial_tabs(&s, None, home);
         assert_eq!((tabs.len(), tabs[0].path.as_str(), active), (1, home, 0));
@@ -2325,7 +2326,7 @@ mod tests {
     fn two_windows_dont_undo_each_others_choices() {
         // This window read the file with hidden files off and dark, then changed only the theme.
         let synced = choices_of(&Settings::default());
-        let ours = Settings { theme: ThemeMode::Light, tabs: vec![SavedTab { path: "C:\\ours".into(), sort_column: 0, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new() }], ..Default::default() };
+        let ours = Settings { theme: ThemeMode::Light, tabs: vec![SavedTab { path: "C:\\ours".into(), sort_column: 0, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new(), group: Default::default() }], ..Default::default() };
         // Meanwhile the other window turned hidden files on, and a newer Glint added a value.
         let mut disk = choices_of(&Settings { show_hidden: true, ..Default::default() });
         disk.insert("Tabs".into(), serde_json::json!(["C:\\theirs"]));
@@ -2760,7 +2761,7 @@ mod tests {
     /// A tab set saved in each window: both are kept.
     #[test]
     fn tab_sets_saved_in_two_windows_are_both_kept() {
-        let set = |name: &str| TabSet { name: name.into(), tabs: vec![SavedTab { path: format!("C:\\{name}"), sort_column: 0, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new() }] };
+        let set = |name: &str| TabSet { name: name.into(), tabs: vec![SavedTab { path: format!("C:\\{name}"), sort_column: 0, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new(), group: Default::default() }] };
         let synced = choices_of(&Settings::default());
         let ours = Settings { tab_sets: vec![set("Home")], ..Default::default() };
         let disk = choices_of(&Settings { tab_sets: vec![set("Work")], ..Default::default() });
@@ -2785,7 +2786,7 @@ mod tests {
     fn an_extra_window_writes_only_choices() {
         // The extra window read the file, then turned hidden files on; its own tabs don't count.
         let synced = choices_of(&Settings::default());
-        let mut ours = Settings { show_hidden: true, tabs: vec![SavedTab { path: "C:\\extra".into(), sort_column: 0, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new() }], ..Default::default() };
+        let mut ours = Settings { show_hidden: true, tabs: vec![SavedTab { path: "C:\\extra".into(), sort_column: 0, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new(), group: Default::default() }], ..Default::default() };
         ours.forget_window_state();
         assert!(ours.tabs.is_empty() && ours.show_hidden);
         // Meanwhile the main window saved its tabs and place.
@@ -2874,7 +2875,7 @@ mod tests {
     }
 
     fn saved(path: &str, pinned: bool) -> SavedTab {
-        SavedTab { path: path.into(), sort_column: 0, sort_descending: false, view: None, pinned, back: Vec::new(), forward: Vec::new() }
+        SavedTab { path: path.into(), sort_column: 0, sort_descending: false, view: None, pinned, back: Vec::new(), forward: Vec::new(), group: Default::default() }
     }
 
     #[test]

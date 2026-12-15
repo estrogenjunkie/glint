@@ -101,6 +101,24 @@ impl AppState {
         }
     }
 
+    /// Where a Quick access place goes in the sidebar (dragged into order): lower first; places never
+    /// dragged come after, in Glint's own order.
+    pub fn place_rank(&self, id: &str) -> usize {
+        self.settings.place_order.iter().position(|p| p == id).unwrap_or(usize::MAX)
+    }
+
+    /// Moves a Quick access place (`id`) to just before `before` (None: last). `all` is every place
+    /// in the order the sidebar shows them now; it's kept whole, so hidden places keep their spot.
+    pub fn place_quick(&mut self, all: &[String], id: &str, before: Option<&str>) {
+        if before == Some(id) {
+            return;
+        }
+        let mut order: Vec<String> = all.iter().filter(|p| *p != id).cloned().collect();
+        let at = before.and_then(|b| order.iter().position(|p| p == b)).unwrap_or(order.len());
+        order.insert(at, id.to_string());
+        self.settings.place_order = order;
+    }
+
     /// Whether a file or folder is in Home's Favorites.
     pub fn is_favorite(&self, path: &str) -> bool {
         self.settings.favorites.iter().any(|p| same_path(p, path))
@@ -189,6 +207,22 @@ mod tests {
         assert_eq!(a.settings.pinned, vec!["C:\\B", "C:\\A", "C:\\C", "C:\\D"]);
         a.place_pin("C:\\Gone", 0);
         assert_eq!(a.settings.pinned.len(), 4, "not pinned: nothing moves");
+    }
+
+    #[test]
+    fn quick_access_places_dragged_into_order() {
+        let mut a = app();
+        let all: Vec<String> = ["home", "desktop", "documents", "downloads", "recycle"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(a.place_rank("documents"), usize::MAX, "nothing dragged: Glint's own order");
+        a.place_quick(&all, "downloads", Some("documents"));
+        assert_eq!(a.settings.place_order, vec!["home", "desktop", "downloads", "documents", "recycle"]);
+        assert!(a.place_rank("downloads") < a.place_rank("documents"));
+        let now = a.settings.place_order.clone();
+        a.place_quick(&now, "home", None);
+        assert_eq!(a.settings.place_order, vec!["desktop", "downloads", "documents", "recycle", "home"]);
+        let now = a.settings.place_order.clone();
+        a.place_quick(&now, "recycle", Some("recycle"));
+        assert_eq!(a.settings.place_order, now, "dropped where it was: no change");
     }
 
     #[test]

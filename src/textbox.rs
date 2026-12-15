@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{EM_GETSEL, EM_REPLACESEL, EM_SETCUEBANNER, EM_SETMARGINS, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, SetFocus, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F5, VK_INSERT, VK_MENU, VK_OEM_3, VK_OEM_COMMA, VK_RETURN, VK_SHIFT, VK_TAB,
+    GetFocus, GetKeyState, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F5, VK_INSERT, VK_MENU, VK_OEM_3, VK_OEM_COMMA, VK_RETURN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -482,10 +482,7 @@ impl TextBox {
 
     /// Puts the typing cursor in the box.
     pub fn focus(&self) {
-        // SAFETY: focuses our own child window.
-        unsafe {
-            let _ = SetFocus(Some(self.hwnd));
-        }
+        crate::testhide::focus(self.hwnd);
     }
 
     pub fn has_focus(&self) -> bool {
@@ -498,7 +495,7 @@ impl TextBox {
         // SAFETY: focuses our own parent window.
         unsafe {
             if let Ok(parent) = GetParent(self.hwnd) {
-                let _ = SetFocus(Some(parent));
+                crate::testhide::focus(parent);
             }
         }
     }

@@ -35,7 +35,7 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, GetKeyboardLayout, VkKeyScanExW, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+    GetFocus, GetKeyState, GetKeyboardLayout, VkKeyScanExW, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
     VK_BACK, VK_OEM_5, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -76,7 +76,7 @@ use crate::menu;
 use crate::popup::{self, Pick};
 use crate::shell::{self, WM_APP_NOTE};
 use crate::shellmenu::{self, Built, WM_APP_SHELL_MENU};
-use crate::ui::{FilesMenu, ShellTarget, MORE_OPTIONS};
+use crate::ui::{FilesMenu, ShellRequest, ShellTarget, MORE_OPTIONS};
 use windows::Win32::UI::WindowsAndMessaging::WM_CONTEXTMENU;
 use crate::textbox::{self, TextEvent, TextEventKind, WM_APP_TEXT, WM_APP_WANTS_KEY};
 // How Glint runs (life.rs): background mode, requests from other glint.exe's, Ctrl+N and Ctrl+Q.
@@ -976,9 +976,8 @@ fn open_skins(hwnd: HWND, ptr: *mut Window) {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(s.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
         let theme = (*ptr).app.theme.clone();
-        let layout = (*ptr).app.settings.skins_window;
         let (popped, bounds) = ((*ptr).app.settings.skins_popped, (*ptr).app.settings.skins_bounds);
-        let Some(win) = skinwin::create(hwnd, &theme, layout, popped, bounds) else {
+        let Some(win) = skinwin::create(hwnd, &theme, popped, bounds) else {
             BUSY.with(|b| b.set(true));
             (*ptr).app.say("Failed to open Skins. Try again.");
             (*ptr).invalidate();
@@ -1403,7 +1402,7 @@ impl Window {
             // SAFETY: focus query and change on our own window.
             unsafe {
                 if GetFocus() != self.hwnd {
-                    let _ = SetFocus(Some(self.hwnd));
+                    crate::testhide::focus(self.hwnd);
                 }
             }
         }
@@ -1721,6 +1720,7 @@ impl Window {
                 TIP_TIMER,
                 crate::sidebar::BAR_REPEAT_TIMER,
                 crate::sidebar::TIP_TIMER,
+                crate::toolbar::TIP_TIMER,
                 drag::DRAG_SCROLL_TIMER,
                 drag::TAB_SWITCH_TIMER,
                 drag::FOLDER_OPEN_TIMER,
@@ -2225,6 +2225,10 @@ impl Window {
                 let top = b + app.theme.title_h() + app.theme.toolbar_h();
                 sidebar.paint_tip(renderer, &app.theme, Rect::new(b, top, (client.0 - 2.0 * b).max(0.0), (client.1 - top - b).max(0.0)));
             }
+            // SORT, VIEW and SETTINGS showing only icons: the word of the one the mouse rests on.
+            if app.question.is_none() && app.form.is_none() {
+                toolbar.paint_tip(renderer, &app.theme, Rect::new(b, b, (client.0 - 2.0 * b).max(0.0), (client.1 - 2.0 * b).max(0.0)));
+            }
             if let Some(q) = &app.question {
                 // Over everything below the toolbar (see ask.rs for why not the toolbar too).
                 let top = b + app.theme.title_h() + app.theme.toolbar_h();
@@ -2312,6 +2316,7 @@ impl Window {
             ));
             log::line(&format!("first frame, ms per step: {}; graphics warm-up: {}", marks.summary(), crate::render::warm_up_report()));
             crate::render::warm_up_done();
+            self.warm_shell_menu();
             self.invalidate(); // once more, so the status bar shows the start-up time
         }
         if self.bench && self.app.tab().loading.is_none() && self.app.startup_ms.is_some() {
@@ -2501,7 +2506,7 @@ impl Window {
         // SAFETY: focus queries/changes on our own windows.
         unsafe {
             if GetFocus() != self.hwnd {
-                let _ = SetFocus(Some(self.hwnd));
+                crate::testhide::focus(self.hwnd);
             }
             SetCapture(self.hwnd);
         }
@@ -2967,7 +2972,7 @@ impl Window {
                     // ...and give it back on the way in, instead of Windows' default (the window).
                     if let Some(f) = self.focus_on_return.take() {
                         if IsWindow(Some(f)).as_bool() && IsWindowVisible(f).as_bool() {
-                            let _ = SetFocus(Some(f));
+                            crate::testhide::focus(f);
                             return Some(LRESULT(0));
                         }
                     }
@@ -3050,6 +3055,15 @@ impl Window {
                     self.app.active = keep;
                     self.apply(Part::List2, e);
                 }
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wparam.0 == crate::toolbar::TIP_TIMER => {
+                // SAFETY: stops our own one-off timer.
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), wparam.0);
+                }
+                let e = self.toolbar.tip_due();
+                self.apply(Part::Toolbar, e);
                 Some(LRESULT(0))
             }
             WM_TIMER if wparam.0 == crate::sidebar::TIP_TIMER => {
@@ -3374,6 +3388,25 @@ impl Window {
     /// The waiting menu opens now: with Windows' items (`built`), or without them (late, or
     /// Windows has none). `session`: only if it's the one waiting for that session; None: whichever
     /// waits (the timer ran out).
+    /// Right after the first frame on screen (for a Glint started hidden in the tray: when it's
+    /// first shown): Windows' right-click items are built once for the folder on screen and let go,
+    /// on the shell thread, so the apps' code that adds them is loaded before the first right-click
+    /// (the first build takes most of a second, the next ones about a tenth). Nothing waits for it:
+    /// its answer finds no menu waiting and is let go (`open_pending_menu`).
+    fn warm_shell_menu(&mut self) {
+        if !self.app.settings.shell_items_in_menu {
+            return;
+        }
+        let here = self.app.tab().path.clone();
+        let folder = if here.len() > 2 && here.as_bytes()[1] == b':' { here } else { std::env::var("USERPROFILE").unwrap_or_default() };
+        if folder.is_empty() {
+            return;
+        }
+        if shellmenu::request(self.hwnd, ShellRequest { target: ShellTarget::Items(vec![folder]), extended: false, full: false }).is_some() {
+            log::line("shell menu: warming up Windows' items");
+        }
+    }
+
     fn open_pending_menu(&mut self, session: Option<u64>, built: Option<Built>) {
         // (Windows' items for an older menu, one that was dropped, leave the one waiting now alone.)
         let Some(p) = self.pending_menu.take_if(|p| session.is_none_or(|s| s == p.session)) else {

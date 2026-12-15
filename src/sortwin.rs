@@ -24,9 +24,8 @@
 //!   many): the line's mistake first; one with a fix ("did you mean -newest?") is a link that fixes
 //!   it, and clicking the words goes to the line. A folder written in the rules that isn't there is
 //!   a tip, with the closest folder beside it as the fix.
-//! - **The switch** (sort rules on or off), **START FROM…** (ready-made orders: it asks before
-//!   replacing rules of your own) and **GUIDE**, which shows a short guide at the bottom (hidden at
-//!   first; "SortGuideShown"). The rules box takes the rest of the window: the main window beside
+//! - **The switch** (sort rules on or off), **DOCS** (opens the full docs on GitHub) and **GUIDE**,
+//!   which shows a short example at the bottom (hidden at first; "SortGuideShown"). The rules box takes the rest of the window: the main window beside
 //!   it shows the result.
 //!
 //! Every change is used a moment after typing stops (APPLY_TIMER): every open tab, and
@@ -55,7 +54,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, KillTimer,
-    LoadCursorW, LoadIconW, PostMessageW, RegisterClassExW, SetCursor, SetTimer, SetWindowPos, ShowWindow, CS_DBLCLKS, GWL_STYLE,
+    LoadCursorW, LoadIconW, RegisterClassExW, SetCursor, SetTimer, SetWindowPos, ShowWindow, CS_DBLCLKS, GWL_STYLE,
     GW_OWNER, HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND, IDC_IBEAM, MINMAXINFO, SIZE_MINIMIZED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP,
     WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
     WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST,
@@ -74,9 +73,8 @@ use crate::log;
 use crate::recent;
 use crate::recycle;
 use crate::render::{Align, FrameResult, Renderer, TextStyle};
-use crate::settings::SortWindow as Shape;
 use crate::shell;
-use crate::skinwin::{icon_button, icon_face, Glyph};
+use crate::skinwin::{caption_icon, Glyph, TOP_BTN_W};
 use crate::sortrecipe::{self, Message, Recipe, Source, Written};
 use crate::theme::{size, Color, Theme};
 use crate::ui::{Menu, MenuItem, Point, Rect};
@@ -95,16 +93,8 @@ const PROBLEM_MAX_LINES: usize = 4;
 const PROBLEMS_MAX: f32 = 0.34;
 /// Room at the problems' right for their scrollbar.
 const PROBLEM_BAR: f32 = 10.0;
-/// The DETACH / DOCK button in the title bar (left of ×), in DIPs.
-const DETACH_W: f32 = 76.0;
-/// The least height on its own, in DIPs (the least width is the layout's: [`Sizes`]).
+/// The least height on its own, in DIPs (the least width is [`S`]'s).
 const MIN_H: f32 = 320.0;
-/// The smaller layouts: their icon buttons, their ×, their switch (width, height), and one
-/// column's folded line of problems.
-const ICON: f32 = 26.0;
-const SMALL_CLOSE_W: f32 = 40.0;
-const SMALL_TOGGLE: (f32, f32) = (34.0, 18.0);
-const FOLD_H: f32 = 28.0;
 /// The line numbers' column: room for a problem's mark, and the gap after the numbers.
 const GUTTER_MARK: f32 = 12.0;
 const GUTTER_GAP: f32 = 10.0;
@@ -117,7 +107,7 @@ const POPUP_W: f32 = 330.0;
 /// The red of a word Glint doesn't know.
 const PROBLEM_RED: Color = Color::hex(0xe5484d);
 
-/// Sizes that differ between the editor's layouts (the SortWindow setting).
+/// The window's sizes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Sizes {
     /// Its width beside the main window, and the least it gets on its own.
@@ -134,48 +124,25 @@ struct Sizes {
     here_font: f32,
 }
 
-impl Sizes {
-    fn of(shape: Shape) -> Sizes {
-        match shape {
-            Shape::Wide => Sizes { width: 470.0, min_width: 360.0, title_h: size::TITLE_H, pad: 16.0, mono: 12.5, line_h: 19.0, here_h: 18.0, here_font: ksize::NOTE_FONT + 0.5 },
-            Shape::Slim => Sizes { width: 410.0, min_width: 330.0, title_h: 34.0, pad: 12.0, mono: 12.0, line_h: 18.0, here_h: 17.0, here_font: ksize::NOTE_FONT + 0.5 },
-            Shape::Compact => Sizes { width: 360.0, min_width: 300.0, title_h: 34.0, pad: 12.0, mono: 11.5, line_h: 17.0, here_h: 15.0, here_font: ksize::NOTE_FONT },
-        }
-    }
-}
-
-/// What the window procedure needs of the layout `shape` without the window's state: the title
-/// bar's height and how far its buttons reach in from the right (`hit_test`), and the least width
-/// on its own (WM_GETMINMAXINFO).
-fn set_cells(shape: Shape) {
-    let s = Sizes::of(shape);
-    let reach = if shape == Shape::Wide { ksize::CLOSE_W + 8.0 + DETACH_W } else { SMALL_CLOSE_W + ICON };
-    TOP.with(|t| t.set((s.title_h, reach)));
-    MIN_W.with(|m| m.set(s.min_width));
-}
+const S: Sizes = Sizes { width: 470.0, min_width: 360.0, title_h: size::TITLE_H, pad: 16.0, mono: 12.5, line_h: 19.0, here_h: 18.0, here_font: ksize::NOTE_FONT + 0.5 };
 
 thread_local! {
     /// The skin is 98 / 2000's: the window has their frame round it (for `hit_test`, which runs
     /// without the window's state).
     static CLASSIC: Cell<bool> = const { Cell::new(false) };
-    /// The layout's title bar height and its buttons' reach in from the right (for `hit_test`), and
-    /// its least width on its own (WM_GETMINMAXINFO): see `set_cells`.
-    static TOP: Cell<(f32, f32)> = const { Cell::new((40.0, 130.0)) };
-    static MIN_W: Cell<f32> = const { Cell::new(360.0) };
+    /// How far the title bar's buttons reach in from the right (for `hit_test`).
+    static REACH: Cell<f32> = const { Cell::new(ksize::CLOSE_W + TOP_BTN_W) };
 }
 
 /// A folder's subfolders were listed for the suggestions (complete::Lister).
 const WM_APP_LISTED: u32 = WM_APP + 86;
-/// The layout changed while it's open: docked again at its width.
-const WM_APP_RESHAPE: u32 = WM_APP + 87;
 /// Typing stopped: use the rules (tabs, settings).
 const APPLY_TIMER: usize = 1;
 const APPLY_DELAY_MS: u32 = 250;
 /// Looks for a new folder on screen in the main window (its subfolders are suggested after "in").
 const WATCH_TIMER: usize = 2;
 const WATCH_MS: u32 = 400;
-const MENU_START_FROM: u32 = 1;
-/// The rules box's right-click menu, and its items (START FROM…'s are 1 and up, one per order).
+/// The rules box's right-click menu, and its items.
 const MENU_EDIT: u32 = 2;
 const EDIT_UNDO: u32 = 101;
 const EDIT_REDO: u32 = 102;
@@ -187,12 +154,6 @@ const EDIT_NOTE: u32 = 107;
 const EDIT_UP: u32 = 108;
 const EDIT_DOWN: u32 = 109;
 const EDIT_SUGGEST: u32 = 110;
-/// One column's ⋯ menu, and its items.
-const MENU_MORE: u32 = 3;
-const MORE_START: u32 = 201;
-const MORE_GUIDE: u32 = 202;
-const MORE_NOTE: u32 = 203;
-const MORE_DETACH: u32 = 204;
 /// Typing that goes on within this long (seconds) is taken back by one Ctrl+Z.
 const GROUP_SECS: f64 = 2.0;
 
@@ -234,14 +195,8 @@ pub enum Ask {
 enum Hot {
     Close,
     Detach,
-    /// The smaller layouts' icon buttons: undo, redo, and one column's ⋯ menu.
-    Undo,
-    Redo,
-    More,
-    /// One column's folded line of problems: opens their list, and folds it again.
-    Fold,
     Switch,
-    StartFrom,
+    Docs,
     Guide,
     Fix(usize),
     /// A problem's words: clicking goes to its line.
@@ -249,9 +204,6 @@ enum Hot {
     /// The words saying which rules sort the folder on screen (clicking goes to them), and its link.
     Here,
     HereLink,
-    /// START FROM…'s question: replace the rules, or keep them.
-    Replace,
-    Keep,
     /// The rules box's scrollbars (down, across) and the problems'.
     VBar,
     HBar,
@@ -264,8 +216,6 @@ enum Hot {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Here {
     text: String,
-    /// The same in a few words (one column).
-    short: String,
     /// What the rules do there, in one plain sentence, for the line under it ([`in_effect`]).
     does: String,
     link: Option<HereLink>,
@@ -307,25 +257,14 @@ enum Edit {
 struct Layout {
     close: Rect,
     detach: Rect,
-    undo: Rect,
-    redo: Rect,
-    more: Rect,
     switch: Rect,
-    start_from: Rect,
+    docs: Rect,
     guide_button: Rect,
     here: Rect,
     /// The line under it: what the rules do there.
     does: Rect,
-    /// START FROM…'s question (empty when not asking), and its buttons.
-    confirm: Rect,
-    replace: Rect,
-    keep: Rect,
     editor: Rect,
     problems: Rect,
-    /// One column: the problems' folded line, and the box round it (and round their list when
-    /// it's open).
-    fold: Rect,
-    problem_box: Rect,
     guide: Rect,
 }
 
@@ -342,12 +281,7 @@ pub struct SortWindow {
     /// Dragging in the rules box to select.
     selecting: bool,
     lay: Layout,
-    /// How it's laid out (the SortWindow setting), and that layout's sizes.
-    shape: Shape,
     s: Sizes,
-    /// One column: the problems' list is open over their folded line; that line's fix link.
-    problems_open: bool,
-    fold_fix: Option<(Rect, usize)>,
     /// The rules as typed, the cursor and the other end of the selection (byte offsets).
     text: String,
     caret: usize,
@@ -380,9 +314,6 @@ pub struct SortWindow {
     here_lines: Vec<String>,
     here_words: Rect,
     here_link: Rect,
-    /// A ready-made order picked in START FROM… that would replace rules of your own: asked first.
-    confirm: Option<usize>,
-    confirm_lines: Vec<String>,
     char_w: f32,
     recipe: Recipe,
     completion: Completion,
@@ -414,43 +345,29 @@ pub struct SortWindow {
     lean: f32,
 }
 
-/// The guide: an example first (lines starting with "|", shown as typed), then the words.
+/// The guide: a short example (lines starting with "|", shown as typed), then a few words. The
+/// docs (DOCS) have every word.
 const GUIDE: &[&str] = &[
     "For example:",
     "|in Downloads (",
     "|newest_first      # newest at the top",
-    "|folder_last       # folders at the bottom",
     "|)",
-    "|in Pictures (",
-    "|large_icons       # opens with large icons",
-    "|newest_first",
-    "|)",
+    "|folder_first      # other folders: folders on top",
     "A folder's rules go between \"in <folder> (\" and \")\". Rules outside them are for every other folder.",
-    "Several folders, the same rules: write \"in = (\", then each folder's path on a line of its own, then the rules, then \")\".",
-    "Add and_subfolders to a folder's rules to give them to every folder inside it too.",
-    "Sort:  newest, oldest, biggest, smallest, a_to_z, by_type",
-    "Kinds:  folder, file, image, video, music, document, archive, program, code, font, shortcut, hidden, other (everything else)",
-    "When:  today, yesterday, updated_3_days, added_2_hours, older_than_1_year",
-    "Size:  bigger_than_100mb, smaller_than_1mb, empty (files with nothing in them)",
-    "Name:  name_has_invoice, name_starts_with_img, name_ends_with_final",
-    "One file type:  png, mp4, exe\u{2026} (any other type with a dot:  .blend)",
-    "A sort on its own line is for everything. After a kind, on the same line, it's just for that kind:  folder a_to_z",
-    "Add _first or _last to put a kind at the very top or bottom:  folder_first",
-    "View:  details, list, tree, medium_icons, large_icons, extra_large_icons",
-    "A folder with only a view, like large_icons, keeps the sort every other folder uses.",
-    "More:  updated_first, newest_by_day",
-    "The - in front is up to you:  -newest and newest are the same.",
-    "A line starting with # is a note.",
-    "Ctrl+Space shows the words that fit where the cursor is.",
-    "Ctrl+/ turns a line into a note and back. Alt+Up and Alt+Down move a line.",
+    "Ctrl+Space shows the words that fit. The docs have every word, with examples.",
 ];
 
-/// The words beside the switch (one column has room for its name only).
-fn switch_label(shape: Shape, on: bool) -> &'static str {
-    match (shape, on) {
-        (Shape::Compact, _) => "Sort rules",
-        (_, true) => "Sort rules are on",
-        (_, false) => "Off: the columns decide",
+/// Where DOCS goes: the full docs for the rules, on GitHub.
+fn docs_url() -> String {
+    format!("https://github.com/{}/blob/main/DOCUMENTATION.md", crate::settings::UPDATE_REPO)
+}
+
+/// The words beside the switch.
+fn switch_label(on: bool) -> &'static str {
+    if on {
+        "Sort rules are on"
+    } else {
+        "Off: the columns decide"
     }
 }
 
@@ -553,10 +470,10 @@ fn in_the_middle(work: RECT, want: i32, min_h: i32) -> RECT {
 }
 
 /// How wide the window must be (DIPs) for the longest line of `text` to show whole in the rules
-/// box with `shape`'s sizes, `char_w` a character's width (estimated before there is a window to
-/// measure in); at least the layout's own width.
-fn wanted_width(text: &str, shape: Shape, char_w: f32) -> f32 {
-    let s = Sizes::of(shape);
+/// box, `char_w` a character's width (estimated before there is a window to measure in); at least
+/// the window's own width.
+fn wanted_width(text: &str, char_w: f32) -> f32 {
+    let s = S;
     let longest = text.lines().map(|l| l.chars().count()).max().unwrap_or(0).max(1);
     let digits = (text.matches('\n').count() + 1).to_string().len().max(2);
     let gutter = GUTTER_MARK + digits as f32 * char_w + GUTTER_GAP;
@@ -573,14 +490,12 @@ pub fn create(owner: HWND, app: &mut AppState) -> Option<SortWindow> {
     register_class();
     let title: Vec<u16> = TITLE.encode_utf16().chain(std::iter::once(0)).collect();
     let detached = !app.settings.sort_docked;
-    let shape = app.settings.sort_window;
-    set_cells(shape);
-    let docked = dock_rect(owner, Sizes::of(shape).width);
+    let docked = dock_rect(owner, S.width);
     // SAFETY: a plain query.
     let scale = unsafe { GetDpiForWindow(owner) }.max(96) as f32 / 96.0;
     let text = app.settings.sort_recipe.clone().unwrap_or_else(|| sortrecipe::STARTER.to_string());
     // (Monospaced: a character is at most about 0.6 of the text's size wide.)
-    let want = (wanted_width(&text, shape, Sizes::of(shape).mono * 0.6) * scale) as i32;
+    let want = (wanted_width(&text, S.mono * 0.6) * scale) as i32;
     let r = if detached { detached_rect(app.settings.sort_bounds, docked, scale, want) } else { docked };
     // SAFETY: window creation and plain queries on our own windows.
     unsafe {
@@ -625,10 +540,7 @@ pub fn create(owner: HWND, app: &mut AppState) -> Option<SortWindow> {
             pressed: None,
             selecting: false,
             lay: Layout::default(),
-            shape,
-            s: Sizes::of(shape),
-            problems_open: false,
-            fold_fix: None,
+            s: S,
             recipe: Recipe::parse(&text),
             applied: text.clone(),
             caret: 0,
@@ -652,8 +564,6 @@ pub fn create(owner: HWND, app: &mut AppState) -> Option<SortWindow> {
             here_lines: Vec::new(),
             here_words: Rect::default(),
             here_link: Rect::default(),
-            confirm: None,
-            confirm_lines: Vec::new(),
             char_w: 0.0,
             completion: Completion::default(),
             pick: 0,
@@ -754,7 +664,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             unsafe {
                 let info = &mut *(lparam.0 as *mut MINMAXINFO);
                 let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
-                info.ptMinTrackSize = POINT { x: (MIN_W.with(Cell::get) * scale) as i32, y: (MIN_H * scale) as i32 };
+                info.ptMinTrackSize = POINT { x: (S.min_width * scale) as i32, y: (MIN_H * scale) as i32 };
             }
             return LRESULT(0);
         }
@@ -801,8 +711,8 @@ fn hit_test(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // 98 / 2000: the title bar is inside the window's frame.
     let b = if CLASSIC.with(Cell::get) && !frame::zoomed(hwnd) { frame::CLASSIC_BORDER } else { 0.0 };
     let (x, y, w) = (pt.x as f32 / scale - b, pt.y as f32 / scale - b, rc.right as f32 / scale - 2.0 * b);
-    let (title_h, reach) = TOP.with(Cell::get);
-    let code = if (0.0..title_h).contains(&y) && x < w - reach { HTCAPTION } else { HTCLIENT };
+    let reach = REACH.with(Cell::get);
+    let code = if (0.0..S.title_h).contains(&y) && x < w - reach { HTCAPTION } else { HTCLIENT };
     LRESULT(code as isize)
 }
 
@@ -877,16 +787,6 @@ fn here_style(color: Color, size: f32) -> TextStyle {
 
 fn here_link_style(color: Color, size: f32) -> TextStyle {
     TextStyle::new(color).size(size + 0.5).semibold()
-}
-
-/// A problem in a few words, for one column's folded line: its line and the word it's about, asked
-/// ("Line 10: “newest_frist”?"), else as it reads under the rules box.
-fn short_problem(text: &str, m: &Message) -> String {
-    let word = m.span.and_then(|(a, b)| text.get(a..b)).map(str::trim).filter(|w| !w.is_empty() && !w.contains('\n'));
-    match word {
-        Some(w) if m.line > 0 => format!("Line {}: \u{201c}{w}\u{201d}?", m.line),
-        _ => problem_text(m),
-    }
 }
 
 /// A problem as it reads under the rules box: its line first.
@@ -966,16 +866,16 @@ fn in_effect(app: &AppState, recipe: &Recipe) -> String {
 /// Which rules sort the folder on screen, in words, with the link that changes it.
 fn sorted_by(app: &AppState, recipe: &Recipe) -> Here {
     if !app.settings.custom_sort {
-        return Here { text: "Sort rules are off.".into(), short: "Sort rules are off.".into(), link: Some(HereLink::TurnOn), ..Here::default() };
+        return Here { text: "Sort rules are off.".into(), link: Some(HereLink::TurnOn), ..Here::default() };
     }
     let tab = app.tab();
     let path = &tab.folder.path;
     let name = app.display_name(path);
     if keeps_its_order(tab) {
-        return Here { text: format!("On screen: {name}, which these rules don't sort."), short: format!("{name}: no rules sort it"), ..Here::default() };
+        return Here { text: format!("On screen: {name}, which these rules don't sort."), ..Here::default() };
     }
     if tab.column_now {
-        return Here { text: format!("On screen: {name}, sorted by a column for now."), short: format!("{name}: a column, for now"), link: Some(HereLink::UseRules), ..Here::default() };
+        return Here { text: format!("On screen: {name}, sorted by a column for now."), link: Some(HereLink::UseRules), ..Here::default() };
     }
     match recipe.source(path) {
         Source::Folder { label, starts, own } => {
@@ -986,12 +886,11 @@ fn sorted_by(app: &AppState, recipe: &Recipe) -> Here {
             } else {
                 format!("On screen: {name}, sorted by the rules for {label} and the folders inside it{at}.")
             };
-            let short = if own { format!("{name}: its own rules{at}") } else { format!("{name}: the rules for {label}{at}") };
             let marked = recipe.blocks.iter().filter(|b| starts.iter().any(|&s| b.start <= s && s <= b.end)).map(|b| (b.start, b.end)).collect();
-            Here { text, short, does: String::new(), link: None, line, marked }
+            Here { text, does: String::new(), link: None, line, marked }
         }
-        Source::Everywhere => Here { text: format!("On screen: {name}, sorted by the rules for every folder."), short: format!("{name}: the rules for every folder"), ..Here::default() },
-        Source::Nothing => Here { text: format!("On screen: {name}. No rules here sort it, so its column does."), short: format!("{name}: its column (no rules for it)"), ..Here::default() },
+        Source::Everywhere => Here { text: format!("On screen: {name}, sorted by the rules for every folder."), ..Here::default() },
+        Source::Nothing => Here { text: format!("On screen: {name}. No rules here sort it, so its column does."), ..Here::default() },
     }
 }
 
@@ -1189,21 +1088,6 @@ impl SortWindow {
         Point::new(at.x + b, at.y + b)
     }
 
-    /// Another layout (the SortWindow setting changed while it's open): laid out again now, and
-    /// docked again at its width on the next turn of the loop (WM_APP_RESHAPE).
-    fn set_shape(&mut self, shape: Shape) {
-        self.shape = shape;
-        self.s = Sizes::of(shape);
-        set_cells(shape);
-        self.char_w = 0.0;
-        self.problems_open = false;
-        // SAFETY: posts to our own window.
-        unsafe {
-            let _ = PostMessageW(Some(self.hwnd), WM_APP_RESHAPE, WPARAM(0), LPARAM(0));
-        }
-        self.invalidate();
-    }
-
     /// Opened again while it's open.
     pub fn reopen(&mut self) -> Vec<Ask> {
         self.invalidate();
@@ -1238,7 +1122,7 @@ impl SortWindow {
                 let _ = GetWindowRect(self.hwnd, &mut now);
             }
             let char_w = if self.char_w > 0.0 { self.char_w } else { self.s.mono * 0.6 };
-            let want = (wanted_width(&self.text, self.shape, char_w) * self.scale()) as i32;
+            let want = (wanted_width(&self.text, char_w) * self.scale()) as i32;
             let r = detached_rect(app.settings.sort_bounds, now, self.scale(), want);
             app.settings.sort_bounds = Some([r.left, r.top, r.right - r.left, r.bottom - r.top]);
         } else {
@@ -1368,21 +1252,6 @@ impl SortWindow {
         self.reveal_caret();
     }
 
-    /// Whether START FROM… would replace rules of your own (not empty, the starter or another
-    /// ready-made order): it asks first then.
-    fn would_lose_rules(&self) -> bool {
-        let t = self.text.trim();
-        !t.is_empty() && t != sortrecipe::STARTER.trim() && !sortrecipe::PRESETS.iter().any(|(_, p)| p.trim() == t)
-    }
-
-    /// Puts the ready-made order `i` in place of the rules (Ctrl+Z brings them back).
-    fn start_from(&mut self, i: usize, app: &mut AppState) -> Vec<Ask> {
-        self.confirm = None;
-        let Some((_, text)) = sortrecipe::PRESETS.get(i) else { return Vec::new() };
-        self.set_text(text, app);
-        self.apply_now(app)
-    }
-
     /// The right-click menu, at `at`.
     fn edit_menu(&self, at: Point) -> Menu {
         let (a, b) = self.selection();
@@ -1422,43 +1291,6 @@ impl SortWindow {
             _ => {}
         }
         self.invalidate();
-    }
-
-    /// START FROM…'s ready-made orders, in a menu whose right edge is at `at`.
-    fn start_menu(&self, at: Point) -> Menu {
-        let items = sortrecipe::PRESETS.iter().enumerate().map(|(i, (name, _))| MenuItem::new(i as u32 + 1, name)).collect();
-        Menu { tag: MENU_START_FROM, at: self.menu_at(at), items, right_aligned: true }
-    }
-
-    /// One column's ⋯ menu, under it: what the other layouts have as buttons, and notes on / off.
-    fn more_menu(&self, app: &AppState) -> Menu {
-        let guide = if app.settings.sort_guide_shown { "Hide guide" } else { "Show guide" };
-        let items = vec![
-            MenuItem::new(MORE_START, "Start from\u{2026}"),
-            MenuItem::new(MORE_GUIDE, guide),
-            MenuItem::separator(),
-            MenuItem::new(MORE_NOTE, "Notes on / off\tCtrl+/"),
-            MenuItem::new(MORE_DETACH, if self.detached { "Dock" } else { "Detach" }),
-        ];
-        let m = self.lay.more;
-        Menu { tag: MENU_MORE, at: self.menu_at(Point::new(m.right(), m.bottom() + 4.0)), items, right_aligned: true }
-    }
-
-    /// What was picked in the ⋯ menu.
-    fn more_pick(&mut self, id: u32, app: &mut AppState) -> Vec<Ask> {
-        match id {
-            // The ready-made orders, where the menu was.
-            MORE_START => {
-                let m = self.lay.more;
-                return vec![Ask::Job(Job::Menu(self.start_menu(Point::new(m.right(), m.bottom() + 4.0))))];
-            }
-            MORE_GUIDE => app.settings.sort_guide_shown = !app.settings.sort_guide_shown,
-            MORE_NOTE => self.toggle_note(app),
-            MORE_DETACH => return self.toggle_detached(app),
-            _ => {}
-        }
-        self.invalidate();
-        Vec::new()
     }
 
     /// The folders written in the rules that aren't there (a drive not plugged in, a name typed
@@ -1562,17 +1394,6 @@ impl SortWindow {
                 self.list_closed = true;
             }
         }
-    }
-
-    fn set_text(&mut self, text: &str, app: &AppState) {
-        let len = self.text.len();
-        self.anchor = 0;
-        self.caret = len;
-        self.insert(text, app);
-        self.caret = 0;
-        self.anchor = 0;
-        self.list_closed = true;
-        self.scroll = (0.0, 0.0);
     }
 
     /// Moves the cursor (with Shift, the selection grows).
@@ -1719,44 +1540,26 @@ impl SortWindow {
         let (w, h) = self.size;
         let s = self.s;
         let pad = s.pad;
-        let compact = self.shape == Shape::Compact;
         let mut l = Layout::default();
-        let mut y;
-        if self.shape == Shape::Wide {
-            l.close = Rect::new(w - ksize::CLOSE_W, 0.0, ksize::CLOSE_W, s.title_h);
-            l.detach = Rect::new(l.close.x - 8.0 - DETACH_W, (s.title_h - ksize::BUTTON_H) / 2.0, DETACH_W, ksize::BUTTON_H);
-            y = s.title_h + 10.0;
+        // The title bar: ⇱ (DETACH) or ⇲ (DOCK) left of ×, as in Skins. Under it the switch, GUIDE
+        // and DOCS.
+        l.close = Rect::new(w - ksize::CLOSE_W, 0.0, ksize::CLOSE_W, s.title_h);
+        l.detach = Rect::new(l.close.x - TOP_BTN_W, 0.0, TOP_BTN_W, s.title_h);
+        let mut y = s.title_h + 10.0;
+        {
             l.switch = Rect::new(pad, y + 4.0, ksize::TOGGLE_W, ksize::TOGGLE_H);
-            let bw = kit::button_width(&mut self.renderer, "START FROM\u{2026}");
-            l.start_from = Rect::new(w - pad - bw, y, bw, ksize::BUTTON_H);
+            let bw = kit::button_width(&mut self.renderer, "DOCS");
+            l.docs = Rect::new(w - pad - bw, y, bw, ksize::BUTTON_H);
             let gw = kit::button_width(&mut self.renderer, guide_label(app));
-            l.guide_button = Rect::new(l.start_from.x - 8.0 - gw, y, gw, ksize::BUTTON_H);
+            l.guide_button = Rect::new(l.docs.x - 8.0 - gw, y, gw, ksize::BUTTON_H);
             y += ksize::BUTTON_H + 8.0;
-        } else {
-            // A smaller title bar, with ⇱ (DETACH) left of ×. Then one row: the switch, and icon
-            // buttons at the right (one column: undo, redo and ⋯; slim: GUIDE and START FROM…).
-            l.close = Rect::new(w - SMALL_CLOSE_W, 0.0, SMALL_CLOSE_W, s.title_h);
-            l.detach = Rect::new(l.close.x - ICON, ((s.title_h - ICON) / 2.0).round(), ICON, ICON);
-            let top = s.title_h + if compact { 6.0 } else { 8.0 };
-            l.switch = Rect::new(pad, top + (ICON - SMALL_TOGGLE.1) / 2.0, SMALL_TOGGLE.0, SMALL_TOGGLE.1);
-            let right = w - pad;
-            if compact {
-                l.more = Rect::new(right - ICON, top, ICON, ICON);
-                l.redo = Rect::new(l.more.x - 6.0 - ICON, top, ICON, ICON);
-                l.undo = Rect::new(l.redo.x - 6.0 - ICON, top, ICON, ICON);
-                y = top + ICON + 4.0 + 2.0;
-            } else {
-                l.start_from = Rect::new(right - ICON, top, ICON, ICON);
-                l.guide_button = Rect::new(l.start_from.x - 8.0 - ICON, top, ICON, ICON);
-                y = top + ICON + 8.0;
-            }
         }
-        TOP.with(|t| t.set((s.title_h, w - l.detach.x)));
-        // Which rules sort the folder on screen (one column: in a few words).
+        REACH.with(|r| r.set(w - l.detach.x));
+        // Which rules sort the folder on screen.
         self.here = here(app, &self.recipe);
-        let words = if compact { &self.here.short } else { &self.here.text };
+        let words = &self.here.text;
         let link_w = self.here.link.map_or(0.0, |k| self.renderer.measure(k.label(), &here_link_style(Color::hex(0), s.here_font)) + 12.0);
-        let bar_w = if self.here.marked.is_empty() { 0.0 } else if compact { 8.0 } else { 9.0 };
+        let bar_w = if self.here.marked.is_empty() { 0.0 } else { 9.0 };
         let mut lines = kit::wrap(&mut self.renderer, words, &here_style(Color::hex(0), s.here_font), (w - 2.0 * pad - bar_w - link_w).max(60.0));
         if lines.len() > 2 {
             let rest = lines[1..].join(" ");
@@ -1769,20 +1572,6 @@ impl SortWindow {
         // it doesn't fit).
         l.does = Rect::new(pad + bar_w, l.here.bottom(), w - 2.0 * pad - bar_w, s.here_h);
         y = l.does.bottom() + 6.0;
-        // START FROM…'s question, when it asks.
-        if let Some(i) = self.confirm {
-            let name = sortrecipe::PRESETS.get(i).map_or("", |p| p.0);
-            let style = TextStyle::new(Color::hex(0));
-            self.confirm_lines = kit::wrap(&mut self.renderer, &format!("Replace your rules with \u{201c}{name}\u{201d}?"), &style, w - 2.0 * pad - 24.0);
-            self.confirm_lines.truncate(2);
-            let text_h = self.confirm_lines.len() as f32 * 18.0;
-            l.confirm = Rect::new(pad, y, w - 2.0 * pad, 10.0 + text_h + 8.0 + ksize::BUTTON_H + 10.0);
-            let (rw, kw) = (kit::button_width(&mut self.renderer, "REPLACE"), kit::button_width(&mut self.renderer, "KEEP MINE"));
-            let by = l.confirm.bottom() - 10.0 - ksize::BUTTON_H;
-            l.replace = Rect::new(l.confirm.right() - 12.0 - rw, by, rw, ksize::BUTTON_H);
-            l.keep = Rect::new(l.replace.x - 8.0 - kw, by, kw, ksize::BUTTON_H);
-            y += l.confirm.h + 8.0;
-        }
         // From the bottom up: the guide (when shown, at most half the window), the problems (at
         // most a third of it: they scroll), and the rules box in all the rest.
         let mut bottom = h - pad;
@@ -1793,9 +1582,7 @@ impl SortWindow {
             l.guide = Rect::new(pad, bottom, w - 2.0 * pad, gh);
             bottom -= 10.0;
         }
-        // (One column's list is inside the box of its folded line.)
-        let inset = if compact { 8.0 } else { 0.0 };
-        self.problem_lines = self.wrap_problems(w - 2.0 * pad - 2.0 * inset - PROBLEM_BAR);
+        self.problem_lines = self.wrap_problems(w - 2.0 * pad - PROBLEM_BAR);
         let ph: f32 = self.problem_lines.iter().map(|(_, lines)| PROBLEM_H + (lines.len().max(1) - 1) as f32 * PROBLEM_LINE).sum();
         let most = (h * PROBLEMS_MAX).max(2.0 * PROBLEM_H);
         // The cursor's line's problem comes first: shown from the top when the cursor moves.
@@ -1805,27 +1592,10 @@ impl SortWindow {
             self.problem_scroll = 0.0;
         }
         self.problem_content = ph;
-        if compact {
-            // One line of them at the bottom; their list opens above it, in the same box.
-            if self.problem_lines.is_empty() {
-                self.problems_open = false;
-            } else {
-                l.fold = Rect::new(pad, bottom - FOLD_H, w - 2.0 * pad, FOLD_H);
-                let mut top = l.fold.y;
-                if self.problems_open {
-                    let shown = ph.min(most);
-                    l.problems = Rect::new(pad + inset, top - 6.0 - shown, w - 2.0 * pad - 2.0 * inset, shown);
-                    top = l.problems.y - 6.0;
-                }
-                l.problem_box = Rect::new(pad, top, w - 2.0 * pad, l.fold.bottom() - top);
-                bottom = top - 6.0;
-            }
-        } else {
-            let shown = ph.min(most);
-            bottom -= shown;
-            l.problems = Rect::new(pad, bottom, w - 2.0 * pad, shown);
-            bottom -= if shown > 0.0 { 6.0 } else { 0.0 };
-        }
+        let shown = ph.min(most);
+        bottom -= shown;
+        l.problems = Rect::new(pad, bottom, w - 2.0 * pad, shown);
+        bottom -= if shown > 0.0 { 6.0 } else { 0.0 };
         self.problem_scroll = self.problem_scroll.clamp(0.0, (ph - l.problems.h).max(0.0));
         l.editor = Rect::new(pad, y, w - 2.0 * pad, (bottom - y).max(4.0 * s.line_h + 2.0 * BOX_PAD));
         self.lay = l;
@@ -1864,12 +1634,20 @@ impl SortWindow {
         v
     }
 
-    /// The guide, broken to fit: (line, whether it's an example line, in the rules box's font).
+    /// The guide, broken to fit: (line, whether it's an example line, in the rules box's font). An
+    /// example line too long for the window puts its note on a line of its own under it.
     fn guide_lines(&mut self, width: f32) -> Vec<(String, bool)> {
         let style = TextStyle::new(Color::hex(0)).size(ksize::NOTE_FONT);
+        let cw = self.renderer.mono_char_width(GUIDE_MONO);
+        let fits = |line: &str| 8.0 + line.chars().count() as f32 * cw <= width;
         let mut out = Vec::new();
         for g in GUIDE {
             match g.strip_prefix('|') {
+                Some(code) if !fits(code) && code.contains('#') => {
+                    let (rule, note) = code.split_at(code.find('#').unwrap_or(code.len()));
+                    out.push((rule.trim_end().to_string(), true));
+                    out.push((format!("  {note}"), true));
+                }
                 Some(code) => out.push((code.to_string(), true)),
                 None => out.extend(kit::wrap(&mut self.renderer, g, &style, width).into_iter().map(|l| (l, false))),
             }
@@ -1878,9 +1656,6 @@ impl SortWindow {
     }
 
     fn paint(&mut self, app: &mut AppState) {
-        if app.settings.sort_window != self.shape {
-            self.set_shape(app.settings.sort_window);
-        }
         if self.char_w <= 0.0 {
             self.char_w = self.renderer.mono_char_width(self.s.mono);
         }
@@ -1897,25 +1672,17 @@ impl SortWindow {
         let b = self.border();
         self.renderer.set_origin(b, b);
         kit::backdrop(&mut self.renderer, &theme, Rect::new(0.0, 0.0, self.size.0, self.size.1));
-        // The title bar: the logo (slim: a small one; one column: none), the name, DETACH, ×.
-        let shape = self.shape;
+        // The title bar: the logo, the name, ⇱ / ⇲, ×.
         {
             let r = &mut self.renderer;
             let th = self.s.title_h;
             let bar = Rect::new(0.0, 0.0, self.size.0, th);
             kit::title_bar(r, &theme, bar, self.active);
-            let x = match shape {
-                Shape::Wide => kit::logo(r, &theme, bar) + 10.0,
-                Shape::Slim => crate::logo::draw_small(r, &theme, bar) + 10.0,
-                Shape::Compact => 12.0,
-            };
+            let x = kit::logo(r, &theme, bar) + 10.0;
             crate::retro::title(r, &theme, Rect::new(x, 0.0, (l.detach.x - x).max(0.0), th), TITLE, self.active);
-            let detach = Look { hover: self.hover == Some(Hot::Detach), pressed: self.pressed == Some(Hot::Detach), focused: false, enabled: true };
-            if shape == Shape::Wide {
-                kit::button(r, &theme, l.detach, if self.detached { "DOCK" } else { "DETACH" }, detach);
-            } else {
-                icon_button(r, &theme, l.detach, if self.detached { Glyph::Dock } else { Glyph::Detach }, detach);
-            }
+            let hot = self.hover == Some(Hot::Detach);
+            let g = if self.detached { Glyph::PopIn } else { Glyph::PopOut };
+            caption_icon(r, &theme, l.detach, g, hot, hot && self.pressed == Some(Hot::Detach), self.active);
             let hot = self.hover == Some(Hot::Close);
             kit::close_button(r, &theme, l.close, hot, hot && self.pressed == Some(Hot::Close), self.active);
             if !self.detached && b <= 0.0 {
@@ -1923,43 +1690,25 @@ impl SortWindow {
                 r.fill_rect(Rect::new(0.0, 0.0, 1.0, self.size.1), theme.line);
             }
         }
-        // The switch, START FROM…, GUIDE.
+        // The switch, DOCS, GUIDE.
         let on = app.settings.custom_sort;
         let look = |hot: Hot, s: &Self| Look { hover: s.hover == Some(hot), pressed: s.pressed == Some(hot), focused: false, enabled: true };
-        let (switch_look, start_look, guide_look) = (look(Hot::Switch, self), look(Hot::StartFrom, self), look(Hot::Guide, self));
+        let (switch_look, docs_look, guide_look) = (look(Hot::Switch, self), look(Hot::Docs, self), look(Hot::Guide, self));
         let flip = self.flips.at("on", on, now);
-        let (undo_look, redo_look, more_look) =
-            (Look { enabled: !self.undo.is_empty(), ..look(Hot::Undo, self) }, Look { enabled: !self.redo.is_empty(), ..look(Hot::Redo, self) }, look(Hot::More, self));
         let end = self.words_end();
         {
             let r = &mut self.renderer;
             kit::toggle(r, &theme, l.switch, flip, switch_look);
-            let label = switch_label(shape, on);
+            let label = switch_label(on);
             // (Up to the first button right of it.)
-            let x = l.switch.right() + if shape == Shape::Slim { 8.0 } else { 10.0 };
+            let x = l.switch.right() + 10.0;
             r.text(label, Rect::new(x, l.switch.y - 4.0, (end - x).max(0.0), l.switch.h + 8.0), &TextStyle::new(theme.text));
-            match shape {
-                Shape::Wide => {
-                    // GUIDE and START FROM… side by side: they lean only where they meet.
-                    kit::button_beside(r, &theme, l.start_from, "START FROM\u{2026}", start_look, Beside::LEFT);
-                    kit::button_beside(r, &theme, l.guide_button, guide_label(app), guide_look, Beside::RIGHT);
-                }
-                Shape::Slim => {
-                    icon_face(r, &theme, l.guide_button, Glyph::Help, guide_look, Beside::RIGHT);
-                    icon_face(r, &theme, l.start_from, Glyph::Menu, start_look, Beside::LEFT);
-                }
-                Shape::Compact => {
-                    icon_button(r, &theme, l.undo, Glyph::Undo, undo_look);
-                    icon_button(r, &theme, l.redo, Glyph::Redo, redo_look);
-                    // ⋯ is the only box in its row (undo and redo are bare icons), so straight.
-                    icon_face(r, &theme, l.more, Glyph::More, more_look, Beside::NONE);
-                }
-            }
+            // GUIDE and DOCS side by side: they lean only where they meet.
+            kit::button_beside(r, &theme, l.docs, "DOCS", docs_look, Beside::LEFT);
+            kit::button_beside(r, &theme, l.guide_button, guide_label(app), guide_look, Beside::RIGHT);
         }
         self.paint_here(&theme);
-        self.paint_confirm(&theme);
         self.paint_editor(&theme);
-        self.paint_fold(&theme);
         self.paint_problems(&theme);
         if l.guide.h > 0.0 {
             let lines = self.guide_lines(l.guide.w);
@@ -1985,7 +1734,7 @@ impl SortWindow {
             r.pop_clip();
         }
         self.paint_suggestions(&theme);
-        self.paint_tip(app);
+        self.paint_tip();
         if b > 0.0 {
             self.renderer.set_origin(0.0, 0.0);
             frame::paint_classic_border(&mut self.renderer, &theme, Rect::new(0.0, 0.0, self.size.0 + 2.0 * b, self.size.1 + 2.0 * b));
@@ -2009,9 +1758,8 @@ impl SortWindow {
         let link_w = link.map_or(0.0, |t| r.measure(t, &link_style) + 4.0);
         let mut x = l.x;
         if !self.here.marked.is_empty() {
-            // (One column: a little thinner and shorter.) It runs down past the line under the
-            // words too, which is about the same rules.
-            let (bw, bh, gap) = if self.shape == Shape::Compact { (2.0, 11.0, 8.0) } else { (2.5, 12.0, 9.0) };
+            // It runs down past the line under the words too, which is about the same rules.
+            let (bw, bh, gap) = (2.5, 12.0, 9.0);
             let inset = ((s.here_h - bh) / 2.0).max(0.0);
             r.fill_rect(Rect::new(x, l.y + inset, bw, self.lay.does.bottom() - l.y - 2.0 * inset), theme.accent);
             x += gap;
@@ -2039,23 +1787,6 @@ impl SortWindow {
         }
         // What the rules do there, in a plain sentence.
         r.text(&self.here.does, self.lay.does, &here_style(theme.muted, s.here_font));
-    }
-
-    /// START FROM…'s question, when it asks: replace the rules, or keep them.
-    fn paint_confirm(&mut self, theme: &Theme) {
-        let l = self.lay;
-        if self.confirm.is_none() || l.confirm.h <= 0.0 {
-            return;
-        }
-        let look = |hot: Hot, s: &Self| Look { hover: s.hover == Some(hot), pressed: s.pressed == Some(hot), focused: false, enabled: true };
-        let (replace, keep) = (look(Hot::Replace, self), look(Hot::Keep, self));
-        let r = &mut self.renderer;
-        kit::card(r, theme, l.confirm);
-        for (i, line) in self.confirm_lines.iter().enumerate() {
-            r.text(line, Rect::new(l.confirm.x + 12.0, l.confirm.y + 10.0 + i as f32 * 18.0, l.confirm.w - 24.0, 18.0), &TextStyle::new(theme.text));
-        }
-        kit::button_beside(r, theme, l.keep, "KEEP MINE", keep, Beside::RIGHT);
-        kit::primary_button_beside(r, theme, l.replace, "REPLACE", replace, Beside::LEFT);
     }
 
     fn paint_editor(&mut self, theme: &Theme) {
@@ -2281,76 +2012,12 @@ impl SortWindow {
         }
     }
 
-    /// One column: the problems folded into one line under the rules (how many, the first in a few
-    /// words and its fix, ▲), in a box that opens upward into their whole list (▼ folds it again).
-    fn paint_fold(&mut self, theme: &Theme) {
-        self.fold_fix = None;
-        let (b, line) = (self.lay.problem_box, self.lay.fold);
-        let Some(&first) = self.problem_lines.first().map(|(i, _)| i) else { return };
-        let Some(m) = self.recipe.messages.get(first).filter(|_| line.h > 0.0) else { return };
-        let errors = self.recipe.messages.iter().filter(|m| m.error).count();
-        let n = self.recipe.messages.len();
-        let noun = match (errors > 0, n == 1) {
-            (true, true) => "problem",
-            (true, false) => "problems",
-            (false, true) => "tip",
-            (false, false) => "tips",
-        };
-        let open = self.problems_open;
-        let words = if open { format!("{n} {noun}") } else { format!("{n} {noun} \u{b7} {}", short_problem(&self.text, m)) };
-        let fix = m.fix.is_some() && !open;
-        let (mark, mark_color) = if m.error { ("\u{25cf}", PROBLEM_RED) } else { ("\u{25b2}", theme.muted) };
-        let (hot, fix_hot) = (self.hover == Some(Hot::Fold), self.hover == Some(Hot::Fix(first)));
-        let r = &mut self.renderer;
-        // The text boxes' colour, its edge a light red while there's a mistake.
-        r.fill_paint(b, 0.0, &theme.input_paint);
-        let edge = if errors > 0 { PROBLEM_RED.with_alpha(0.32) } else { theme.line };
-        r.stroke_rect(b.inset(0.5, 0.5), 1.0, edge);
-        if open {
-            r.fill_rect(Rect::new(b.x + 1.0, line.y, (b.w - 2.0).max(0.0), 1.0), theme.line);
-        }
-        let x = line.x + 8.0;
-        r.text(mark, Rect::new(x, line.y, 12.0, line.h), &TextStyle::new(mark_color).size(9.0));
-        // ▲ opens the list, ▼ folds it.
-        let c = Point::new(line.right() - 13.0, line.y + (line.h / 2.0).round());
-        let tri = if open {
-            [Point::new(c.x - 3.5, c.y - 2.0), Point::new(c.x + 3.5, c.y - 2.0), Point::new(c.x, c.y + 2.5)]
-        } else {
-            [Point::new(c.x - 3.5, c.y + 2.0), Point::new(c.x + 3.5, c.y + 2.0), Point::new(c.x, c.y - 2.5)]
-        };
-        r.fill_polygon(&tri, if hot { theme.text } else { theme.muted });
-        let mut end = c.x - 3.5 - 8.0;
-        if fix {
-            let style = TextStyle::new(if fix_hot { theme.text_strong } else { theme.accent }).size(11.5).semibold();
-            let w = (r.measure("Fix", &style) + 2.0).ceil();
-            let rect = Rect::new(end - w, line.y, w, line.h);
-            r.text("Fix", rect, &style);
-            if fix_hot {
-                r.fill_rect(Rect::new(rect.x, (line.y + line.h / 2.0 + 6.0).round(), rect.w - 2.0, 1.0), theme.text_strong);
-            }
-            self.fold_fix = Some((rect, first));
-            end = rect.x - 8.0;
-        }
-        let color = if hot { theme.text_strong } else { theme.text };
-        r.text(&words, Rect::new(x + 14.0, line.y, (end - x - 14.0).max(0.0), line.h), &TextStyle::new(color).size(11.5));
-    }
-
-    /// The smaller layouts: the name of the icon button under the mouse, in a small dark box under
-    /// it (on top of everything).
-    fn paint_tip(&mut self, app: &AppState) {
-        if self.shape == Shape::Wide || self.pressed.is_some() {
+    /// The name of ⇱ / ⇲ under the mouse, in a small dark box under it (on top of everything).
+    fn paint_tip(&mut self) {
+        if self.pressed.is_some() || self.hover != Some(Hot::Detach) {
             return;
         }
-        let l = self.lay;
-        let (at, name) = match self.hover {
-            Some(Hot::Detach) => (l.detach, if self.detached { "Dock" } else { "Detach" }),
-            Some(Hot::Undo) => (l.undo, "Undo"),
-            Some(Hot::Redo) => (l.redo, "Redo"),
-            Some(Hot::More) => (l.more, "More"),
-            Some(Hot::Guide) => (l.guide_button, if app.settings.sort_guide_shown { "Hide guide" } else { "Show guide" }),
-            Some(Hot::StartFrom) => (l.start_from, "Start from\u{2026}"),
-            _ => return,
-        };
+        let (at, name) = (self.lay.detach, if self.detached { "Dock" } else { "Detach" });
         let r = &mut self.renderer;
         let style = TextStyle::new(Color::hex(0xffffff)).size(ksize::NOTE_FONT);
         let w = (r.measure(name, &style) + 14.0).ceil();
@@ -2464,7 +2131,7 @@ impl SortWindow {
 
     /// Where the switch's words end: a little before the first button right of them.
     fn words_end(&self) -> f32 {
-        [self.lay.undo, self.lay.guide_button].iter().find(|b| b.w > 0.0).map_or(self.size.0, |b| b.x - 8.0)
+        self.lay.guide_button.x - 8.0
     }
 
     fn hot_at(&self, p: Point) -> Option<Hot> {
@@ -2479,14 +2146,9 @@ impl SortWindow {
         if l.detach.contains(p) {
             return Some(Hot::Detach);
         }
-        for (rect, hot) in [(l.undo, Hot::Undo), (l.redo, Hot::Redo), (l.more, Hot::More)] {
-            if rect.w > 0.0 && rect.contains(p) {
-                return Some(hot);
-            }
-        }
         // The buttons, in their exact shapes: the corner left empty by a slant isn't the button.
-        if crate::pathbar::box_contains_beside(l.start_from, self.lean, Beside::LEFT, p) {
-            return Some(Hot::StartFrom);
+        if crate::pathbar::box_contains_beside(l.docs, self.lean, Beside::LEFT, p) {
+            return Some(Hot::Docs);
         }
         if crate::pathbar::box_contains_beside(l.guide_button, self.lean, Beside::RIGHT, p) {
             return Some(Hot::Guide);
@@ -2496,25 +2158,11 @@ impl SortWindow {
         if kit::toggle_contains(l.switch, p) || Rect::new(l.switch.right(), l.switch.y - 4.0, words, l.switch.h + 8.0).contains(p) {
             return Some(Hot::Switch);
         }
-        if self.confirm.is_some() {
-            if crate::pathbar::box_contains_beside(l.replace, self.lean, Beside::LEFT, p) {
-                return Some(Hot::Replace);
-            }
-            if crate::pathbar::box_contains_beside(l.keep, self.lean, Beside::RIGHT, p) {
-                return Some(Hot::Keep);
-            }
-        }
         if self.here_link.contains(p) {
             return Some(Hot::HereLink);
         }
         if self.here_words.contains(p) {
             return Some(Hot::Here);
-        }
-        if l.fold.contains(p) {
-            if let Some((_, i)) = self.fold_fix.filter(|(r, _)| r.contains(p)) {
-                return Some(Hot::Fix(i));
-            }
-            return Some(Hot::Fold);
         }
         if l.problems.contains(p) {
             if self.ptrack.is_some_and(|t| t.hit(p)) {
@@ -2619,29 +2267,13 @@ impl SortWindow {
                 }
             }
             Some(Hot::HereLink) => asks.extend(self.use_rules(app)),
-            Some(Hot::Replace) => {
-                if let Some(i) = self.confirm {
-                    asks.extend(self.start_from(i, app));
-                }
-            }
-            Some(Hot::Keep) => self.confirm = None,
-            Some(Hot::StartFrom) => {
-                let b = self.lay.start_from;
-                asks.push(Ask::Job(Job::Menu(self.start_menu(Point::new(b.right(), b.bottom() + 2.0)))));
-            }
+            Some(Hot::Docs) => shell::open_link(&docs_url()),
             Some(Hot::Guide) => {
                 app.settings.sort_guide_shown = !app.settings.sort_guide_shown;
             }
             Some(Hot::Fix(i)) => self.fix(i, app),
             Some(Hot::Problem(i)) => self.go_to_problem(i, app),
             Some(Hot::Detach) => asks.extend(self.toggle_detached(app)),
-            Some(Hot::Undo) => self.undo_redo(false, app),
-            Some(Hot::Redo) => self.undo_redo(true, app),
-            Some(Hot::More) => asks.push(Ask::Job(Job::Menu(self.more_menu(app)))),
-            Some(Hot::Fold) => {
-                self.problems_open = !self.problems_open;
-                self.problem_scroll = 0.0;
-            }
             Some(Hot::Editor) => {
                 let pos = self.pos_at(p);
                 if double {
@@ -2714,14 +2346,12 @@ impl SortWindow {
         let open = self.list_open();
         let text_len = self.text.len();
         match vk {
-            // Esc closes the list, else lets go of the selection, else the question, else the window.
+            // Esc closes the list, else lets go of the selection, else the window.
             _ if vk == VK_ESCAPE.0 => {
                 if open {
                     self.list_closed = true;
                 } else if self.caret != self.anchor {
                     self.anchor = self.caret;
-                } else if self.confirm.is_some() {
-                    self.confirm = None;
                 } else {
                     asks.push(Ask::Job(Job::Close));
                 }
@@ -2835,24 +2465,13 @@ impl SortWindow {
         true
     }
 
-    /// What a job brought back: START FROM…'s pick (asked about first when it would replace rules
-    /// of your own), or the right-click menu's.
+    /// What a job brought back: the right-click menu's pick.
     pub fn job_done(&mut self, done: JobDone, app: &mut AppState) -> Vec<Ask> {
         let JobDone::Picked(n) = done else { return Vec::new() };
-        if n >= MORE_START {
-            return self.more_pick(n, app);
-        }
         if n >= EDIT_UNDO {
             self.edit_pick(n, app);
-            return Vec::new();
         }
-        let Some(i) = n.checked_sub(1).map(|i| i as usize).filter(|&i| i < sortrecipe::PRESETS.len()) else { return Vec::new() };
-        if self.would_lose_rules() {
-            self.confirm = Some(i);
-            self.invalidate();
-            return Vec::new();
-        }
-        self.start_from(i, app)
+        Vec::new()
     }
 
     pub fn handle(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM, app: &mut AppState) -> (Option<LRESULT>, Vec<Ask>) {
@@ -2901,7 +2520,7 @@ impl SortWindow {
                     let p = Point::new(pt.x as f32 / s - b, pt.y as f32 / s - b);
                     let shape = match self.hot_at(p) {
                         Some(Hot::Editor) => IDC_IBEAM,
-                        Some(Hot::Problem(_) | Hot::Fix(_) | Hot::Here | Hot::HereLink | Hot::Fold) => IDC_HAND,
+                        Some(Hot::Problem(_) | Hot::Fix(_) | Hot::Here | Hot::HereLink) => IDC_HAND,
                         _ => IDC_ARROW,
                     };
                     SetCursor(LoadCursorW(None, shape).ok());
@@ -3033,13 +2652,6 @@ impl SortWindow {
                 self.watch(app);
                 Some(LRESULT(0))
             }
-            WM_APP_RESHAPE => {
-                // SAFETY: a plain query; the owner is the main window.
-                if let Ok(owner) = unsafe { GetWindow(self.hwnd, GW_OWNER) } {
-                    asks.extend(self.dock(owner).map(Ask::Job));
-                }
-                Some(LRESULT(0))
-            }
             WM_APP_LISTED => {
                 // A folder was looked for, or listed: the tips about folders that aren't there.
                 self.recipe = Recipe::parse(&self.text);
@@ -3074,14 +2686,12 @@ mod tests {
         assert_eq!((r.top, r.bottom), (0, 300));
         // The starter's longest line fits whole in the rules box, in every layout.
         let longest = sortrecipe::STARTER.lines().map(|l| l.chars().count()).max().unwrap();
-        for shape in [Shape::Wide, Shape::Slim, Shape::Compact] {
-            let (s, cw) = (Sizes::of(shape), 7.0);
-            let room = wanted_width(sortrecipe::STARTER, shape, cw) - 2.0 * s.pad - 2.0 * BOX_PAD - (GUTTER_MARK + 2.0 * cw + GUTTER_GAP) - 30.0;
-            assert!(room >= longest as f32 * cw + 48.0, "{shape:?}");
-        }
-        // Short rules, or none: the layout's own width.
-        assert_eq!(wanted_width("-a_to_z\n", Shape::Wide, 7.0), 470.0);
-        assert_eq!(wanted_width("", Shape::Compact, 7.0), 360.0);
+        let cw = 7.0;
+        let room = wanted_width(sortrecipe::STARTER, cw) - 2.0 * S.pad - 2.0 * BOX_PAD - (GUTTER_MARK + 2.0 * cw + GUTTER_GAP) - 30.0;
+        assert!(room >= longest as f32 * cw + 48.0);
+        // Short rules, or none: the window's own width.
+        assert_eq!(wanted_width("-a_to_z\n", 7.0), 470.0);
+        assert_eq!(wanted_width("", 7.0), 470.0);
     }
 
     #[test]
@@ -3159,36 +2769,26 @@ mod tests {
     }
 
     #[test]
-    fn the_three_layouts_have_their_sizes_and_short_words() {
-        assert_eq!(serde_json::to_value(Settings::default()).unwrap()["SortWindow"], "compact");
-        let w = |s| Sizes::of(s).width;
-        assert_eq!((w(Shape::Compact), w(Shape::Slim), w(Shape::Wide)), (360.0, 410.0, 470.0));
-        for s in [Shape::Compact, Shape::Slim, Shape::Wide] {
-            assert!(Sizes::of(s).min_width <= Sizes::of(s).width);
-        }
-        let text = "in Pictures (\n    newest_frist\n)";
-        let at = text.find("newest").unwrap();
-        let m = Message { line: 2, text: "Glint doesn't know it.".into(), error: true, span: Some((at, at + 12)), fix: None, fix_label: None };
-        assert_eq!(short_problem(text, &m), "Line 2: \u{201c}newest_frist\u{201d}?");
+    fn one_layout_and_an_old_layout_setting_is_ignored() {
+        assert!(S.min_width <= S.width);
+        assert!(serde_json::to_value(Settings::default()).unwrap().get("SortWindow").is_none());
+        let old: Settings = serde_json::from_str(r#"{ "SortWindow": "compact", "CustomSort": true }"#).expect("an old file still reads");
+        assert!(old.custom_sort);
         let mut app = AppState::for_tests(Settings { custom_sort: true, ..Default::default() });
         app.tabs[0].folder.path = "C:\\t\\sub".into();
-        assert_eq!(here(&app, &Recipe::parse("-a_to_z\nin C:\\t\\sub (\n-newest_first\n)")).short, "sub: its own rules (line 2)");
+        assert_eq!(here(&app, &Recipe::parse("-a_to_z\nin C:\\t\\sub (\n-newest_first\n)")).text, "On screen: sub, sorted by its own rules (line 2).");
     }
 
-    /// The window is "Folder rules" in every layout; its switch is "Sort rules".
+    /// The window is "Folder rules"; its switch says whether sort rules are on.
     #[test]
     fn the_window_and_its_switch_go_by_one_name() {
         assert_eq!(TITLE, "Folder rules");
-        assert_eq!(switch_label(Shape::Compact, true), "Sort rules");
-        assert_eq!(switch_label(Shape::Compact, false), "Sort rules");
-        for shape in [Shape::Slim, Shape::Wide] {
-            assert_eq!(switch_label(shape, true), "Sort rules are on");
-            assert_eq!(switch_label(shape, false), "Off: the columns decide");
-        }
+        assert_eq!(switch_label(true), "Sort rules are on");
+        assert_eq!(switch_label(false), "Off: the columns decide");
         // Off: the line says so, with a link that agrees with it.
         let app = AppState::for_tests(Settings { custom_sort: false, ..Default::default() });
         let h = here(&app, &Recipe::parse("-a_to_z"));
-        assert_eq!((h.text.as_str(), h.short.as_str()), ("Sort rules are off.", "Sort rules are off."));
+        assert_eq!(h.text, "Sort rules are off.");
         assert_eq!(h.link.map(HereLink::label), Some("Turn them on"));
     }
 
@@ -3298,7 +2898,6 @@ mod tests {
                 assert_eq!(h.does, "Sort rules don't apply here.", "{path:?}");
                 if sort_on {
                     assert!(h.text.ends_with(", which these rules don't sort."), "{}", h.text);
-                    assert!(h.short.ends_with(": no rules sort it"), "{}", h.short);
                     assert_eq!((h.link, h.line, h.marked.len()), (None, None, 0));
                 } else {
                     assert_eq!(h.text, "Sort rules are off.");
@@ -3312,7 +2911,7 @@ mod tests {
         dupes.dupes = Some(Default::default());
         app.tabs[0].search = Some(dupes);
         let h = here(&app, &Recipe::parse(RULES));
-        assert_eq!((h.does.as_str(), h.short.as_str()), ("Sort rules don't apply here.", "own: no rules sort it"));
+        assert_eq!((h.does.as_str(), h.text.as_str()), ("Sort rules don't apply here.", "On screen: own, which these rules don't sort."));
         assert!(app.tab().custom_here().is_none());
         // A search for names in the same folder is sorted by its rules as usual.
         app.tabs[0].search = Some(crate::search::test_search("C:\\own"));
@@ -3442,19 +3041,8 @@ mod tests {
         let example: Vec<&str> = GUIDE.iter().filter_map(|g| g.strip_prefix('|')).collect();
         let r = Recipe::parse(&example.join("\n"));
         assert!(!r.has_errors(), "{:?}", r.messages);
-        let mut words = Vec::new();
-        for g in GUIDE {
-            let Some((head, list)) = g.split_once(":  ") else { continue };
-            if ["Sort", "Kinds", "When", "Size", "Name", "View", "More"].contains(&head) {
-                words.extend(list.split(", ").filter_map(|w| w.split_whitespace().next()));
-            }
-        }
-        words.extend(["png", ".png", "-newest", "newest", "folder_first", "and_subfolders"]);
-        assert!(words.len() > 35, "{words:?}");
-        for w in words {
-            let r = Recipe::parse(&format!("in C:\\x (\n{w}\n)"));
-            assert!(!r.has_errors(), "{w}: {:?}", r.messages);
-        }
+        assert!(r.messages.is_empty(), "{:?}", r.messages);
+        assert!(docs_url().ends_with("/DOCUMENTATION.md"));
     }
 
     #[test]

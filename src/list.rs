@@ -313,6 +313,10 @@ struct HoverKey {
     track: bool,
     /// Home: the tile, line, chevron or pill under it.
     spot: Option<home::Spot>,
+    /// The empty page's button ("Clear search bar", "New folder").
+    button: bool,
+    /// Group by: the heading under it.
+    heading: Option<usize>,
 }
 
 /// A mouse button went down on the list and hasn't come up yet.
@@ -407,6 +411,8 @@ pub struct ListView {
     tip_wait: Option<usize>,
     tip_shown: Option<usize>,
     tip_here: Option<(usize, String, Rect)>,
+    /// The empty page's button where it was last drawn, and what it does.
+    page_button: Option<(Rect, Command)>,
     drag: Drag,
     /// The scroll bar's held arrow or track, repeating (an older Windows).
     repeat: crate::retroctl::Repeat,
@@ -548,6 +554,7 @@ impl ListView {
             tip_wait: None,
             tip_shown: None,
             tip_here: None,
+            page_button: None,
             drag: Drag::None,
             repeat: crate::retroctl::Repeat::default(),
             anim: Anim::default(),
@@ -650,13 +657,59 @@ impl ListView {
     }
 
     /// Where the tab's items sit this frame (views.rs).
-    fn geo(&self, tab: &Tab) -> Geometry {
+    fn geo<'t>(&self, tab: &'t Tab) -> Geometry<'t> {
         let n = tab.view.len();
-        match self.flow {
+        let geo = match self.flow {
             Flow::Rows => Geometry::rows(self.rows_area(), self.row_h, n),
             Flow::Columns => Geometry::columns(self.rows_area(), self.row_h, LIST_COLUMN_W * self.text_growth(), n),
             Flow::Grid => Geometry::grid(self.rows_area(), self.tile, n),
+        };
+        geo.grouped(&tab.groups, self.group_head())
+    }
+
+    /// Group by: the group whose heading is under `p`.
+    fn heading_at(&self, tab: &Tab, p: Point) -> Option<usize> {
+        if tab.groups.is_empty() || self.home_on {
+            return None;
         }
+        let geo = self.geo(tab);
+        geo.heading_at(p, tab.scroll.clamp(0.0, geo.max_scroll()))
+    }
+
+    /// Group by: each group's heading on screen: an arrow (˅ open, › folded), its name in the
+    /// accent colour, how many items it has, and a line to the end.
+    fn paint_headings(&self, r: &mut Renderer, theme: &Theme, tab: &Tab, geo: &Geometry, scroll: f32) {
+        let hovered = self.mouse.filter(|_| self.drag == Drag::None).and_then(|p| geo.heading_at(p, scroll));
+        let name_style = TextStyle::new(theme.accent).size(self.font).bold();
+        let count_style = TextStyle::new(theme.muted).size(self.font);
+        for gi in geo.headings(scroll) {
+            let Some(g) = tab.groups.get(gi) else { continue };
+            let b = geo.heading(gi, scroll);
+            // (The items' line, lower in the heading: the gap above parts it from the group before.)
+            let line = Rect::new(b.x, b.y + b.h - self.row_h.min(b.h), b.w, self.row_h.min(b.h));
+            if hovered == Some(gi) {
+                crate::pathbar::paint_row(r, theme, line, false, &theme.hover_paint, theme.select_edge, theme.select_edge_w, 0.0);
+            }
+            let cy = line.y + line.h / 2.0;
+            let arrow_x = line.x + ROW_PAD + 4.0;
+            crate::home::chevron(r, Point::new(arrow_x, cy), !g.folded, theme.accent);
+            let x = arrow_x + 12.0;
+            let name_w = r.measure(&g.name, &name_style).min((line.right() - x - 60.0).max(0.0));
+            r.text(&g.name, Rect::new(x, line.y, name_w + 2.0, line.h), &name_style);
+            let count = format!("({})", g.total);
+            let cx = x + name_w + 8.0;
+            let count_w = r.measure(&count, &count_style);
+            r.text(&count, Rect::new(cx, line.y, count_w + 2.0, line.h), &count_style);
+            let lx = cx + count_w + 10.0;
+            if lx < line.right() - 8.0 {
+                r.fill_rect(Rect::new(r.snap(lx), r.snap(cy), line.right() - 8.0 - lx, 1.0), theme.line);
+            }
+        }
+    }
+
+    /// A group heading's height (Group by): a little taller than a row.
+    fn group_head(&self) -> f32 {
+        (self.font * 2.4).round().max(size::ROW_H)
     }
 
     /// The tree view's room before an item's icon: its arrow and its level's indent (0 elsewhere).
@@ -1686,6 +1739,9 @@ impl ListView {
                 Flow::Columns => self.paint_names(r, theme, app, tab, &geo, scroll),
                 Flow::Grid => self.paint_tiles(r, theme, app, tab, &geo, scroll),
             }
+            if !tab.groups.is_empty() && self.flow != Flow::Columns {
+                self.paint_headings(r, theme, tab, &geo, scroll);
+            }
             // (Rows ask media.rs for their Image dimensions and Duration as they're drawn.)
             if self.flow != Flow::Rows {
                 self.media_for_sort(tab);
@@ -1704,12 +1760,32 @@ impl ListView {
         }
         r.pop_clip();
 
-        // A message instead of items: errors, empty folders, no filter matches.
-        if let Some(m) = Self::message(tab, waiting) {
+        // A message instead of items: errors, empty folders, no filter matches. An empty folder
+        // and a search bar that matches nothing get a page: a picture, what's going on, a hint
+        // and a button.
+        self.page_button = None;
+        if let Some(page) = Self::page(tab, waiting) {
+            self.paint_page(r, theme, area, page);
+        } else if let Some(m) = Self::message(tab, waiting) {
             let line = Rect::new(area.x + ROW_PAD + size::ICON + 8.0, area.y + 6.0, area.w - 60.0, size::ROW_H);
             r.text(&m, line, &TextStyle::new(theme.muted));
         }
 
+        // A network folder that's offline: its last seen files, with a note saying so at the
+        // bottom (lastseen.rs).
+        if tab.folder.last_seen.is_some() && tab.search.is_none() && !tab.folder.entries.is_empty() {
+            let style = TextStyle::new(theme.text).size(self.font);
+            let words = "Offline. Last seen files.";
+            let w = (r.measure(words, &style) + 24.0).min(area.w - 16.0);
+            if w > 24.0 {
+                let h = size::STATUS_H;
+                let b = Rect::new(r.snap(area.x + (area.w - w) / 2.0), r.snap(area.bottom() - h - 10.0), w, h);
+                let lean = theme.lean(6.0);
+                fill_box_paint(r, theme, b, lean, &theme.toolbar_paint);
+                outline_box(r, theme, b, lean, 1.0, theme.line);
+                r.text(words, b.inset(12.0, 0.0), &style.align(Align::Center));
+            }
+        }
         if let Some(thumb) = self.thumb(tab).filter(|_| self.bar_shown()) {
             let state = match self.drag {
                 Drag::Thumb { .. } => ThumbState::Dragged,
@@ -1723,10 +1799,84 @@ impl ListView {
         self.paint_tip(r, theme);
     }
 
+    /// The page drawn instead of a plain line: an empty folder, an empty Recycle Bin, or a search
+    /// bar (or a search) that matches nothing. None for everything else (loading, errors,
+    /// duplicates), which stays one line.
+    fn page(tab: &Tab, waiting: bool) -> Option<Page> {
+        // (Every group folded: the headings are still there.)
+        if waiting || tab.folder.error.is_some() || !tab.groups.is_empty() {
+            return None;
+        }
+        if let Some(s) = tab.search.as_ref().filter(|_| tab.view.is_empty()) {
+            if !s.done || s.is_dupes() || s.listing.error.as_ref().is_some_and(|_| s.listing.path == tab.path) {
+                return None;
+            }
+            let q = s.query.trim();
+            return Some(Page::no_match(if q.contains('"') { q.to_string() } else { format!("\u{201c}{q}\u{201d}") }));
+        }
+        if tab.folder.entries.is_empty() && tab.loading.is_some() {
+            return None;
+        }
+        let here = tab.folder.path == tab.path;
+        if tab.folder.entries.is_empty() && here {
+            if recycle::is_bin(&tab.path) {
+                return Some(Page { glyph: Glyph::Bin, title: "The Recycle Bin is empty".into(), hint: "Deleted files show up here.", button: None });
+            }
+            if crate::recent::is_recent(&tab.path) {
+                return None;
+            }
+            return Some(Page::empty_folder(&tab.path));
+        }
+        if tab.view.is_empty() && !tab.filter.is_empty() {
+            return Some(Page::no_match(format!("\u{201c}{}\u{201d}", tab.filter)));
+        }
+        if tab.view.is_empty() && here && !recycle::is_bin(&tab.path) {
+            return Some(Page::empty_folder(&tab.path));
+        }
+        None
+    }
+
+    /// Draws `page` in the middle of `area`, and keeps where its button is.
+    fn paint_page(&mut self, r: &mut Renderer, theme: &Theme, area: Rect, page: Page) {
+        let title_style = TextStyle::new(theme.text).size(self.font + 3.0).semibold().align(Align::Center);
+        let hint_style = TextStyle::new(theme.muted).size(self.font).align(Align::Center);
+        let glyph = 40.0;
+        let title_h = (self.font + 3.0) * 1.6;
+        let hint_h = self.font * 1.6;
+        let button_h = 28.0;
+        let gap = 10.0;
+        let total = glyph + gap + title_h + 2.0 + hint_h + if page.button.is_some() { gap + 4.0 + button_h } else { 0.0 };
+        // A third of the way down (centred looks low in a tall window), never over the top.
+        let top = (area.y + (area.h - total) * 0.38).max(area.y + 12.0).round();
+        let mid = area.x + area.w / 2.0;
+        let ink = theme.muted.with_alpha(0.85);
+        paint_glyph(r, page.glyph, Point::new(mid, top + glyph / 2.0), glyph, ink);
+        let w = (area.w - 24.0).max(0.0);
+        let mut y = top + glyph + gap;
+        let title = r.middle_of(&page.title, w, &title_style);
+        r.text(&title, Rect::new(area.x + 12.0, y, w, title_h), &title_style);
+        y += title_h + 2.0;
+        r.text(page.hint, Rect::new(area.x + 12.0, y, w, hint_h), &hint_style);
+        y += hint_h + gap + 4.0;
+        if let Some((label, command)) = page.button {
+            let style = TextStyle::new(theme.text).size(self.font).align(Align::Center);
+            let bw = (r.measure(label, &style) + 32.0).ceil();
+            let b = Rect::new(r.snap(mid - bw / 2.0), r.snap(y), bw, button_h);
+            let hover = self.mouse.is_some_and(|p| b.contains(p)) && self.drag == Drag::None;
+            let radius = theme.radius.min(button_h / 2.0);
+            r.fill_round_rect(b, radius, if hover { theme.button_hover } else { theme.chip });
+            r.stroke_round_rect(b, radius, 1.0, theme.line);
+            r.text(label, b, &style);
+            self.page_button = Some((b, command));
+        }
+    }
+
     /// What the list says instead of items: a folder on its way (`waiting`: a slow one, whose
     /// rows aren't drawn), errors, empty folders, a search or the search bar matching nothing.
     fn message(tab: &Tab, waiting: bool) -> Option<String> {
-        if waiting {
+        if !waiting && !tab.groups.is_empty() {
+            None
+        } else if waiting {
             Some("Loading\u{2026}".to_string())
         } else if let Some(err) = &tab.folder.error {
             Some(err.clone())
@@ -1786,7 +1936,9 @@ impl ListView {
             Drag::None if self.flow == Flow::Rows => self.mouse.and_then(|p| if self.edge_at(p).is_some() { None } else { self.column_at(p) }),
             _ => None,
         };
-        HoverKey { item: self.hovered(tab), column, track, spot: None }
+        let button = self.page_button.as_ref().zip(self.mouse).is_some_and(|((b, _), p)| b.contains(p));
+        let heading = self.mouse.filter(|_| self.drag == Drag::None).and_then(|p| self.heading_at(tab, p));
+        HoverKey { item: self.hovered(tab), column, track, spot: None, button, heading }
     }
 
     /// The item under the mouse, to draw highlighted (not while dragging something in the list).
@@ -2774,7 +2926,7 @@ impl Component for ListView {
                 return Effect::Animate;
             }
         }
-        let geo = self.geo(app.tab());
+        let sideways = self.geo(app.tab()).sideways();
         self.watch_tip(app.tab());
         let tab = app.tab_mut();
         match self.drag {
@@ -2782,7 +2934,7 @@ impl Component for ListView {
                 // Home has its own height (`max_scroll`) and always scrolls downwards.
                 let (track, max) = (self.track(), self.max_scroll(tab));
                 if let Some(thumb) = self.thumb(tab) {
-                    let (pos, start, span) = if geo.sideways() && !self.home_on { (e.pos.x, track.x, track.w - thumb.w) } else { (e.pos.y, track.y, track.h - thumb.h) };
+                    let (pos, start, span) = if sideways && !self.home_on { (e.pos.x, track.x, track.w - thumb.w) } else { (e.pos.y, track.y, track.h - thumb.h) };
                     tab.scroll = ((pos - grab - start) / span.max(1.0) * max).clamp(0.0, max);
                     self.anim.stop();
                 }
@@ -2832,6 +2984,13 @@ impl Component for ListView {
         if e.button == MouseButton::Right && self.flow == Flow::Rows && self.header().contains(e.pos) {
             return self.header_menu(e.pos, app);
         }
+        // The empty page's button.
+        if e.button == MouseButton::Left {
+            if let Some((_, command)) = self.page_button.clone().filter(|(b, _)| b.contains(e.pos)) {
+                self.opened_at = Some(ctx.now);
+                return Effect::Command(command);
+            }
+        }
         // The tree view: a click on a folder's arrow opens or closes it (and selects nothing).
         if e.button == MouseButton::Left {
             if let Some(index) = self.on_arrow(app.tab(), e.pos) {
@@ -2877,7 +3036,10 @@ impl Component for ListView {
                 return Effect::Redraw;
             }
         }
-        let geo = self.geo(app.tab());
+        let (sideways, page) = {
+            let geo = self.geo(app.tab());
+            (geo.sideways(), geo.view() - geo.line())
+        };
         let tab = app.tab_mut();
         if e.button == MouseButton::Left {
             // Scrollbar: grab the thumb, or page towards the click.
@@ -2887,7 +3049,7 @@ impl Component for ListView {
                     if let Some(held) = crate::retroctl::arrow_at(self.lane(), self.arrows, e.pos) {
                         return self.press_bar(tab, crate::retroctl::Hold::Arrow(held), ctx.now);
                     }
-                    let (pos, start, end) = if geo.sideways() && !self.home_on { (e.pos.x, thumb.x, thumb.right()) } else { (e.pos.y, thumb.y, thumb.bottom()) };
+                    let (pos, start, end) = if sideways && !self.home_on { (e.pos.x, thumb.x, thumb.right()) } else { (e.pos.y, thumb.y, thumb.bottom()) };
                     if pos >= start && pos < end {
                         self.drag = Drag::Thumb { grab: pos - start };
                         return Effect::Redraw;
@@ -2897,7 +3059,6 @@ impl Component for ListView {
                         let way = if pos < start { crate::retroctl::Held::Start } else { crate::retroctl::Held::End };
                         return self.press_bar(tab, crate::retroctl::Hold::Page(way), ctx.now);
                     }
-                    let page = geo.view() - geo.line();
                     let from = if self.anim.running() { self.anim.target() } else { tab.scroll };
                     let target = from + if pos < start { -page } else { page };
                     return self.scroll_to(tab, target, ctx.now);
@@ -2918,6 +3079,15 @@ impl Component for ListView {
         }
         if !self.rows_area().contains(e.pos) {
             return Effect::None;
+        }
+        // Group by: a click on a heading folds its group shut, or opens it again.
+        if let Some(gi) = self.heading_at(tab, e.pos) {
+            if e.button == MouseButton::Left {
+                if let Some(key) = tab.groups.get(gi).map(|g| g.key.clone()) {
+                    tab.toggle_group(&key);
+                }
+                return Effect::Redraw;
+            }
         }
         // Middle-click on a folder: it opens in a new tab, behind this one (as in a web browser).
         if e.button == MouseButton::Middle {
@@ -3076,6 +3246,14 @@ impl Component for ListView {
             app.tree_toggle(index);
             return Effect::Redraw;
         }
+        // A group heading: the second click folds or opens it again, as two clicks would.
+        if let Some(gi) = self.heading_at(app.tab(), e.pos) {
+            let tab = app.tab_mut();
+            if let Some(key) = tab.groups.get(gi).map(|g| g.key.clone()) {
+                tab.toggle_group(&key);
+            }
+            return Effect::Redraw;
+        }
         let tab = app.tab();
         match self.row_at(tab, e.pos).and_then(|row| tab.index_at(row)) {
             Some(_) if app.settings.single_click => Effect::None,
@@ -3099,15 +3277,18 @@ impl Component for ListView {
         if e.mods.ctrl && app.settings.ctrl_wheel_view {
             return self.zoom(e.wheel, app);
         }
-        let geo = self.geo(app.tab());
+        let (cell_w, cell_h) = {
+            let geo = self.geo(app.tab());
+            (geo.cell_w, geo.cell_h)
+        };
         let tab = app.tab_mut();
         let from = if self.anim.running() && self.anim_tab == tab.id { self.anim.target() } else { tab.scroll };
         // A notch moves the rows the Windows setting says; a column of the List view; at least half
         // a row of tiles.
         let step = match self.flow {
             Flow::Rows => self.wheel_lines * self.row_h,
-            Flow::Columns => geo.cell_w,
-            Flow::Grid => (self.wheel_lines * size::ROW_H).max(geo.cell_h * 0.5),
+            Flow::Columns => cell_w,
+            Flow::Grid => (self.wheel_lines * size::ROW_H).max(cell_h * 0.5),
         };
         let target = from - e.wheel * step;
         self.scroll_to(tab, target, ctx.now)
@@ -3272,7 +3453,10 @@ impl Component for ListView {
             return false;
         }
         self.take_size(app);
-        let geo = self.geo(app.tab());
+        let (max, lines) = {
+            let geo = self.geo(app.tab());
+            (if self.home_on { (self.home.layout.height - self.rect.h).max(0.0) } else { geo.max_scroll() }, (geo.line(), geo.per_line))
+        };
         let tab = app.tab_mut();
         if self.anim_tab != tab.id {
             self.anim.stop();
@@ -3281,16 +3465,20 @@ impl Component for ListView {
         if let Some(v) = self.anim.value(now) {
             tab.scroll = v;
         }
-        let max = if self.home_on { (self.home.layout.height - self.rect.h).max(0.0) } else { geo.max_scroll() };
         tab.scroll = tab.scroll.clamp(0.0, max);
         // How a step of scrolling goes in this view, for a re-read that keeps the top item in place.
-        tab.lines = Some((geo.line(), geo.per_line));
+        tab.lines = Some(lines);
         if tab.reveal_focus {
             tab.reveal_focus = false;
             if let Some(row) = tab.focus_row().filter(|_| !self.home_on) {
                 // Centre it if it's out of sight (e.g. going up to a folder with thousands of items).
-                if !geo.shows(row, tab.scroll) {
-                    tab.scroll = geo.centre(row);
+                let to = {
+                    let tab = app.tab();
+                    let geo = self.geo(tab);
+                    (!geo.shows(row, tab.scroll)).then(|| geo.centre(row))
+                };
+                if let Some(to) = to {
+                    app.tab_mut().scroll = to;
                 }
             }
         }
@@ -3409,6 +3597,64 @@ pub(crate) fn wallpaper_layout(area: Rect, pic: (f32, f32), theme: &Theme, dip_p
     let (kx, ky) = (dw / w, dh / h);
     let src = Rect::new((x0 - x) / kx, (y0 - y) / ky, (x1 - x0) / kx, (y1 - y0) / ky);
     Some(WallDraw::Once { dest: Rect::new(x0, y0, x1 - x0, y1 - y0), src })
+}
+
+
+/// What an empty page shows (`ListView::page`).
+struct Page {
+    glyph: Glyph,
+    title: String,
+    hint: &'static str,
+    button: Option<(&'static str, Command)>,
+}
+
+impl Page {
+    /// The search bar (or a search) matches nothing: `what` is the words, in quotes.
+    fn no_match(what: String) -> Page {
+        Page { glyph: Glyph::Search, title: format!("No match for {what}"), hint: "Try other words.", button: Some(("Clear search bar", Command::SetFilter(String::new()))) }
+    }
+
+    /// A folder with nothing in it (or nothing shown). Inside a .zip or .7z there's no New folder.
+    fn empty_folder(path: &str) -> Page {
+        let inside = crate::archive::split(path).is_some();
+        Page {
+            glyph: Glyph::Folder,
+            title: "This folder is empty".into(),
+            hint: if inside { "Nothing in here yet." } else { "Drop files here to add them." },
+            button: (!inside && !path.is_empty()).then_some(("New folder", Command::NewFolder)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Glyph {
+    Search,
+    Folder,
+    Bin,
+}
+
+/// An empty page's picture: a line drawing `side` DIPs across, centred on `c`.
+fn paint_glyph(r: &mut Renderer, glyph: Glyph, c: Point, side: f32, ink: Color) {
+    let u = side / 40.0;
+    let p = |x: f32, y: f32| Point::new(c.x + x * u, c.y + y * u);
+    let w = 2.0 * u;
+    match glyph {
+        Glyph::Search => {
+            r.stroke_ellipse(p(-4.0, -4.0), 11.0 * u, 11.0 * u, w, ink);
+            r.line(p(4.0, 4.0), p(14.0, 14.0), w * 1.4, ink);
+        }
+        Glyph::Folder => {
+            r.polyline(&[p(-16.0, 12.0), p(-16.0, -12.0), p(-5.0, -12.0), p(-1.0, -8.0), p(16.0, -8.0), p(16.0, 12.0), p(-16.0, 12.0)], w, ink);
+            r.line(p(-16.0, -3.0), p(16.0, -3.0), w, ink);
+        }
+        Glyph::Bin => {
+            r.line(p(-14.0, -10.0), p(14.0, -10.0), w, ink);
+            r.polyline(&[p(-5.0, -10.0), p(-5.0, -14.0), p(5.0, -14.0), p(5.0, -10.0)], w, ink);
+            r.polyline(&[p(-11.0, -10.0), p(-9.0, 14.0), p(9.0, 14.0), p(11.0, -10.0)], w, ink);
+            r.line(p(-3.0, -4.0), p(-2.5, 9.0), w * 0.8, ink);
+            r.line(p(3.0, -4.0), p(2.5, 9.0), w * 0.8, ink);
+        }
+    }
 }
 
 #[cfg(test)]

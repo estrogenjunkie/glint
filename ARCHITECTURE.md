@@ -62,6 +62,7 @@ All code is in `src/`.
 | `tags.rs` | Colour tags: kept in their own file, the dot by a name, the `tag:` filter, and following moves and renames. |
 | `foldersize.rs` | Folder sizes in the Size column, worked out in the background. |
 | `views.rs` | Where items go in each view (rows, columns, tiles) and how the arrow keys move. |
+| `groups.rs` | Group by: the list's items under Date modified or Type headings, and folded groups. |
 | `status.rs` | The status bar, the notes box when it's off, the memory figure and the red "Update needed" bar. |
 | `side.rs` | The pane right of the list: details panel or Space preview, and its splitter. |
 | `details.rs` | The details panel (Alt+P): preview, name, chips, dates, and its buttons. |

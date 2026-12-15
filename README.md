@@ -82,7 +82,7 @@
         <li><b>Skins</b>: Lilac, with a light version, plus Chrome</li>
         <li><b>More skins</b>: AMD Radeon, NVIDIA and Gunmetal (<a href="more-skins">download</a>, then Import in the Skins window)</li>
         <li><b>Skins window</b> to make your own, with a picture or GIF wallpaper</li>
-        <li><b>Folder rules</b>: a sort order and view for each folder (<a href="docs/sort-order.md">guide</a>)</li>
+        <li><b>Folder rules</b>: a sort order and view for each folder (<a href="DOCUMENTATION.md">docs</a>)</li>
         <li><b>Keyboard shortcuts</b> you can change</li>
       </ul>
       <h4>Windows</h4>

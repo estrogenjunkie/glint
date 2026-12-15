@@ -321,6 +321,8 @@ pub enum Command {
     SortBy(SortKey),
     /// Sort by this column in this direction.
     SetSort(SortKey, bool),
+    /// Group by (groups.rs): the tab's list grouped by date or type, or not.
+    SetGroup(crate::groups::GroupBy),
     /// Turn the custom sort order on or off (SORT > Custom order).
     SetCustomSort(bool),
     /// Folders' own views from the rules on or off (VIEW > Custom views).

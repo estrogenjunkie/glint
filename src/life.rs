@@ -614,6 +614,8 @@ pub fn entered_background(tray_icon: bool) {
             tray::show(door);
         }
     }
+    // Efficiency mode (the leaf in Task Manager) until the window shows again.
+    shell::efficiency_mode(true);
     let before = crate::status::memory_report();
     trim_memory();
     log::line(&format!("hidden: memory given back to Windows. Before: {before}; after: {}", crate::status::memory_report()));
@@ -621,6 +623,7 @@ pub fn entered_background(tray_icon: bool) {
 
 /// The main window is on screen again: the tray icon goes.
 pub fn left_background() {
+    shell::efficiency_mode(false);
     tray::hide();
 }
 

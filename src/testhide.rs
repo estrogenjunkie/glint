@@ -14,7 +14,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, RegisterWindowMessageW, SetWindowsHookExW, CBT_CREATEWNDW, CWPRETSTRUCT, HCBT_CREATEWND, SetForegroundWindow, WH_CALLWNDPROC, WH_CALLWNDPROCRET, WH_CBT, CWPSTRUCT, WINDOWPOS, WM_WINDOWPOSCHANGING, SWP_NOACTIVATE, WM_CREATE,
+    CallNextHookEx, RegisterWindowMessageW, SetWindowsHookExW, CBT_CREATEWNDW, CWPRETSTRUCT, HCBT_ACTIVATE, HCBT_CREATEWND, SetForegroundWindow, WH_CALLWNDPROC, WH_CALLWNDPROCRET, WH_CBT, CWPSTRUCT, WINDOWPOS, WM_WINDOWPOSCHANGING, SWP_NOACTIVATE, WM_CREATE,
     WM_SHOWWINDOW, SHOW_WINDOW_CMD, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, GetWindowLongW, GWL_STYLE,
 };
 
@@ -80,6 +80,20 @@ pub fn show(cmd: SHOW_WINDOW_CMD) -> SHOW_WINDOW_CMD {
     SW_SHOWNA
 }
 
+/// SetFocus, except in a test copy run hidden: there it does nothing. Giving a window of ours the
+/// keyboard activates it, and when the person has been away from the keyboard for a while Windows
+/// lets that make it the front window (14 Dec 2026: the command box's text box took her front
+/// window). A test driver sends its keys and characters to the window it means instead.
+pub fn focus(hwnd: HWND) {
+    if on() {
+        return;
+    }
+    // SAFETY: handing the keyboard to one of our own windows.
+    unsafe {
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd));
+    }
+}
+
 /// SetForegroundWindow, except in a test copy run hidden: there nothing of Glint's comes to the
 /// front.
 pub fn front(hwnd: HWND) -> BOOL {
@@ -104,8 +118,13 @@ fn top_level(hwnd: HWND) -> bool {
 }
 
 /// A window about to be made: a top-level one gets no taskbar button and never becomes the active
-/// window by being shown or clicked (the person's window keeps the focus).
+/// window by being shown or clicked (the person's window keeps the focus). And no window of ours is
+/// ever activated: a text box taking the keyboard (SetFocus, as the command box does when it opens)
+/// activates its window, which made the hidden test Glint the person's front window (14 Dec 2026).
 unsafe extern "system" fn cbt(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HCBT_ACTIVATE as i32 {
+        return LRESULT(1);
+    }
     // SAFETY: for HCBT_CREATEWND lparam points to the CBT_CREATEWNDW and its CREATESTRUCTW, which
     // the hook may change.
     unsafe {

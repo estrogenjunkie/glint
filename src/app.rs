@@ -10,7 +10,7 @@
 //! cursor and the rows on screen stay on the same items. A tab that wasn't watched while in the
 //! background is read again the same way when it's shown.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -21,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, DBT_DEVICEARRIVAL, D
 
 pub use crate::folder::SortKey;
 use crate::fileops::{self, Outcome};
+use crate::groups::{Group, GroupBy};
 use crate::folder::{self, Drive, Entry, Folder, NameFilter};
 use crate::icons::Icons;
 use crate::keymap::{self, Action};
@@ -62,6 +63,8 @@ pub const WM_APP_LOADED: u32 = WM_APP + 1;
 
 /// How long a status-bar note ("Path copied") stays before the item counts come back.
 pub const NOTE_SECONDS: f64 = 5.0;
+/// How long "Moved 3 items to the Recycle Bin. Undo" stays, so there's time to click Undo.
+pub const UNDO_NOTE_SECONDS: f64 = 10.0;
 
 /// While a folder takes a moment to read (a network drive, a disc spinning up), the list keeps
 /// showing the folder you came from for this long - nearly every folder is in well before, so
@@ -184,6 +187,13 @@ pub struct Tab {
     /// tiles, a column of the List view) and how many items it holds. A re-read keeps the item at
     /// the top in place with it (`merge_listing`). None until the list has drawn the tab.
     pub lines: Option<(f32, usize)>,
+    /// Group by (groups.rs): what the list is grouped by in this tab.
+    pub group_by: GroupBy,
+    /// The groups shown now (empty when the list isn't grouped here; see `grouped_here`).
+    pub groups: Vec<Group>,
+    /// The groups folded shut (by key), in the folder `folded_in`: another folder opens them all.
+    pub folded: HashSet<String>,
+    folded_in: String,
 }
 
 impl Tab {
@@ -243,6 +253,40 @@ impl Tab {
             sizes_asked: false,
             resize_sort: false,
             pinned: false,
+            group_by: GroupBy::None,
+            groups: Vec::new(),
+            folded: HashSet::new(),
+            folded_in: String::new(),
+        }
+    }
+
+    /// Whether the list shows groups now: Group by is on, the view is Details or icons (List and
+    /// Tree stay as they are), and this is a folder or search results, not This PC, Home or the
+    /// duplicates.
+    pub fn grouped_here(&self) -> bool {
+        !self.group_by.is_none()
+            && !matches!(self.view_mode, ViewMode::List | ViewMode::Tree)
+            && !self.tree.is_open()
+            && !self.folder.path.is_empty()
+            && !recent::is_recent(&self.folder.path)
+            && !self.search.as_ref().is_some_and(|s| s.is_dupes())
+    }
+
+    /// Folds a group shut, or opens it again (a click on its heading).
+    pub fn toggle_group(&mut self, key: &str) {
+        if !self.folded.remove(key) {
+            self.folded.insert(key.to_string());
+        }
+        self.rebuild_view();
+    }
+
+    /// Group by: groups the list by `by` (None: no groups).
+    pub fn set_group(&mut self, by: GroupBy) {
+        if self.group_by != by {
+            self.group_by = by;
+            self.folded.clear();
+            self.rebuild_view();
+            self.reveal_focus = true;
         }
     }
 
@@ -340,6 +384,16 @@ impl Tab {
         if self.tree.is_open() {
             tree::nest(&self.folder, &self.tree, &mut self.view);
         }
+        // Group by: the groups, in the sort's order inside each; folded ones' items leave the view.
+        if self.folded_in != self.folder.path {
+            self.folded.clear();
+            self.folded_in = self.folder.path.clone();
+        }
+        self.groups = if self.grouped_here() {
+            crate::groups::group(entries, &mut self.view, self.group_by, &self.folded, &sortrecipe::Clock::now())
+        } else {
+            Vec::new()
+        };
         self.media_here = crate::media::here(entries, &self.view, &self.folder.path);
         self.dupes_summary = self.search.as_ref().is_some_and(|s| s.is_dupes()).then(|| crate::status::dupes_summary(entries, &self.view));
         self.pos = vec![u32::MAX; entries.len()];
@@ -466,6 +520,8 @@ enum Loaded {
     Folder { tab_id: u64, generation: u64, folder: Folder, finished: Instant },
     /// A quiet re-read of the folder a tab already shows (see `AppState::reload`).
     Reload { tab_id: u64, generation: u64, folder: Folder },
+    /// A network folder whose last seen files are on screen answered at last (lastseen.rs).
+    Reached { tab_id: u64, folder: Folder },
     /// The drive list; the number tells reads apart, so one that finishes late can't undo a newer one.
     Drives(u64, Vec<Drive>),
     /// A file job (copy, delete, rename...) finished; see app/files.rs.
@@ -535,6 +591,9 @@ pub struct AppState {
     /// A short note for the status bar ("Path copied") and when it was said. It shows for
     /// NOTE_SECONDS, or until the next navigation.
     note: Option<(String, Instant)>,
+    /// The note offers Undo (a delete to the Recycle Bin just happened): the status bar shows an
+    /// Undo button after it, and the note stays UNDO_NOTE_SECONDS.
+    note_undo: bool,
     /// A required fix (hotfix) that couldn't be installed: the version. The status bar stays red
     /// until Glint is restarted, when it looks again.
     pub update_needed: Option<String>,
@@ -649,6 +708,7 @@ impl AppState {
             branch_watch: Vec::new(),
             startup_ms: None,
             note: None,
+            note_undo: false,
             update_needed: None,
             watcher: Watcher::new(hwnd.clone()),
             split: None,
@@ -680,6 +740,7 @@ impl AppState {
             let mut tab = app.make_tab(saved.path.clone());
             tab.sort = settings::sort_key(saved.sort_column);
             tab.descending = saved.sort_descending;
+            tab.group_by = saved.group;
             if let Some(v) = saved.view {
                 tab.set_own_view(v);
             }
@@ -731,6 +792,7 @@ impl AppState {
             branch_watch: Vec::new(),
             startup_ms: None,
             note: None,
+            note_undo: false,
             update_needed: None,
             watcher: Watcher::new(hwnd.clone()),
             split: None,
@@ -794,7 +856,7 @@ impl AppState {
             .map(|t| {
                 // A pinned tab keeps its Back and Forward places (the nearest ones, when there are many).
                 let last = |v: &[String]| if t.pinned { v[v.len().saturating_sub(settings::HISTORY_SAVED)..].to_vec() } else { Vec::new() };
-                SavedTab { path: t.path.clone(), sort_column: settings::sort_number(t.sort), sort_descending: t.descending, view: Some(t.own_view), pinned: t.pinned, back: last(&t.back), forward: last(&t.forward) }
+                SavedTab { path: t.path.clone(), sort_column: settings::sort_number(t.sort), sort_descending: t.descending, view: Some(t.own_view), pinned: t.pinned, back: last(&t.back), forward: last(&t.forward), group: t.group_by }
             })
             .collect();
         s.active_tab = self.active;
@@ -1041,17 +1103,39 @@ impl AppState {
     /// Shows a short note in the status bar for a few seconds.
     pub fn say(&mut self, text: impl Into<String>) {
         self.note = Some((text.into(), Instant::now()));
+        self.note_undo = false;
+    }
+
+    /// A note with an Undo button after it in the status bar (what was just done can be undone).
+    pub fn say_undoable(&mut self, text: impl Into<String>) {
+        self.say(text);
+        self.note_undo = true;
+    }
+
+    /// How long the current note shows.
+    fn note_seconds(&self) -> f64 {
+        if self.note_undo {
+            UNDO_NOTE_SECONDS
+        } else {
+            NOTE_SECONDS
+        }
     }
 
     /// The status-bar note, while it is still fresh.
     pub fn note(&self) -> Option<&str> {
-        self.note.as_ref().filter(|(_, at)| at.elapsed().as_secs_f64() < NOTE_SECONDS).map(|(text, _)| text.as_str())
+        let seconds = self.note_seconds();
+        self.note.as_ref().filter(|(_, at)| at.elapsed().as_secs_f64() < seconds).map(|(text, _)| text.as_str())
+    }
+
+    /// Whether the note on show offers Undo (and there's still something to undo).
+    pub fn note_offers_undo(&self) -> bool {
+        self.note_undo && self.note().is_some() && self.history.can_undo()
     }
 
     /// How long the current note still shows (the window sets a timer to take it away).
     pub fn note_time_left(&self) -> Option<std::time::Duration> {
         let (_, at) = self.note.as_ref()?;
-        std::time::Duration::from_secs_f64(NOTE_SECONDS).checked_sub(at.elapsed()).filter(|d| !d.is_zero())
+        std::time::Duration::from_secs_f64(self.note_seconds()).checked_sub(at.elapsed()).filter(|d| !d.is_zero())
     }
 
     /// Runs a folder/tab/item command. Returns false for commands that belong to the window
@@ -1138,6 +1222,7 @@ impl AppState {
                 self.column_for_now(key);
                 self.tab_mut().set_sort(key, desc);
             }
+            Command::SetGroup(by) => self.tab_mut().set_group(by),
             Command::SetCustomSort(on) => self.set_custom_sort(on, None),
             Command::SetCustomViews(on) => self.set_custom_views(on),
             Command::CopyFiles => self.copy_files(false),
@@ -1513,6 +1598,25 @@ impl AppState {
         let started = shell::background("read folder", move || {
             let _com = ComGuard::init();
             armed.wait();
+            // A network folder that doesn't answer within a second shows its last seen files
+            // meanwhile (lastseen.rs).
+            if crate::lastseen::is_network(&path) && crate::archive::split(&path).is_none() {
+                let (tx2, hwnd2) = (tx.clone(), hwnd.clone());
+                crate::lastseen::read(
+                    &path,
+                    |folder| {
+                        if tx.send(Loaded::Folder { tab_id, generation, folder, finished: Instant::now() }).is_ok() {
+                            wake(&hwnd);
+                        }
+                    },
+                    move |folder| {
+                        if tx2.send(Loaded::Reached { tab_id, folder }).is_ok() {
+                            wake(&hwnd2);
+                        }
+                    },
+                );
+                return;
+            }
             let folder = folder::read(&path);
             // Send first, then wake the window (see `attach_window` for why this order matters).
             if tx.send(Loaded::Folder { tab_id, generation, folder, finished: Instant::now() }).is_ok() {
@@ -1569,6 +1673,19 @@ impl AppState {
                             merge_listing(t, folder::drives_folder(self.drives.clone()), &[], row_height(self.settings.size, self.theme.row_h));
                         }
                     }
+                    changed = true;
+                }
+                Loaded::Reached { tab_id, folder } => {
+                    // Only over the last seen files of that very folder (not gone elsewhere, no newer
+                    // read on its way).
+                    let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) else { continue };
+                    if t.folder.last_seen.is_none() || t.loading.is_some() || folder.path != t.path || t.is_searching() {
+                        continue;
+                    }
+                    let renamed = std::mem::take(&mut t.renamed);
+                    merge_listing(t, folder, &renamed, row_height(self.settings.size, self.theme.row_h));
+                    t.folder.last_seen = None;
+                    t.folder.error = None;
                     changed = true;
                 }
                 Loaded::Reload { tab_id, generation, folder } => {
@@ -3602,7 +3719,7 @@ mod tests {
     #[test]
     fn a_huge_tab_set_of_folders_that_are_gone_opens_without_reading_them_all() {
         let mut app = with_tabs(&[]);
-        let tabs: Vec<_> = (0..300).map(|n| SavedTab { path: format!("Z:\\no such folder {n}\\\u{1F600} \u{e9}#."), sort_column: 0, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new() }).collect();
+        let tabs: Vec<_> = (0..300).map(|n| SavedTab { path: format!("Z:\\no such folder {n}\\\u{1F600} \u{e9}#."), sort_column: 0, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new(), group: Default::default() }).collect();
         app.settings.tab_sets.push(settings::TabSet { name: "Big".into(), tabs });
         app.run(Command::OpenTabSet(0));
         assert_eq!(app.tabs.len(), 301);

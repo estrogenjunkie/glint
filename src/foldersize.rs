@@ -123,7 +123,7 @@ impl Sizer {
         if self.jobs.is_none() {
             let (tx, rx) = channel::<Job>();
             let shared = self.shared.clone();
-            let started = crate::shell::background("folder sizes", move || {
+            let started = crate::shell::quiet_background("folder sizes", move || {
                 while let Ok(job) = rx.recv() {
                     work(&shared, job);
                 }
