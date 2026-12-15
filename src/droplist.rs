@@ -10,15 +10,15 @@
 use std::sync::Arc;
 
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, ValidateRect, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow, GetMessageW, LoadCursorW, PostQuitMessage, RegisterClassExW, ShowWindow, TranslateMessage, IDC_ARROW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassExW, SetTimer, ShowWindow, TranslateMessage, IDC_ARROW,
     MSG, SW_SHOWNOACTIVATE, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_NCRBUTTONDOWN,
-    WM_PAINT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_PAINT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::log;
@@ -106,6 +106,8 @@ pub struct DropList {
     /// ticks beside what's on, shortcuts on the right, nothing lit until the mouse comes.
     pub menu: bool,
     pub right: bool,
+    /// Opened from the keyboard (a side list then lights its first choice).
+    pub keyboard: bool,
 }
 
 /// A menu's words and its shortcut (after a tab), with "&&" back to "&".
@@ -119,6 +121,8 @@ fn split(label: &str) -> (String, Option<String>) {
 const TICK_W: f32 = 22.0;
 /// The gap between a menu's words and its shortcut.
 const KEYS_GAP: f32 = 28.0;
+/// Room for a side list's arrow (›) at a row's right.
+const ARROW_W: f32 = 16.0;
 
 /// Where each row is, top to bottom, in DIPs from the list's top (inside its frame).
 fn rows(items: &[MenuItem], row_h: f32, line_h: f32) -> Vec<(f32, f32)> {
@@ -135,10 +139,43 @@ fn rows(items: &[MenuItem], row_h: f32, line_h: f32) -> Vec<(f32, f32)> {
 }
 
 fn pickable(it: &MenuItem) -> bool {
-    !it.label.is_empty() && !it.disabled && it.submenu.is_empty()
+    selectable(it) && it.submenu.is_empty()
 }
 
-/// The next choice that can be picked from `from` going `step` (1 or -1), or `from` itself at
+/// A choice the highlight can go to: one to pick, or one that opens a side list ("Group by ›").
+fn selectable(it: &MenuItem) -> bool {
+    !it.label.is_empty() && !it.disabled
+}
+
+/// How a list closed without a pick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Closed {
+    /// Esc, Tab, Left in a side list, Glint losing the front...
+    Gone,
+    /// A side list: the mouse went back over the list it came from (screen pixels).
+    Back,
+    /// A press outside the list, at this point (screen pixels).
+    Pressed(POINT),
+}
+
+/// A side list's place: the list it came from and the row that opened it (screen pixels).
+#[derive(Clone, Copy)]
+struct Parent {
+    list: RECT,
+    row: RECT,
+}
+
+fn in_rect(r: &RECT, p: POINT) -> bool {
+    p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
+}
+
+/// How long a side list stays while the mouse crosses the list it came from (on its way over,
+/// often), in ms; and how far back the other way (pixels) closes it at once.
+const BACK_WAIT_MS: u32 = 350;
+const BACK_AWAY: i32 = 4;
+const BACK_TIMER: usize = 1;
+
+/// The next choice the highlight can go to from `from` going `step` (1 or -1), or `from` itself at
 /// either end.
 fn next_pick(items: &[MenuItem], from: Option<usize>, step: i32) -> Option<usize> {
     let n = items.len() as i32;
@@ -148,7 +185,7 @@ fn next_pick(items: &[MenuItem], from: Option<usize>, step: i32) -> Option<usize
         if at < 0 || at >= n {
             return from.or_else(|| items.iter().position(pickable));
         }
-        if pickable(&items[at as usize]) {
+        if selectable(&items[at as usize]) {
             return Some(at as usize);
         }
     }
@@ -158,7 +195,7 @@ fn next_pick(items: &[MenuItem], from: Option<usize>, step: i32) -> Option<usize
 fn by_letter(items: &[MenuItem], from: Option<usize>, c: char) -> Option<usize> {
     let n = items.len();
     let c = c.to_lowercase().next()?;
-    (1..=n).map(|k| (from.unwrap_or(n - 1) + k) % n).find(|&i| pickable(&items[i]) && items[i].label.chars().next().and_then(|f| f.to_lowercase().next()) == Some(c))
+    (1..=n).map(|k| (from.unwrap_or(n - 1) + k) % n).find(|&i| selectable(&items[i]) && items[i].label.chars().next().and_then(|f| f.to_lowercase().next()) == Some(c))
 }
 
 fn register_class() {
@@ -342,6 +379,11 @@ impl Open {
                 Some(family) => r.text_in_font(&words, family, Rect::new(x, y, (w - x - PAD).max(0.0), rh), &style),
                 None => r.text(&words, Rect::new(x, y, (w - x - PAD).max(0.0), rh), &style),
             }
+            // A side list's arrow, at the right.
+            if !it.submenu.is_empty() {
+                let ink = if lit { look.on_pick } else { look.text };
+                crate::pathbar::chevron_right(r, Point::new(w - PAD - 4.0, y + rh / 2.0), 4.0, ink);
+            }
             if let Some(keys) = keys {
                 let keys_color = if lit { look.on_pick } else { look.muted };
                 r.text(&keys, Rect::new(x, y, (w - x - PAD - 4.0).max(0.0), rh), &TextStyle::new(keys_color).align(crate::render::Align::Right));
@@ -361,27 +403,33 @@ impl Open {
 /// Opens `list` for the window `owner` and waits: the id of the item picked, or 0 when the list was
 /// closed without a pick.
 pub fn show(owner: HWND, list: &DropList) -> u32 {
+    run(owner, list, None).0
+}
+
+/// `show`, for a list or a side list (`parent`: where the list it came from is): the pick, and
+/// how it closed without one.
+fn run(owner: HWND, list: &DropList, parent: Option<Parent>) -> (u32, Closed) {
     register_class();
     let items = &list.items;
-    if items.iter().all(|it| !pickable(it)) {
-        return 0;
+    if items.iter().all(|it| !selectable(it)) {
+        return (0, Closed::Gone);
     }
     // SAFETY: a popup of our own, its renderer and the mouse capture, all let go before returning;
     // the structs passed live across each call.
     unsafe {
         let dpi = GetDpiForWindow(owner).max(96);
         let scale = dpi as f32 / 96.0;
-        let Ok(instance) = GetModuleHandleW(None) else { return 0 };
+        let Ok(instance) = GetModuleHandleW(None) else { return (0, Closed::Gone) };
         let class = if list.look.shadow { w!("GlintDropListShadow") } else { w!("GlintDropList") };
         let Ok(hwnd) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, class, w!(""), WS_POPUP, 0, 0, 1, 1, Some(owner), None, Some(instance.into()), None) else {
-            return 0;
+            return (0, Closed::Gone);
         };
         let mut renderer = match Renderer::new(hwnd, dpi) {
             Ok(r) => r,
             Err(e) => {
                 log::error(&format!("Failed to draw a drop-down list: {e}"));
                 let _ = DestroyWindow(hwnd);
-                return 0;
+                return (0, Closed::Gone);
             }
         };
         renderer.set_font(&list.look.font, 1.0);
@@ -404,6 +452,8 @@ pub fn show(owner: HWND, list: &DropList) -> u32 {
             })
             .fold(0.0_f32, f32::max);
         let words = if list.menu { words + TICK_W - PAD + 8.0 } else { words };
+        // (Room for a side list's arrow.)
+        let words = if items.iter().any(|it| !it.submenu.is_empty()) { words + ARROW_W } else { words };
         // (A slider wants a track of some length.)
         let words = if items.iter().any(|it| it.slider.is_some()) { words.max(SLIDER_WORDS_W + SLIDER_VALUE_W + 160.0) } else { words };
         let picture_w = pictures.iter().flatten().map(|(_, pw, _)| *pw).fold(0.0_f32, f32::max);
@@ -423,6 +473,11 @@ pub fn show(owner: HWND, list: &DropList) -> u32 {
         let one = scale.round().max(1.0) as i32;
         let y = if list.under.bottom - one + ph <= work.bottom || list.under.top - work.top < ph { list.under.bottom - one } else { list.under.top - ph + one };
         let x = if list.right { list.under.right - pw } else { list.under.left };
+        // A side list with no room on the right opens on the left of its list, as Windows' do.
+        let x = match parent {
+            Some(p) if x + pw > work.right => p.list.left - pw + one,
+            _ => x,
+        };
         let x = x.min(work.right - pw).max(work.left);
         use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
         let _ = SetWindowPos(hwnd, None, x, y, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -434,6 +489,9 @@ pub fn show(owner: HWND, list: &DropList) -> u32 {
         }
         renderer.resize(pw as u32, ph as u32);
         let current = if list.menu { None } else { items.iter().position(|it| it.checked && pickable(it)) };
+        // (A side list opened from the keyboard lights its first choice.)
+        let current = current.or_else(|| parent.is_some().then(|| next_pick(items, None, 1)).flatten().filter(|_| list.keyboard));
+        let place = RECT { left: x, top: y, right: x + pw, bottom: y + ph };
         let sliders = items.iter().map(|it| it.slider.clone()).collect();
         let mut open = Open { hwnd, renderer, size: (w, h), rows, top: 0.0, hot: current, pictures, sliders, dragging: None };
         if let Some(c) = current {
@@ -454,7 +512,40 @@ pub fn show(owner: HWND, list: &DropList) -> u32 {
         };
         // A press inside the list picks on release (as Windows' lists do); a press outside closes it.
         let mut picked = 0u32;
+        let mut closed = Closed::Gone;
         let mut msg = MSG::default();
+        // Opens row `i`'s side list beside it and waits for it: Some(id) when something in it was
+        // picked; None when it closed, after which this list goes on (or closes too: `closed`).
+        let side = |open: &Open, i: usize, keyboard: bool, closed: &mut Closed| -> Option<u32> {
+            let (top, rh) = open.rows[i];
+            let row_top = y + ((top - open.top + 1.0) * scale).round() as i32;
+            let row = RECT { left: x, top: row_top, right: x + pw, bottom: row_top + (rh * scale).round() as i32 };
+            let at = x + pw - one;
+            let sub = DropList { items: items[i].submenu.clone(), under: RECT { left: at, top: row_top - one, right: at, bottom: row_top + one }, look: list.look.clone(), menu: true, right: false, keyboard };
+            let (id, how) = run(owner, &sub, Some(Parent { list: place, row }));
+            if id != 0 {
+                return Some(id);
+            }
+            // The mouse is this list's again.
+            let _ = SetCapture(open.hwnd);
+            if let Closed::Pressed(p) = how {
+                if !in_rect(&place, p) {
+                    *closed = how;
+                }
+            }
+            None
+        };
+        // After a side list closed without a pick: the choice under the mouse is lit, or the one
+        // that opened it (which then opens again only once the mouse has left it, or on a click).
+        let relight = |open: &mut Open, i: usize| {
+            let mut c = POINT::default();
+            let _ = GetCursorPos(&mut c);
+            let p = Point::new((c.x - x) as f32 / scale, (c.y - y) as f32 / scale);
+            open.hot = if open.inside(p) { open.row_at(p).filter(|r| selectable(&items[*r])) } else { Some(i) };
+        };
+        // A side list, while the mouse is over the list it came from: since when (the message's
+        // time), and the nearest it came to this list (screen x).
+        let mut back: Option<(u32, i32)> = None;
         // A slider's new value goes to the window at once, so it shows while the menu stays open.
         let tell = |open: &Open, i: usize| {
             if let Some(Some(s)) = open.sliders.get(i) {
@@ -489,15 +580,53 @@ pub fn show(owner: HWND, list: &DropList) -> u32 {
                 }
                 WM_MOUSEMOVE if msg.hwnd == hwnd => {
                     let p = point(msg.lParam);
-                    let at = open.row_at(p).filter(|i| pickable(&items[*i]));
+                    // A side list: back over the list it came from (not its own row), it closes -
+                    // after a moment, or at once when the mouse heads away: on its way here from
+                    // the row, the mouse often cuts across the rows below.
+                    if let Some(par) = parent {
+                        let sp = POINT { x: x + (p.x * scale).round() as i32, y: y + (p.y * scale).round() as i32 };
+                        if !open.inside(p) && in_rect(&par.list, sp) && !in_rect(&par.row, sp) {
+                            // (How far `a` is nearer this list than `b`: it can be on either side.)
+                            let nearer = |a: i32, b: i32| if x >= par.list.left { a - b } else { b - a };
+                            let (since, best) = match back {
+                                Some(b) => b,
+                                None => {
+                                    SetTimer(Some(hwnd), BACK_TIMER, BACK_WAIT_MS, None);
+                                    (msg.time, sp.x)
+                                }
+                            };
+                            let best = if nearer(sp.x, best) > 0 { sp.x } else { best };
+                            back = Some((since, best));
+                            if msg.time.wrapping_sub(since) >= BACK_WAIT_MS || nearer(best, sp.x) >= BACK_AWAY {
+                                closed = Closed::Back;
+                                break;
+                            }
+                        } else if back.take().is_some() {
+                            let _ = KillTimer(Some(hwnd), BACK_TIMER);
+                        }
+                    }
+                    let at = open.row_at(p).filter(|i| selectable(&items[*i]));
                     if (at.is_some() || list.menu) && at != open.hot {
                         open.hot = at;
                         repaint = true;
+                        // Over a choice with a side list: it opens.
+                        if let Some(i) = at.filter(|i| !items[*i].submenu.is_empty()) {
+                            open.paint(items, &list.look, list.menu);
+                            if let Some(id) = side(&open, i, false, &mut closed) {
+                                picked = id;
+                                break;
+                            }
+                            if closed != Closed::Gone {
+                                break;
+                            }
+                            relight(&mut open, i);
+                        }
                     }
                 }
                 WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_MBUTTONDOWN if msg.hwnd == hwnd => {
                     let p = point(msg.lParam);
                     if !open.inside(p) {
+                        closed = Closed::Pressed(POINT { x: x + (p.x * scale).round() as i32, y: y + (p.y * scale).round() as i32 });
                         break;
                     }
                     if let Some(i) = open.row_at(p).filter(|i| msg.message == WM_LBUTTONDOWN && is_slider(&open, *i)) {
@@ -515,10 +644,33 @@ pub fn show(owner: HWND, list: &DropList) -> u32 {
                     repaint = true;
                 }
                 WM_LBUTTONUP if msg.hwnd == hwnd => {
-                    if let Some(i) = open.row_at(point(msg.lParam)).filter(|i| pickable(&items[*i]) && !is_slider(&open, *i)) {
+                    let at = open.row_at(point(msg.lParam));
+                    if let Some(i) = at.filter(|i| pickable(&items[*i]) && !is_slider(&open, *i)) {
                         picked = items[i].id;
                         break;
                     }
+                    // A click on a choice with a side list opens it (again).
+                    if let Some(i) = at.filter(|i| selectable(&items[*i]) && !items[*i].submenu.is_empty()) {
+                        open.hot = Some(i);
+                        open.paint(items, &list.look, list.menu);
+                        if let Some(id) = side(&open, i, false, &mut closed) {
+                            picked = id;
+                            break;
+                        }
+                        if closed != Closed::Gone {
+                            break;
+                        }
+                        relight(&mut open, i);
+                        repaint = true;
+                    }
+                }
+                // A side list the mouse left for the list it came from, and stayed there.
+                WM_TIMER if msg.hwnd == hwnd && msg.wParam.0 == BACK_TIMER => {
+                    if back.is_some() {
+                        closed = Closed::Back;
+                        break;
+                    }
+                    let _ = KillTimer(Some(hwnd), BACK_TIMER);
                 }
                 WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN => break,
                 WM_MOUSEWHEEL => {
@@ -544,8 +696,21 @@ pub fn show(owner: HWND, list: &DropList) -> u32 {
                     };
                     match vk {
                         k if k == VK_ESCAPE.0 || k == VK_TAB.0 => break,
+                        // Enter, Space or Right on a choice with a side list opens it.
+                        k if (k == VK_RETURN.0 || k == VK_SPACE.0 || k == VK_RIGHT.0) && open.hot.is_some_and(|i| !items[i].submenu.is_empty()) => {
+                            let i = open.hot.unwrap_or(0);
+                            if let Some(id) = side(&open, i, true, &mut closed) {
+                                picked = id;
+                                break;
+                            }
+                            if closed != Closed::Gone {
+                                break;
+                            }
+                        }
+                        // Left in a side list goes back to the list it came from.
+                        k if k == VK_LEFT.0 && parent.is_some() && !open.hot.is_some_and(|i| is_slider(&open, i)) => break,
                         k if k == VK_RETURN.0 || k == VK_SPACE.0 => {
-                            if let Some(i) = open.hot.filter(|i| !is_slider(&open, *i)) {
+                            if let Some(i) = open.hot.filter(|i| !is_slider(&open, *i) && pickable(&items[*i])) {
                                 picked = items[i].id;
                             }
                             break;
@@ -599,7 +764,7 @@ pub fn show(owner: HWND, list: &DropList) -> u32 {
             let _ = ReleaseCapture();
         }
         let _ = DestroyWindow(open.hwnd);
-        picked
+        (picked, closed)
     }
 }
 

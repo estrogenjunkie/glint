@@ -4417,7 +4417,7 @@ impl SkinWindow {
         let menu = |items: Vec<MenuItem>| {
             if let Some(a) = anchor {
                 let under = crate::ui::Rect::new(a.x + border, a.y + border, a.w, a.h);
-                let list = crate::droplist::DropList { items, under: RECT::default(), look: look.clone(), menu: false, right: false };
+                let list = crate::droplist::DropList { items, under: RECT::default(), look: look.clone(), menu: false, right: false, keyboard: false };
                 return vec![Ask::Job(Job::Drop(list, under))];
             }
             vec![Ask::Job(Job::Menu(Menu { tag: 1, at, items, right_aligned: false }))]

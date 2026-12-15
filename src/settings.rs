@@ -1263,6 +1263,8 @@ pub struct Settings {
     /// The icon size picked between the steps (Ctrl+wheel, VIEW's Size) in each folder, in DIPs,
     /// by its path in lower case. Folders at one of the views' own sizes aren't in it.
     pub folder_icon_sizes: BTreeMap<String, u16>,
+    /// Group by picked in each folder ("date" or "type"; groups.rs), by its path in lower case.
+    pub folder_groups: BTreeMap<String, crate::groups::GroupBy>,
     /// How new tabs are sorted when Glint starts without its old tabs: 0 Name, 1 Date modified,
     /// 2 Type, 3 Size. Each saved tab has its own.
     pub sort_column: u32,
@@ -1390,6 +1392,7 @@ impl Default for Settings {
             column_width_map: BTreeMap::new(),
             folder_views: BTreeMap::new(),
             folder_icon_sizes: BTreeMap::new(),
+            folder_groups: BTreeMap::new(),
             sort_column: 0,
             sort_descending: false,
             sidebar_width: 0,
@@ -1463,6 +1466,7 @@ const CHOICES: &[&str] = &[
     "View",
     "FolderViews",
     "FolderIconSizes",
+    "FolderGroups",
     // The sidebar's (sidebar.rs, app/places.rs).
     "Pinned",
     "PinNames",
@@ -1979,7 +1983,7 @@ fn merge(ours: &Settings, synced: Option<&Map<String, Value>>, disk: Option<Map<
 
 /// Choices that are lists or maps both windows add to and take from (pins, tab sets...): merged item
 /// by item, not taken whole.
-const LIST_CHOICES: &[&str] = &["Pinned", "PinNames", "HiddenPlaces", "Favorites", "TabSets", "FolderViews", "FolderIconSizes"];
+const LIST_CHOICES: &[&str] = &["Pinned", "PinNames", "HiddenPlaces", "Favorites", "TabSets", "FolderViews", "FolderIconSizes", "FolderGroups"];
 
 /// `ours` with the changes the file got since `base` made to it too (what the other window added or
 /// removed); an item both changed keeps ours.

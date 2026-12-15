@@ -169,6 +169,8 @@ pub struct Tab {
     pub folder_views: FolderViews,
     /// The icon sizes picked between the steps in folders, shared the same way.
     pub folder_sizes: FolderSizes,
+    /// Group by picked in folders, shared the same way.
+    pub folder_groups: FolderGroups,
     /// The icon size shown now when it's between the views' own (Ctrl+wheel, VIEW's Size), in
     /// DIPs; None: the view's own size.
     pub icon_px: Option<f32>,
@@ -247,6 +249,7 @@ impl Tab {
             own_view: ViewMode::Details,
             folder_views: FolderViews::default(),
             folder_sizes: FolderSizes::default(),
+            folder_groups: FolderGroups::default(),
             icon_px: None,
             tree: Tree::default(),
             lines: None,
@@ -280,14 +283,35 @@ impl Tab {
         self.rebuild_view();
     }
 
-    /// Group by: groups the list by `by` (None: no groups).
+    /// Group by: groups the list by `by` (None: no groups), and the folder remembers it (not one
+    /// the view rules group: there it lasts until the folder is opened again).
     pub fn set_group(&mut self, by: GroupBy) {
+        if self.ruled_grouping(&self.folder.path).is_none() && !self.folder.path.is_empty() {
+            if let Ok(mut m) = self.folder_groups.lock() {
+                let k = folder_key(&self.folder.path);
+                if by.is_none() {
+                    m.remove(&k);
+                } else {
+                    m.insert(k, by);
+                }
+            }
+        }
         if self.group_by != by {
             self.group_by = by;
             self.folded.clear();
             self.rebuild_view();
             self.reveal_focus = true;
         }
+    }
+
+    /// The Group by the view rules give a folder (-group_by_date…).
+    fn ruled_grouping(&self, folder: &str) -> Option<GroupBy> {
+        self.views.as_ref().filter(|_| !recycle::is_bin(folder)).and_then(|r| r.grouping_for(folder))
+    }
+
+    /// How a folder is grouped in this tab: as the view rules say, else as picked there, else not.
+    pub fn group_for(&self, folder: &str) -> GroupBy {
+        self.ruled_grouping(folder).or_else(|| self.folder_groups.lock().ok()?.get(&folder_key(folder)).copied()).unwrap_or_default()
     }
 
     /// The entry shown at row `row` of the list.
@@ -485,6 +509,11 @@ impl Tab {
     }
 }
 
+/// How a folder's path is remembered (Group by): lower case, without a trailing backslash.
+fn folder_key(path: &str) -> String {
+    path.trim_end_matches('\\').to_lowercase()
+}
+
 /// A sort column's title, as the list shows it ("Sorted by Date modified.").
 fn column_title(key: SortKey) -> &'static str {
     match key {
@@ -560,6 +589,8 @@ enum Then {
 /// the steps back and forward (the rules then, and where the cursor was).
 /// The view picked with VIEW in each folder, by its path in lower case (app/tree.rs).
 pub type FolderViews = Arc<Mutex<std::collections::BTreeMap<String, ViewMode>>>;
+/// Group by picked in each folder (groups.rs), by its path in lower case.
+pub type FolderGroups = Arc<Mutex<std::collections::BTreeMap<String, GroupBy>>>;
 /// The icon size picked in each folder (between the views' own), by its path in lower case.
 pub type FolderSizes = Arc<Mutex<std::collections::BTreeMap<String, u16>>>;
 
@@ -657,6 +688,8 @@ pub struct AppState {
     pub folder_views: FolderViews,
     /// The icon size picked in each folder (settings.json "FolderIconSizes"), shared the same way.
     pub folder_sizes: FolderSizes,
+    /// Group by picked in each folder (settings.json "FolderGroups"), shared with every tab.
+    pub folder_groups: FolderGroups,
     /// What Ctrl+Z and Ctrl+Y undo and redo (undo.rs). Not remembered after Glint closes.
     pub history: crate::undo::History,
     /// A form waiting to be filled in (form.rs shows it, app/forms.rs says what it does).
@@ -696,6 +729,7 @@ impl AppState {
             sort_history: None,
             folder_views: Arc::new(Mutex::new(std::mem::take(&mut loaded.folder_views))),
             folder_sizes: Arc::new(Mutex::new(std::mem::take(&mut loaded.folder_icon_sizes))),
+            folder_groups: Arc::new(Mutex::new(std::mem::take(&mut loaded.folder_groups))),
             history: Default::default(),
             form: None,
             sizer: Default::default(),
@@ -740,7 +774,6 @@ impl AppState {
             let mut tab = app.make_tab(saved.path.clone());
             tab.sort = settings::sort_key(saved.sort_column);
             tab.descending = saved.sort_descending;
-            tab.group_by = saved.group;
             if let Some(v) = saved.view {
                 tab.set_own_view(v);
             }
@@ -780,6 +813,7 @@ impl AppState {
             sort_history: None,
             folder_views: FolderViews::default(),
             folder_sizes: FolderSizes::default(),
+            folder_groups: FolderGroups::default(),
             history: Default::default(),
             form: None,
             sizer: Default::default(),
@@ -833,6 +867,7 @@ impl AppState {
         tab.views = Some(self.view_rules());
         tab.folder_views = self.folder_views.clone();
         tab.folder_sizes = self.folder_sizes.clone();
+        tab.folder_groups = self.folder_groups.clone();
         tab.set_own_view(self.settings.view);
         tab
     }
@@ -856,13 +891,14 @@ impl AppState {
             .map(|t| {
                 // A pinned tab keeps its Back and Forward places (the nearest ones, when there are many).
                 let last = |v: &[String]| if t.pinned { v[v.len().saturating_sub(settings::HISTORY_SAVED)..].to_vec() } else { Vec::new() };
-                SavedTab { path: t.path.clone(), sort_column: settings::sort_number(t.sort), sort_descending: t.descending, view: Some(t.own_view), pinned: t.pinned, back: last(&t.back), forward: last(&t.forward), group: t.group_by }
+                SavedTab { path: t.path.clone(), sort_column: settings::sort_number(t.sort), sort_descending: t.descending, view: Some(t.own_view), pinned: t.pinned, back: last(&t.back), forward: last(&t.forward), group: Default::default() }
             })
             .collect();
         s.active_tab = self.active;
         s.split_folder = self.split_index().map(|i| self.tabs[i].path.clone());
         s.folder_views = self.folder_views.lock().map(|m| m.clone()).unwrap_or_default();
         s.folder_icon_sizes = self.folder_sizes.lock().map(|m| m.clone()).unwrap_or_default();
+        s.folder_groups = self.folder_groups.lock().map(|m| m.clone()).unwrap_or_default();
         s.sort_column = settings::sort_number(self.tab().sort);
         s.sort_descending = self.tab().descending;
         s
@@ -2677,6 +2713,8 @@ pub(crate) fn apply_listing(t: &mut Tab, folder: Folder) {
         // Another folder: the view the rules give it, or the tab's own.
         let view = t.view_for(&folder.path);
         let px = t.icon_px_for(&folder.path, view);
+        // And its Group by (rebuild_view below shows it).
+        t.group_by = t.group_for(&folder.path);
         if t.view_mode != view || t.icon_px != px {
             t.view_mode = view;
             t.icon_px = px;

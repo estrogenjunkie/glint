@@ -2590,7 +2590,7 @@ impl SettingsWindow {
                 }
                 self.menu_for = Some((k, choices.iter().map(|(v, _)| *v).collect()));
                 let b = self.border();
-                let list = droplist::DropList { items, under: RECT::default(), look: droplist::DropLook::of(&app.theme), menu: false, right: false };
+                let list = droplist::DropList { items, under: RECT::default(), look: droplist::DropLook::of(&app.theme), menu: false, right: false, keyboard: false };
                 vec![Ask::Job(Job::Drop(list, Rect::new(at.x + b, at.y + b, at.w, at.h)))]
             }
             (Ctl::Button(_, act), _) | (Ctl::ButtonToggle(_, act, _), Part::Main) => self.act(act),

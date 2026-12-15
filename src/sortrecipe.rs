@@ -146,6 +146,8 @@ struct Rules {
     orders: Vec<Order>,
     /// How the folder is shown (-large_icons…), and the line that says so.
     view: Option<(ViewMode, usize)>,
+    /// Group by (-group_by_date…), and the line that says so.
+    grouping: Option<(crate::groups::GroupBy, usize)>,
     line: usize,
     /// The _first / _last line the next lines are stacked under (Normal: none, after a blank line).
     stack: Place,
@@ -386,6 +388,24 @@ pub const VIEW_RULES: &[(&str, &str)] = &[
     ("-extra_large_icons", "view: extra large icons"),
 ];
 
+/// Group by rules (groups.rs): the list under Date modified or Type headings, or none.
+pub const GROUPING_RULES: &[(&str, &str)] = &[
+    ("-group_by_date", "group by date modified"),
+    ("-group_by_type", "group by type"),
+    ("-no_groups", "no group headings"),
+];
+
+/// The Group by a word (normalised) names: -group_by_date, -group_by_type, -no_groups.
+fn grouping_word(word: &str) -> Option<crate::groups::GroupBy> {
+    use crate::groups::GroupBy;
+    match word {
+        "group_by_date" | "group_by_date_modified" | "group_by_modified" | "group_date" => Some(GroupBy::Date),
+        "group_by_type" | "group_type" => Some(GroupBy::Type),
+        "no_groups" | "no_group" | "group_by_none" | "ungrouped" => Some(GroupBy::None),
+        _ => None,
+    }
+}
+
 /// More words the rules take, which the suggestions offer after the main ones: other ways to write
 /// a rule, and rules that need something after them (those end in "_", so the list stays open for
 /// it). "Did you mean" names a rule as they do (see `as_offered`).
@@ -439,7 +459,8 @@ fn view_word(word: &str) -> Option<ViewMode> {
 /// Whether a rule as written is a view (-large_icons): the editor colours those, and they take no
 /// _first / _last.
 pub fn is_view_word(raw: &str) -> bool {
-    view_word(&normalize(raw)).is_some()
+    let w = normalize(raw);
+    view_word(&w).is_some() || grouping_word(&w).is_some()
 }
 
 /// The words that can follow "in" for a folder rule.
@@ -637,7 +658,7 @@ fn rule_words() -> Vec<&'static str> {
 /// The rule words the suggestions offer (without the dash), in their order: the guide's rules, then
 /// the other ways to write them in MORE_RULES.
 fn offered_words() -> impl Iterator<Item = &'static str> {
-    let main = GROUP_RULES.iter().chain(ORDER_RULES).chain(EXACT_RULES).chain(VIEW_RULES).chain(FOLDER_RULES).chain(MORE_RULES);
+    let main = GROUP_RULES.iter().chain(ORDER_RULES).chain(EXACT_RULES).chain(VIEW_RULES).chain(GROUPING_RULES).chain(FOLDER_RULES).chain(MORE_RULES);
     main.map(|(r, _)| &r[1..]).chain(["file"])
 }
 
@@ -891,6 +912,8 @@ enum Meaning {
     Group(Group),
     /// How the folder is shown (-large_icons).
     View(ViewMode),
+    /// Group by (-group_by_date).
+    Grouping(crate::groups::GroupBy),
     /// -and_subfolders: the folders inside get the rules too.
     Subfolders,
     /// A word Glint recognises, written wrong (-updated_3_dys): what to write instead.
@@ -907,6 +930,9 @@ fn meaning(word: &str, written: &str) -> Meaning {
     }
     if let Some(v) = view_word(word) {
         return Meaning::View(v);
+    }
+    if let Some(g) = grouping_word(word) {
+        return Meaning::Grouping(g);
     }
     let (rule, place, grain) = split(word);
     if let Some(v) = view_word(&rule).filter(|_| place != Place::Normal || grain.is_some()) {
@@ -1808,7 +1834,7 @@ impl Recipe {
                 format!("The lines under it, up to the next \"in\", are just for {name}")
             } else if rules.sorts() {
                 format!("Rules just for {name}, in place of the ones for every folder")
-            } else if rules.view.is_some() {
+            } else if rules.view.is_some() || rules.grouping.is_some() {
                 format!("Just a view for {name}: its order stays as it was")
             } else {
                 continue;
@@ -1826,7 +1852,7 @@ impl Recipe {
         let mut tips = Vec::new();
         check_useless(&r.everywhere, "", &mut tips);
         for (i, (_, label, rules)) in r.folders.iter().enumerate() {
-            if rules.groups.is_empty() && rules.orders.is_empty() && rules.view.is_none() {
+            if rules.groups.is_empty() && rules.orders.is_empty() && rules.view.is_none() && rules.grouping.is_none() {
                 tips.push(Message { line: rules.line, text: format!("\"in {label}\" has no rules in it yet."), error: false, span: None, fix: None, fix_label: None });
             }
             if !r.twice.contains(&i) {
@@ -1847,7 +1873,7 @@ impl Recipe {
     /// -and_subfolders that do. None: the rules for every folder decide. (So a folder's rules with
     /// just a view keep the order it would have without them.)
     fn block_for(&self, folder: &str, sorting: bool) -> Option<usize> {
-        let says = |r: &Rules| if sorting { r.sorts() } else { r.view.is_some() };
+        let says = |r: &Rules| if sorting { r.sorts() } else { r.view.is_some() || r.grouping.is_some() };
         if let Some(i) = self.folders.iter().position(|(p, _, r)| same_path(p, folder) && says(r)) {
             return Some(i);
         }
@@ -1938,6 +1964,16 @@ impl Recipe {
         }
         let own = self.block_for(folder, false).and_then(|i| self.folders[i].2.view);
         own.or(self.everywhere.view).map(|(v, _)| v)
+    }
+
+    /// How this folder is grouped, when the rules say (-group_by_date…): its own "in …" rules (or
+    /// a folder's above it with -and_subfolders), else the rules for every folder.
+    pub fn grouping_for(&self, folder: &str) -> Option<crate::groups::GroupBy> {
+        if folder.is_empty() {
+            return None;
+        }
+        let own = self.block_for(folder, false).and_then(|i| self.folders[i].2.grouping);
+        own.or(self.everywhere.grouping).map(|(g, _)| g)
     }
 
     /// Whether the rules for this folder have groups.
@@ -2062,7 +2098,7 @@ fn rules_after_bracket(rest: &str) -> Option<(String, String, usize)> {
         }
         let (mut rules, mut messages) = (Rules::default(), Vec::new());
         read_line(&tokens, 0, &mut rules, &mut messages, Ctx { folder: Some(label), multi: false });
-        let read = rules.sorts() || rules.view.is_some() || rules.subfolders.is_some();
+        let read = rules.sorts() || rules.view.is_some() || rules.grouping.is_some() || rules.subfolders.is_some();
         if !read || messages.iter().any(|m| m.error) {
             return None;
         }
@@ -2240,6 +2276,9 @@ fn finish_multi(r: &mut Recipe, multi: &mut Option<Multi>, scratch: &Rules) {
         if rules.view.is_none() {
             rules.view = scratch.view;
         }
+        if rules.grouping.is_none() {
+            rules.grouping = scratch.grouping;
+        }
         if rules.subfolders.is_none() {
             rules.subfolders = scratch.subfolders;
         }
@@ -2250,7 +2289,7 @@ fn finish_multi(r: &mut Recipe, multi: &mut Option<Multi>, scratch: &Rules) {
 /// Whether a word as written is a rule (a group or an order).
 fn is_rule(raw: &str) -> bool {
     let word = normalize(raw);
-    matches!(meaning(&word, &word), Meaning::Order(_) | Meaning::Group(_) | Meaning::View(_) | Meaning::Subfolders)
+    matches!(meaning(&word, &word), Meaning::Order(_) | Meaning::Group(_) | Meaning::View(_) | Meaning::Grouping(_) | Meaning::Subfolders)
 }
 
 /// Notes start with # (or //) at the start of a line or after a space, and are left out - but not
@@ -2335,7 +2374,7 @@ fn joined_len(tokens: &[Token], i: usize) -> usize {
     }
     for n in (2..=most).rev() {
         let word = tokens[i..i + n].iter().map(|t| normalize(t.text)).collect::<Vec<_>>().join("_");
-        if let Meaning::Order(_) | Meaning::Group(_) | Meaning::View(_) | Meaning::Subfolders = meaning(&word, &word) {
+        if let Meaning::Order(_) | Meaning::Group(_) | Meaning::View(_) | Meaning::Grouping(_) | Meaning::Subfolders = meaning(&word, &word) {
             // "name has screenshot newest" is "name has screenshot", then "newest".
             let name_words = ["name_has_", "name_contains_", "name_starts_with_", "name_ends_with_"];
             if let Some(prefix) = name_words.iter().find(|p| word.starts_with(*p)) {
@@ -2431,6 +2470,10 @@ fn read_line(tokens: &[Token], line: usize, into: &mut Rules, messages: &mut Vec
                     into.view = Some((v, line));
                     view = Some(v);
                 }
+            },
+            Meaning::Grouping(g) => match into.grouping {
+                Some((_, at)) => say(messages, format!("{written}: line {at} already says how to group, so this one is left out."), false, None),
+                None => into.grouping = Some((g, line)),
             },
             Meaning::Subfolders => match (ctx.folder, into.subfolders) {
                 (None, _) => say(messages, "\"and_subfolders\" goes in a folder's own rules, like in Pictures ( \u{2026} ): the rules out here are for every folder already.".into(), true, None),
@@ -3503,6 +3546,16 @@ mod tests {
         // The rules after a view on its line still count.
         let r = Recipe::parse("-large_icons -newest_first");
         assert!(r.applies("C:\\x"));
+        // Group by rules read as themselves, for every folder or one.
+        use crate::groups::GroupBy;
+        for (rule, _) in GROUPING_RULES {
+            assert!(is_view_word(rule) && Recipe::parse(rule).messages.iter().all(|m| !m.error), "{rule}");
+        }
+        let r = Recipe::parse("-group_by_type\nin C:\\dl (\n-newest_first\n-group_by_date\n)\nin C:\\flat (\n-no_groups\n)");
+        assert_eq!(r.grouping_for("C:\\dl"), Some(GroupBy::Date));
+        assert_eq!(r.grouping_for("C:\\flat"), Some(GroupBy::None));
+        assert_eq!(r.grouping_for("C:\\other"), Some(GroupBy::Type));
+        assert_eq!(Recipe::parse("-a_to_z").grouping_for("C:\\x"), None);
         // A view rule in VIEW_RULES (the guide, the suggestions) reads as itself.
         for (rule, _) in VIEW_RULES {
             assert!(is_view_word(rule) && Recipe::parse(rule).messages.is_empty(), "{rule}");

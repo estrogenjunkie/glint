@@ -21,7 +21,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::folder;
-use crate::sortrecipe::{self, EXACT_RULES, FOLDER_RULES, GROUP_RULES, MORE_RULES, ORDER_RULES, PLACE_NAMES, VIEW_RULES};
+use crate::sortrecipe::{self, EXACT_RULES, FOLDER_RULES, GROUPING_RULES, GROUP_RULES, MORE_RULES, ORDER_RULES, PLACE_NAMES, VIEW_RULES};
 
 /// One suggestion: what replaces the word being typed, what the list shows, and a few words about it.
 #[derive(Clone, Debug, PartialEq)]
@@ -341,7 +341,7 @@ fn suggestions(text: &str, caret: usize, places: &[Place], listed: &dyn Fn(&str)
         let w = &rule[1..];
         (w.to_string(), Suggestion { insert: format!("{dash}{w}"), label: rule.to_string(), hint: hint.to_string() })
     };
-    for (r, hint) in GROUP_RULES.iter().chain(ORDER_RULES).chain(EXACT_RULES).chain(VIEW_RULES).chain(FOLDER_RULES) {
+    for (r, hint) in GROUP_RULES.iter().chain(ORDER_RULES).chain(EXACT_RULES).chain(VIEW_RULES).chain(GROUPING_RULES).chain(FOLDER_RULES) {
         items.push(rule(r, hint));
         if *r == "-folder" {
             items.push(rule("-file", "files (not folders)"));

@@ -1,5 +1,9 @@
 # Changelog
 
+## 26.12.5 · 15/12/2026 09:20
+
+- Fixed Group by
+
 ## 26.12.4 · 15/12/2026 08:48
 
 - Added reordering Quick access by dragging

@@ -345,7 +345,6 @@ impl AppState {
             let mut tab = self.make_tab(saved.path.clone());
             tab.sort = crate::settings::sort_key(saved.sort_column);
             tab.descending = saved.sort_descending;
-            tab.group_by = saved.group;
             if let Some(v) = saved.view {
                 tab.set_own_view(v);
             }

@@ -174,6 +174,17 @@ large_icons
 
 Pictures always opens with large icons and keeps the sort every other folder uses.
 
+### Downloads grouped by date
+
+```
+in Downloads (
+newest_first
+group_by_date
+)
+```
+
+Downloads opens under headings like Today, Yesterday and Last week, newest first under each.
+
 ### Downloads newest first, installers last
 
 ```
@@ -236,7 +247,7 @@ newest_first
 - **Kinds** say *what goes together*: `folder`, `image`, `png`, `updated`, `name_has_invoice`…
 - **Sorts** say *in what order*: `newest`, `a_to_z`, `biggest`…
 
-Views (`large_icons`…) are a third kind of line. They don't sort, they say how a folder opens.
+Views (`large_icons`, `group_by_date`…) are a third kind of line. They don't sort, they say how a folder opens.
 
 ### Each thing goes in the first kind that fits
 
@@ -392,6 +403,19 @@ Every kind takes `_first` and `_last`: `bigger_than_1gb_last`.
 | `large_icons` | large icons |
 | `extra_large_icons` | extra large icons |
 
+### Group by
+
+| Rule | The folder opens |
+|---|---|
+| `group_by_date` | under Date modified headings: Today, Yesterday, Last week… |
+| `group_by_type` | under Type headings: File folder, PNG File… |
+| `no_groups` | without headings |
+
+Your sort still decides the order under each heading. Click a heading to fold it.
+Headings show in Details and the icon views, not in List or Tree.
+
+Without a rule, **SORT > Group by** (or right-click the empty space > Group by) groups the folder you're in. Each folder remembers its own, like in File Explorer. In a folder a rule groups, your pick lasts until you open the folder again.
+
 ### Folders
 
 | Rule | What it does |
@@ -452,7 +476,7 @@ The editor checks every line as you type.
 
 - **SORT > Edit folder rules…** opens the editor. So does **Settings > Files > Sort rules > EDIT…**
 - **SORT > Sort rules** turns your sort rules on or off. Same switch: **Settings > Files**.
-- **VIEW > View rules** turns your views on or off. They're on unless you switch them off.
+- **VIEW > View rules** turns your views and groups on or off. They're on unless you switch them off.
 - **GUIDE** in the editor shows a short example under the rules.
 - **DOCS** in the editor opens this page.
 - **DETACH** lets the editor float anywhere instead of sitting beside Glint.

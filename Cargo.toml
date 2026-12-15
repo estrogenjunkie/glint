@@ -1,6 +1,6 @@
 [package]
 name = "glint"
-version = "26.12.4"
+version = "26.12.5"
 edition = "2021"
 description = "A fast, lightweight file explorer for Windows that draws everything itself"
 license = "PolyForm-Noncommercial-1.0.0"

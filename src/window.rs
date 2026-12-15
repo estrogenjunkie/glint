@@ -1058,7 +1058,7 @@ fn drawn_menu(hwnd: HWND, menu: &Menu, scale: f32, look: crate::droplist::DropLo
         let _ = ClientToScreen(hwnd, &mut pt);
     }
     let under = RECT { left: pt.x, top: pt.y, right: pt.x, bottom: pt.y };
-    crate::droplist::show(hwnd, &crate::droplist::DropList { items: menu.items.clone(), under, look, menu: true, right: menu.right_aligned })
+    crate::droplist::show(hwnd, &crate::droplist::DropList { items: menu.items.clone(), under, look, menu: true, right: menu.right_aligned, keyboard: false })
 }
 
 /// Shows a native popup menu (popup.rs: with its items' dots and pictures, and its bold item) and

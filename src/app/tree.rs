@@ -594,6 +594,13 @@ impl AppState {
 /// Shows the tab's folder in the view it should have now (the rules', or the tab's own). Returns
 /// whether that changed it.
 pub(super) fn follow_view_rules(t: &mut Tab) -> bool {
+    // (Group by follows the rules too.)
+    let group = t.group_for(&t.folder.path);
+    if group != t.group_by {
+        t.group_by = group;
+        t.folded.clear();
+        t.rebuild_view();
+    }
     let want = t.view_for(&t.folder.path);
     let px = t.icon_px_for(&t.folder.path, want);
     if t.view_mode == want && t.icon_px == px {
