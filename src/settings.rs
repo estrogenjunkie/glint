@@ -967,7 +967,11 @@ pub enum RailGroup {
 
 /// Where updates come from unless settings.json says otherwise ("UpdateRepo"): Glint's repository
 /// on GitHub, as owner/name.
-pub const UPDATE_REPO: &str = "npr-tami/glint";
+pub const UPDATE_REPO: &str = "estrogenjunkie/glint";
+
+/// Glint's old address (before the GitHub account was renamed): a settings.json that still has it
+/// gets the new one, so updates don't depend on GitHub's redirect from the old name.
+const OLD_UPDATE_REPO: &str = "npr-tami/glint";
 
 /// The default skin: Lilac, dark grey with a soft violet accent.
 pub const DEFAULT_SKIN: &str = crate::skin::DEFAULT;
@@ -1679,7 +1683,7 @@ impl Settings {
         self.skin = crate::skin::id_or_default(&self.skin);
         // Where updates come from: a GitHub repository as owner/name, nothing else (update.rs).
         self.update_repo = self.update_repo.trim().to_string();
-        if !crate::update::valid_repo(&self.update_repo) {
+        if !crate::update::valid_repo(&self.update_repo) || self.update_repo.eq_ignore_ascii_case(OLD_UPDATE_REPO) {
             self.update_repo = UPDATE_REPO.to_string();
         }
         if self.skipped_update.as_deref().is_some_and(|v| v.trim().is_empty()) {
@@ -2233,6 +2237,10 @@ mod tests {
         for bad in ["https://github.com/npr-tami/glint.git", "D:\\\\mirror\\\\glint.git", "glint", "a/b/c", "../x", "a b/c"] {
             let Parsed::Good(s) = parse(&format!("{{\"UpdateRepo\": \"{bad}\"}}")) else { panic!("{bad}") };
             assert_eq!(s.update_repo, UPDATE_REPO, "{bad}");
+        }
+        for old in ["npr-tami/glint", " NPR-Tami/Glint "] {
+            let Parsed::Good(s) = parse(&format!("{{\"UpdateRepo\": \"{old}\"}}")) else { panic!("{old}") };
+            assert_eq!(s.update_repo, UPDATE_REPO, "the old address moves to the new one: {old}");
         }
         let Parsed::Good(s) = parse("{\"UpdateRepo\": \" someone/glint-fork \", \"SkippedUpdate\": \"0.3.1\"}") else { panic!() };
         assert_eq!((s.update_repo.as_str(), s.skipped_update.as_deref()), ("someone/glint-fork", Some("0.3.1")));

@@ -5,7 +5,7 @@ edition = "2021"
 description = "A fast, lightweight file explorer for Windows that draws everything itself"
 license = "PolyForm-Noncommercial-1.0.0"
 authors = ["tamara"]
-repository = "https://github.com/npr-tami/glint"
+repository = "https://github.com/estrogenjunkie/glint"
 publish = false
 build = "build.rs"
 
