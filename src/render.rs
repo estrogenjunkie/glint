@@ -257,6 +257,11 @@ pub struct Renderer {
     /// The skin's text size as a part of the standard one (1.0 = 9 pt): every text is drawn that
     /// much bigger or smaller (`set_font`).
     text_scale: f32,
+    /// How heavy plain text is in the skin's font (400; 300 for a font written "Segoe UI Light"):
+    /// see `set_font` and `weight_for`.
+    font_weight: u16,
+    /// The skin's font name as written, when it named a weight (`box_font_family`).
+    box_family: Option<String>,
     /// What `set_font` was last given, and how many times the font changed (parts that keep
     /// measured widths measure again when it does).
     font_asked: (String, f32),
@@ -345,12 +350,21 @@ impl Renderer {
             tint: None,
             fade: 1.0,
             text_scale: 1.0,
+            font_weight: 400,
+            box_family: None,
             font_asked: (String::new(), 1.0),
             font_generation: 0,
             mono: Mono::default(),
             font_layouts: HashMap::new(),
             glass: Glass::default(),
         })
+    }
+
+    /// The font family for Windows' text boxes: the name as the skin wrote it when that named a
+    /// weight ("Segoe UI Light": Windows' older font list has it as a family of its own, and won't
+    /// make "Segoe UI" lighter), else the family in use.
+    pub fn box_font_family(&self) -> String {
+        self.box_family.clone().unwrap_or_else(|| self.family.to_string())
     }
 
     /// The font family in use (for logging, and for the text boxes).
@@ -367,11 +381,24 @@ impl Renderer {
             return;
         }
         self.font_asked = (families.to_string(), scale);
-        let wanted = families.split(',').map(str::trim).filter(|f| !f.is_empty()).find(|f| font_installed(&self.dwrite, f));
-        let family = HSTRING::from(wanted.unwrap_or_else(|| pick_font_family(&self.dwrite)));
-        if family != self.family || scale != self.text_scale {
+        // A name with a weight at its end ("Segoe UI Light") that isn't a family of its own: that
+        // family, lighter or heavier.
+        let wanted = families.split(',').map(str::trim).filter(|f| !f.is_empty()).find_map(|f| {
+            if font_installed(&self.dwrite, f) {
+                return Some((f.to_string(), 400, None));
+            }
+            let (base, weight) = weight_in_name(f)?;
+            font_installed(&self.dwrite, base).then(|| (base.to_string(), weight, Some(f.to_string())))
+        });
+        let (family, weight, written) = match wanted {
+            Some((f, w, written)) => (HSTRING::from(f.as_str()), w, written),
+            None => (HSTRING::from(pick_font_family(&self.dwrite)), 400, None),
+        };
+        self.box_family = written;
+        if family != self.family || scale != self.text_scale || weight != self.font_weight {
             self.family = family;
             self.text_scale = scale;
+            self.font_weight = weight;
             self.formats.clear();
             self.layouts.clear();
             self.old_layouts.clear();
@@ -807,7 +834,7 @@ impl Renderer {
                 .CreateTextFormat(
                     family,
                     None::<&IDWriteFontCollection>,
-                    DWRITE_FONT_WEIGHT(style.weight as i32),
+                    DWRITE_FONT_WEIGHT(if *family == self.family { weight_for(style.weight, self.font_weight) } else { style.weight } as i32),
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
                     style.size * self.text_scale,
@@ -1951,6 +1978,39 @@ fn vec2(p: Point) -> Vector2 {
     Vector2 { X: p.x, Y: p.y }
 }
 
+/// A font name that ends in a weight ("Segoe UI Light", "Segoe UI Semilight"): the family's name
+/// and that weight. None when it ends in none.
+fn weight_in_name(name: &str) -> Option<(&str, u16)> {
+    const WEIGHTS: &[(&str, u16)] = &[
+        ("thin", 100),
+        ("extralight", 200),
+        ("ultralight", 200),
+        ("light", 300),
+        ("semilight", 350),
+        ("medium", 500),
+        ("semibold", 600),
+        ("bold", 700),
+        ("black", 900),
+    ];
+    let (base, last) = name.trim().rsplit_once(' ')?;
+    let weight = WEIGHTS.iter().find(|(w, _)| last.eq_ignore_ascii_case(w))?.1;
+    let base = base.trim();
+    (!base.is_empty()).then_some((base, weight))
+}
+
+/// How heavy text asked for at `asked` is drawn, when the skin's font's plain text is `plain`
+/// heavy: plain text at `plain`, heavier text as much heavier (never lighter than `plain`).
+fn weight_for(asked: u16, plain: u16) -> u16 {
+    if plain == 400 {
+        return asked;
+    }
+    if asked <= 400 {
+        plain
+    } else {
+        (i32::from(asked) + i32::from(plain) - 400).clamp(i32::from(plain), 950) as u16
+    }
+}
+
 /// The first font family from FONT_FAMILIES that is installed.
 fn pick_font_family(dwrite: &IDWriteFactory) -> &'static str {
     let mut collection: Option<IDWriteFontCollection> = None;
@@ -2060,6 +2120,17 @@ pub fn middle_cut(text: &str, w: f32, mut measure: impl FnMut(&str) -> f32) -> S
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_weight_at_the_end_of_a_font_name_makes_its_family_lighter_or_heavier() {
+        use super::{weight_for, weight_in_name};
+        assert_eq!(weight_in_name("Segoe UI Light"), Some(("Segoe UI", 300)));
+        assert_eq!(weight_in_name("segoe ui semilight"), Some(("segoe ui", 350)));
+        assert_eq!(weight_in_name("Segoe UI"), None);
+        assert_eq!(weight_in_name("Light"), None);
+        assert_eq!((weight_for(400, 400), weight_for(600, 400)), (400, 600));
+        assert_eq!((weight_for(400, 300), weight_for(600, 300), weight_for(300, 300)), (300, 500, 300));
+    }
+
     /// Each letter 1 DIP wide.
     fn letters(t: &str) -> f32 {
         t.chars().count() as f32

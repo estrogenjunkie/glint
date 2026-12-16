@@ -39,3 +39,17 @@ jobs:
         run: |
           cp target/release/glint.exe Glint.exe
           gh release upload "$TAG" Glint.exe --clobber
+
+      - name: Put Glint.exe's SHA-256 at the bottom of the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          HASH=$(sha256sum Glint.exe | cut -d' ' -f1)
+          gh release view "$TAG" --json body -q .body > notes.md
+          # (Run again: the old line goes, the new one is added.)
+          sed -i -e 's/\r$//' -e '/^SHA-256: /d' notes.md
+          sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' notes.md
+          # One empty line between the last notes line and the SHA-256 line.
+          printf '\nSHA-256: %s\n' "$HASH" >> notes.md
+          gh release edit "$TAG" --notes-file notes.md

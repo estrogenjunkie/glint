@@ -123,6 +123,11 @@ pub fn set_playing(on: bool) {
     }
 }
 
+/// Whether Glint is the app in front (as WM_ACTIVATEAPP last said): the skin's waves move only then.
+pub fn in_front() -> bool {
+    PLAYING.load(Ordering::SeqCst)
+}
+
 /// The frame to show now (moving on to the next one when the one on screen is done, while
 /// playing). None: show the still picture.
 pub fn frame() -> Option<Arc<Picture>> {

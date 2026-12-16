@@ -1749,7 +1749,8 @@ impl ListView {
         }
         // The name box is a Windows text box on top; this is the frame around it.
         if let Some(at) = self.name_box_at.filter(|_| self.rename.as_ref().is_some_and(|rn| rn.tab_id == tab.id)) {
-            r.fill_rect(at, theme.input);
+            // (In the colour Windows' box is painted with, so a see-through input shows no strip.)
+            r.fill_rect(at, if theme.input.a < 1.0 { theme.input_solid() } else { theme.input });
             r.stroke_rect(at, 1.0, theme.accent);
         }
         // A rectangle dragged over the empty space.

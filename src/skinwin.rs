@@ -2173,7 +2173,8 @@ impl SkinWindow {
                 self.size = self.inner_size((rc.right - rc.left) as u32, (rc.bottom - rc.top) as u32);
             }
         }
-        let (bg, fg) = (theme.input.to_colorref(), theme.text.to_colorref());
+        let field = theme.input_over(theme.window);
+        let (bg, fg) = (field.to_colorref(), theme.text_over(field).to_colorref());
         // SAFETY: a new brush replaces the old one, which is deleted (no control paints in between:
         // this is the UI thread). The text box's scroll bars follow light or dark.
         unsafe {

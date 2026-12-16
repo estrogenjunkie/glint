@@ -159,7 +159,9 @@ pub fn apply_theme(hwnd: HWND, theme: &Theme) {
     // With the logo in a box, no line either: the box fills the window's top left corner, and
     // the line would cut across its top and left edges.
     let boxed = theme.logo_style != crate::settings::LogoStyle::None && !theme.chrome_logo();
-    let border = if theme.era.classic() || boxed { 0xFFFF_FFFE } else { theme.line.to_colorref() };
+    // (A see-through line as it looks on the window: Windows' border can't be see-through, and would
+    // come out white for a faint white line.)
+    let border = if theme.era.classic() || boxed { 0xFFFF_FFFE } else { theme.line_solid().to_colorref() };
     let corners = if theme.era.classic() { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
     // SAFETY: as in `init`.
     unsafe {

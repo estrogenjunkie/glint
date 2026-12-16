@@ -640,7 +640,14 @@ fn paint_row_now(r: &mut Renderer, theme: &Theme, rect: Rect, selected: bool, fi
 /// box is over it, so it stays solid (that box can't be see-through over the wallpaper).
 pub fn fill_field(r: &mut Renderer, theme: &Theme, rect: Rect, typing: bool) {
     let radius = theme.box_corner(rect.h);
-    let paint = if typing { theme.input_paint } else { theme.through(&theme.input_paint) };
+    // (Typing in a see-through field: the colour Windows' box is painted with, so its square
+    // doesn't show inside the round field.)
+    let see_through = theme.input_paint.first().a < 1.0 || theme.input_paint.last().a < 1.0;
+    let paint = match (typing, see_through && theme.input_paint.gradient().is_none()) {
+        (true, true) => Paint::Flat(theme.input_solid()),
+        (true, false) => theme.input_paint,
+        (false, _) => theme.through(&theme.input_paint),
+    };
     r.fill_paint(rect, radius, &field_paint(&paint));
     if theme.input_border.a > 0.0 {
         // A faint shade along the inside of the top edge: the field sits below the surface.

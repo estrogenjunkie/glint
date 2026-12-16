@@ -306,8 +306,8 @@ pub fn for_background(app: &AppState, at: Point, how: How) -> Effect {
     ];
     let mut items = vec![view_menu(app), MenuItem::submenu("Sort by", sort)];
     // Group by: not on This PC or Home, which have their own layout.
-    if !t.path.is_empty() && !crate::recent::is_recent(&t.path) {
-        items.push(group_menu(t.group_by, [PICK_GROUP_NONE, PICK_GROUP_DATE, PICK_GROUP_TYPE]));
+    if t.can_group() {
+        items.push(group_menu(t.group_by, [PICK_GROUP_NONE, PICK_GROUP_DATE, PICK_GROUP_TYPE], false));
     }
     items.extend([MenuItem::new(PICK_REFRESH, "Refresh\tF5"), MenuItem::separator()]);
     // (Only when there is something: as Explorer's "Undo" is.)
@@ -354,9 +354,11 @@ pub fn for_background(app: &AppState, at: Point, how: How) -> Effect {
 
 /// "Group by ›": None, Date modified and Type, the tab's checked (the SORT menu has it too, with
 /// its own `ids`).
-pub fn group_menu(now: crate::groups::GroupBy, ids: [u32; 3]) -> MenuItem {
+/// In the Recycle Bin (`bin`) the date is the date deleted, as its column says.
+pub fn group_menu(now: crate::groups::GroupBy, ids: [u32; 3], bin: bool) -> MenuItem {
     use crate::groups::GroupBy;
-    let items = [(GroupBy::None, "None"), (GroupBy::Date, "Date modified"), (GroupBy::Type, "Type")]
+    let date = if bin { "Date deleted" } else { "Date modified" };
+    let items = [(GroupBy::None, "None"), (GroupBy::Date, date), (GroupBy::Type, "Type")]
         .iter()
         .zip(ids)
         .map(|((by, label), id)| MenuItem::new(id, label).checked(now == *by))
@@ -420,17 +422,23 @@ fn bin_background(app: &AppState, at: Point) -> Effect {
         MenuItem::new(PICK_ASCENDING, "Ascending").checked(!t.descending && !custom),
         MenuItem::new(PICK_DESCENDING, "Descending").checked(t.descending && !custom),
     ];
-    let items = vec![
+    let mut items = vec![
         MenuItem::new(PICK_RESTORE_ALL, "Restore all").disabled(!any),
         MenuItem::new(PICK_EMPTY_BIN, "Empty Recycle Bin").disabled(!any),
         MenuItem::separator(),
         view_menu(app),
         MenuItem::submenu("Sort by", sort),
+    ];
+    // Group by, as in other folders (not in List, Tree).
+    if t.can_group() {
+        items.push(group_menu(t.group_by, [PICK_GROUP_NONE, PICK_GROUP_DATE, PICK_GROUP_TYPE], true));
+    }
+    items.extend([
         MenuItem::new(PICK_REFRESH, "Refresh\tF5"),
         MenuItem::new(PICK_SELECT_ALL, "Select all\tCtrl+A").disabled(t.view.is_empty() || t.waiting_long()),
         MenuItem::separator(),
         MenuItem::new(PICK_BIN_EXPLORER, "Open in File Explorer"),
-    ];
+    ]);
     bin_menu(items, MENU_BACKGROUND, 0, at, app)
 }
 

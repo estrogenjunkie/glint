@@ -267,12 +267,21 @@ impl Tab {
     /// Tree stay as they are), and this is a folder or search results, not This PC, Home or the
     /// duplicates.
     pub fn grouped_here(&self) -> bool {
-        !self.group_by.is_none()
-            && !matches!(self.view_mode, ViewMode::List | ViewMode::Tree)
-            && !self.tree.is_open()
-            && !self.folder.path.is_empty()
-            && !recent::is_recent(&self.folder.path)
-            && !self.search.as_ref().is_some_and(|s| s.is_dupes())
+        !self.group_by.is_none() && self.groups_can_show() && !self.folder.path.is_empty() && !recent::is_recent(&self.folder.path)
+    }
+
+    /// Whether this view can show groups at all: Details or icons (List and Tree stay as they
+    /// are), and not the duplicates in their sets.
+    fn groups_can_show(&self) -> bool {
+        !matches!(self.view_mode, ViewMode::List | ViewMode::Tree) && !self.tree.is_open() && !self.search.as_ref().is_some_and(|s| s.is_dupes())
+    }
+
+    /// Whether Group by is offered here (SORT and the right-click menu): not on This PC or Home,
+    /// which have their own layout.
+    /// Nor in List or Tree view or the duplicates, where groups never show (picking it there did
+    /// nothing you could see).
+    pub fn can_group(&self) -> bool {
+        !self.path.is_empty() && !recent::is_recent(&self.path) && self.groups_can_show()
     }
 
     /// Folds a group shut, or opens it again (a click on its heading).
@@ -286,6 +295,10 @@ impl Tab {
     /// Group by: groups the list by `by` (None: no groups), and the folder remembers it (not one
     /// the view rules group: there it lasts until the folder is opened again).
     pub fn set_group(&mut self, by: GroupBy) {
+        // (Not offered where groups can't show; a stray pick there would quietly group the folder.)
+        if !self.can_group() {
+            return;
+        }
         if self.ruled_grouping(&self.folder.path).is_none() && !self.folder.path.is_empty() {
             if let Ok(mut m) = self.folder_groups.lock() {
                 let k = folder_key(&self.folder.path);
@@ -514,10 +527,12 @@ fn folder_key(path: &str) -> String {
     path.trim_end_matches('\\').to_lowercase()
 }
 
-/// A sort column's title, as the list shows it ("Sorted by Date modified.").
-fn column_title(key: SortKey) -> &'static str {
+/// A sort column's title, as the list shows it ("Sorted by Date modified."; in the
+/// Recycle Bin, `bin`, the date is the date deleted).
+fn column_title(key: SortKey, bin: bool) -> &'static str {
     match key {
         SortKey::Name => "Name",
+        SortKey::Date if bin => "Date deleted",
         SortKey::Date => "Date modified",
         SortKey::Type => "Type",
         SortKey::Size => "Size",
@@ -1047,7 +1062,8 @@ impl AppState {
         } else if self.tab().custom_here().is_some() {
             self.tab_mut().column_now = true;
             // (A click on these words in the status bar goes back to the custom order.)
-            self.say(format!("Sorted by {}.", column_title(key)));
+            let bin = recycle::is_bin(&self.tab().folder.path);
+            self.say(format!("Sorted by {}.", column_title(key, bin)));
         }
     }
 
@@ -2891,6 +2907,32 @@ mod tests {
 
     fn listing(names: &[&str]) -> Folder {
         Folder { path: "C:\\x".into(), entries: names.iter().map(|n| file(n)).collect(), ..Default::default() }
+    }
+
+    /// Group by is offered only where groups show; a pick anywhere else changes nothing.
+    #[test]
+    fn group_by_only_where_groups_show() {
+        let mut app = AppState::for_tests(Settings::default());
+        let t = &mut app.tabs[0];
+        for (path, offered) in [("", false), (recent::LOCATION, false), ("C:\\x", true), (crate::recycle::LOCATION, true)] {
+            t.path = path.into();
+            t.folder.path = path.into();
+            t.view_mode = ViewMode::Details;
+            assert_eq!(t.can_group(), offered, "{path:?}");
+        }
+        t.path = "C:\\x".into();
+        t.folder.path = "C:\\x".into();
+        for (view, offered) in [(ViewMode::List, false), (ViewMode::Tree, false), (ViewMode::Large, true)] {
+            t.view_mode = view;
+            assert_eq!(t.can_group(), offered, "{view:?}");
+        }
+        t.view_mode = ViewMode::List;
+        t.set_group(GroupBy::Type);
+        assert!(t.group_by.is_none());
+        assert_eq!(t.group_for("C:\\x"), GroupBy::None);
+        t.view_mode = ViewMode::Details;
+        t.set_group(GroupBy::Type);
+        assert_eq!(t.group_by, GroupBy::Type);
     }
 
     #[test]

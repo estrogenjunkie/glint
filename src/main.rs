@@ -43,6 +43,7 @@
 #![windows_subsystem = "windows"]
 
 mod anim;
+mod waves;
 mod bugreport;
 mod catcher;
 mod testhide;

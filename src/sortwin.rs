@@ -367,7 +367,7 @@ fn switch_label(on: bool) -> &'static str {
     if on {
         "Sort rules are on"
     } else {
-        "Off: the columns decide"
+        "Off: the columns sort"
     }
 }
 
@@ -810,11 +810,12 @@ fn here(app: &AppState, recipe: &Recipe) -> Here {
     Here { does: in_effect(app, recipe), ..sorted_by(app, recipe) }
 }
 
-/// A sort column's title, as the list shows it.
-fn column_name(key: folder::SortKey) -> &'static str {
+/// A sort column's title, as the list shows it (in the Recycle Bin, `bin`, the date is the date deleted).
+fn column_name(key: folder::SortKey, bin: bool) -> &'static str {
     use folder::SortKey as K;
     match key {
         K::Name => "Name",
+        K::Date if bin => "Date deleted",
         K::Date => "Date modified",
         K::Type => "Type",
         K::Size => "Size",
@@ -844,7 +845,7 @@ fn in_effect(app: &AppState, recipe: &Recipe) -> String {
     if keeps_its_order(tab) {
         return "Sort rules don't apply here.".into();
     }
-    let column = column_name(tab.sort);
+    let column = column_name(tab.sort, recycle::is_bin(path));
     let sorted = if !app.settings.custom_sort {
         format!("sorted by the {column} column")
     } else if tab.column_now {
@@ -860,7 +861,34 @@ fn in_effect(app: &AppState, recipe: &Recipe) -> String {
         Some(_) => format!(", shown as {} for now", tab.view_mode.name().to_lowercase()),
         None => String::new(),
     };
-    format!("This folder: {sorted}{shown}.")
+    // Group by: the view rules can group a folder with sort rules off, so say so (only where the
+    // list really shows groups: not in List or Tree).
+    let ruled_group = if app.settings.custom_views && !recycle::is_bin(path) { recipe.grouping_for(path) } else { None };
+    let grouped = if tab.grouped_here() {
+        let by = group_name(tab.group_by, recycle::is_bin(path));
+        match ruled_group {
+            Some(g) if g == tab.group_by => format!(", grouped by {by} (view rules)"),
+            Some(_) => format!(", grouped by {by} for now"),
+            None => format!(", grouped by {by}"),
+        }
+    } else if ruled_group.is_some_and(|g| !g.is_none()) && tab.group_by.is_none() && !matches!(tab.view_mode, crate::settings::ViewMode::List | crate::settings::ViewMode::Tree) {
+        // The rules group it, but None was picked by hand.
+        ", not grouped for now".to_string()
+    } else {
+        String::new()
+    };
+    format!("This folder: {sorted}{shown}{grouped}.")
+}
+
+/// A Group by in the "This folder" line's words.
+fn group_name(by: crate::groups::GroupBy, bin: bool) -> &'static str {
+    use crate::groups::GroupBy;
+    match by {
+        GroupBy::Date if bin => "date deleted",
+        GroupBy::Date => "date modified",
+        GroupBy::Type => "type",
+        GroupBy::None => "nothing",
+    }
 }
 
 /// Which rules sort the folder on screen, in words, with the link that changes it.
@@ -2784,7 +2812,7 @@ mod tests {
     fn the_window_and_its_switch_go_by_one_name() {
         assert_eq!(TITLE, "Folder rules");
         assert_eq!(switch_label(true), "Sort rules are on");
-        assert_eq!(switch_label(false), "Off: the columns decide");
+        assert_eq!(switch_label(false), "Off: the columns sort");
         // Off: the line says so, with a link that agrees with it.
         let app = AppState::for_tests(Settings { custom_sort: false, ..Default::default() });
         let h = here(&app, &Recipe::parse("-a_to_z"));
@@ -2821,6 +2849,7 @@ mod tests {
         t.custom = custom;
         t.views = Some(views);
         t.view_mode = t.view_for(path);
+        t.group_by = t.group_for(path);
         app
     }
 
@@ -2848,6 +2877,22 @@ mod tests {
         assert_eq!(said("C:\\own", RULES, false, true), "This folder: sorted by the Name column, shown as list.");
         // View rules off: nothing about views.
         assert_eq!(said("C:\\own", RULES, true, false), "This folder: Z to A.");
+        // Group by from the view rules: said, with sort rules off too (it still groups).
+        let grouping = "in C:\\g (\n-group_by_type\n)";
+        assert_eq!(said("C:\\g", grouping, false, true), "This folder: sorted by the Name column, grouped by type (view rules).");
+        assert_eq!(said("C:\\g", grouping, true, true), "This folder: sorted by the Name column, grouped by type (view rules).");
+        assert_eq!(said("C:\\g", grouping, true, false), "This folder: sorted by the Name column.");
+        assert_eq!(said("C:\\t", grouping, true, true), "This folder: sorted by the Name column.");
+        // Picked by hand where the rules group another way: for now. Not said in List.
+        let mut app = showing("C:\\g", grouping, true, true);
+        app.tabs[0].group_by = crate::groups::GroupBy::Date;
+        assert_eq!(in_effect(&app, &Recipe::parse(grouping)), "This folder: sorted by the Name column, grouped by date modified for now.");
+        app.tabs[0].group_by = crate::groups::GroupBy::None;
+        assert_eq!(in_effect(&app, &Recipe::parse(grouping)), "This folder: sorted by the Name column, not grouped for now.");
+        app.tabs[0].view_mode = ViewMode::List;
+        assert_eq!(in_effect(&app, &Recipe::parse(grouping)), "This folder: sorted by the Name column.");
+        app.tabs[0].group_by = crate::groups::GroupBy::Date;
+        assert_eq!(in_effect(&app, &Recipe::parse(grouping)), "This folder: sorted by the Name column.");
         assert_eq!(said("C:\\pics", RULES, false, false), "This folder: sorted by the Name column.");
         // A view for every folder.
         assert_eq!(said("C:\\t", "-a_to_z\n-extra_large_icons", true, true), "This folder: A to Z, shown as extra large icons.");
@@ -2878,11 +2923,16 @@ mod tests {
         use folder::SortKey as K;
         let titles = [(K::Name, "Name"), (K::Date, "Date modified"), (K::Type, "Type"), (K::Size, "Size"), (K::Created, "Date created"), (K::Folder, "Folder"), (K::Dimensions, "Image dimensions"), (K::Length, "Duration")];
         for (key, title) in titles {
-            assert_eq!(column_name(key), title);
+            assert_eq!(column_name(key, false), title);
             let mut app = showing("C:\\t", RULES, false, true);
             app.tabs[0].sort = key;
             assert_eq!(in_effect(&app, &rules), format!("This folder: sorted by the {title} column."));
         }
+        // In the Recycle Bin the date is the date deleted.
+        let mut app = showing(recycle::LOCATION, RULES, false, true);
+        app.tabs[0].sort = K::Date;
+        app.tabs[0].group_by = crate::groups::GroupBy::Date;
+        assert_eq!(in_effect(&app, &rules), "This folder: sorted by the Date deleted column, grouped by date deleted.");
     }
 
     /// This PC, Home, Disk space and duplicates keep an order of their own: both lines say that

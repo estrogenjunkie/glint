@@ -328,6 +328,9 @@ pub const OTHERS: &[(&str, &str)] = &[
     ("wallpaper-blur", "blurs the wallpaper: 0 to 50 (0 for none)"),
     ("wallpaper-fade", "fades the wallpaper out at the list's edges: 0 to 50 (0 for none), as a part of the list's size"),
     ("wallpaper-area", "where the wallpaper lies: middle (the list's room; the preview covers it), middle-shrinks (the preview squeezes it), window-sized (the whole window's size, seen in the list) or window (behind everything)"),
+    ("waves", "silk waves across the window: none, still or moving (moving drifts slowly while Glint is in front)"),
+    ("wave", "the waves' lines; its strength is the strongest a line gets (#bed2f0 13%)"),
+    ("wave-glow", "the soft glow along the waves (#7896c8 10%)"),
     ("wallpaper-panels", "with wallpaper-area: window, how much shows through the bars and panels: 0 to 90 (50 if not set)"),
     ("era", "older Windows to look like: none, 98, 2000, xp or 7"),
     ("icons", "icons: windows (today's), classic, xp or aero (follows the era)"),
@@ -899,6 +902,9 @@ fn parse_in(text: &str, fallback_name: &str, dir: Option<&Path>) -> Parsed {
     let logo_paint = p("logo");
     let text = p("text").base();
     let selection_text = p("selection-text").base();
+    // The waves' colours: as the skin says, else soft white lines and a fainter glow.
+    let wave_line = if own.contains_key("wave") || base.contains_key("wave") { p("wave").base() } else { Color::hex(0xffffff).with_alpha(0.16) };
+    let wave_glow = if own.contains_key("wave-glow") || base.contains_key("wave-glow") { p("wave-glow").base() } else { wave_line.with_alpha(wave_line.a * 0.6) };
     let mut theme = Theme {
         dark,
         window: window_paint.base(),
@@ -1019,6 +1025,7 @@ fn parse_in(text: &str, fallback_name: &str, dir: Option<&Path>) -> Parsed {
         wallpaper_fade: 0.0,
         wallpaper_area: WallpaperArea::Middle,
         wallpaper_panels: 0.5,
+        waves: crate::theme::Waves { mode: crate::theme::WaveMode::None, line: wave_line, glow: wave_glow },
         place: Default::default(),
         era: Era::None,
         icons: IconSet::Windows,
@@ -1248,6 +1255,24 @@ fn parse_in(text: &str, fallback_name: &str, dir: Option<&Path>) -> Parsed {
     };
     if let Some(x) = number("wallpaper-panels", &mut notes) {
         theme.wallpaper_panels = x / 100.0;
+    }
+    {
+        use crate::theme::WaveMode;
+        let read = |v: &str| match normalize_key(v).as_str() {
+            "none" | "off" | "false" => Some(WaveMode::None),
+            "still" => Some(WaveMode::Still),
+            "moving" | "on" | "true" => Some(WaveMode::Moving),
+            _ => None,
+        };
+        let (mine, theirs) = value("waves");
+        let standard = theirs.as_deref().and_then(read).unwrap_or_default();
+        theme.waves.mode = match mine {
+            Some((v, line)) => read(&v).unwrap_or_else(|| {
+                notes.push(Note { line, text: format!("waves is none, still or moving (not \u{201c}{v}\u{201d}).") });
+                standard
+            }),
+            None => standard,
+        };
     }
     // Two numbers, across then down; each past -2000 or 2000 is that end.
     let (mine, theirs) = value("wallpaper-offset");
@@ -3403,6 +3428,40 @@ logo-style: box
     }
 
     #[test]
+    fn a_see_through_text_box_is_typed_in_on_the_colour_it_shows() {
+        // Solid: as the skin says.
+        let t = parse("input: #203040\ntext: #e0e0e0\n", "x").theme;
+        assert_eq!((t.input_solid().to_colorref(), t.text_on_input().to_colorref()), (Color::hex(0x203040).to_colorref(), Color::hex(0xe0e0e0).to_colorref()));
+        // See-through white over a dark toolbar: dark grey, never white.
+        let t = parse("toolbar: #0a0c12\ninput: #ffffff14\ntext: #ffffffd1\n", "x").theme;
+        let box_colour = t.input_solid();
+        assert!(box_colour.a == 1.0 && box_colour.lightness() < 0.15, "{box_colour:?}");
+        assert!(t.text_on_input().lightness() > 0.7);
+    }
+
+    #[test]
+    fn a_see_through_line_gives_the_window_border_its_look_not_white() {
+        let t = parse("line: #2e2b37\n", "x").theme;
+        assert_eq!(t.line_solid().to_colorref(), Color::hex(0x2e2b37).to_colorref());
+        let t = parse("background: #0a0c12\nline: #ffffff1f\n", "x").theme;
+        assert!(t.line_solid().lightness() < 0.2, "{:?}", t.line_solid());
+    }
+
+    #[test]
+    fn waves_are_none_still_or_moving_in_the_skins_colours() {
+        use crate::theme::WaveMode;
+        assert_eq!(parse("name: x\n", "x").theme.waves.mode, WaveMode::None);
+        for (word, mode) in [("none", WaveMode::None), ("still", WaveMode::Still), ("Moving", WaveMode::Moving)] {
+            assert_eq!(parse(&format!("waves: {word}\n"), "x").theme.waves.mode, mode, "{word}");
+        }
+        let p = parse("waves: moving\nwave: #bed2f0 13%\nwave-glow: #7896c8 10%\n", "x");
+        assert!(p.notes.is_empty(), "{:?}", p.notes);
+        assert!((p.theme.waves.line.a - 0.13).abs() < 0.01 && (p.theme.waves.glow.a - 0.10).abs() < 0.01);
+        let p = parse("waves: everywhere\n", "x");
+        assert_eq!((p.notes.len(), p.theme.waves.mode), (1, WaveMode::None), "{:?}", p.notes);
+    }
+
+    #[test]
     fn the_wallpaper_lies_where_the_skin_says_and_the_bars_show_it_only_behind_everything() {
         use crate::theme::WallpaperArea;
         // Left out: the list's room (the preview covers it), and half see-through.
@@ -3827,11 +3886,24 @@ logo-style: box
     fn the_shared_skin_files_read_cleanly() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("glint-test").join("skins");
         let Ok(listing) = std::fs::read_dir(&dir) else { return };
+        // The skins there, and in folders one level down (as Glint reads a skins folder), each
+        // read next to its pictures.
+        let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for entry in listing.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let inner = std::fs::read_dir(&path).unwrap().flatten().map(|e| (e.path(), path.clone()));
+                files.extend(inner);
+            } else {
+                files.push((path, dir.clone()));
+            }
+        }
+        files.retain(|(f, _)| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("glint")));
         let mut read = 0;
-        for file in listing.flatten() {
-            let text = std::fs::read_to_string(file.path()).unwrap();
-            let name = file.file_name().to_string_lossy().into_owned();
-            let p = parse_in(&text, &name, Some(&dir));
+        for (file, next_to) in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let name = file.file_name().unwrap().to_string_lossy().into_owned();
+            let p = parse_in(&text, &name, Some(&next_to));
             assert!(p.notes.is_empty(), "{name}: {:?}", p.notes);
             // The older Windows looks each have an era; the picture skins have a wallpaper instead.
             assert!(value_in(&text, "era").is_some() || value_in(&text, "wallpaper").is_some(), "{name} has no era");

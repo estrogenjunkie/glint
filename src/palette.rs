@@ -196,10 +196,12 @@ pub fn actions(app: &AppState) -> Vec<Item> {
         };
         v.push(Item::new(&format!("View: {name}"), VIEW_KEYS[i], Run(Command::SetView(*mode))).guide(G::View, about));
     }
-    // Newest and biggest first, as a click on the column title does.
+    // Newest and biggest first, as a click on the column title does. (In the Recycle Bin the date is
+    // the date deleted.)
+    let (date, date_about) = if crate::recycle::is_bin(&here) { ("date deleted", "Last deleted first") } else { ("date modified", "Last changed first") };
     let keys = [
         (SortKey::Name, "name", "A to Z"),
-        (SortKey::Date, "date modified", "Last changed first"),
+        (SortKey::Date, date, date_about),
         (SortKey::Created, "date created", "Newest first"),
         (SortKey::Type, "type", "The same kinds of files together"),
         (SortKey::Size, "size", "Biggest first"),
@@ -1076,6 +1078,9 @@ mod tests {
         assert_eq!(rows_for(&all, "sort size")[0].name, "Sort by size");
         assert_eq!(rows_for(&all, "sort by")[0].name, "Sort by name");
         assert_eq!(rows_for(&all, "sort d")[0].name, "Sort by date modified");
+        let mut in_bin = AppState::for_tests(crate::settings::Settings::default());
+        in_bin.tabs[0].path = crate::recycle::LOCATION.into();
+        assert_eq!(rows_for(&actions(&in_bin), "sort d")[0].name, "Sort by date deleted");
         for typed in ["sort size", "sort by", "sort d", "sort name", "sorted", "sorts", "resort"] {
             assert!(!rows_for(&all, typed).iter().any(|r| r.action == edit), "{typed}");
         }

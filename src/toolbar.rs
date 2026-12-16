@@ -705,13 +705,15 @@ impl Toolbar {
         // leave a folder it has no rules for to its column.)
         let custom = app.settings.custom_sort;
         let here = t.custom_here().is_some();
+        let bin = crate::recycle::is_bin(&t.path);
         let key = |id, label, k| MenuItem::new(id, label).checked(t.sort == k && !here);
         Effect::Menu(Menu {
             tag: MENU_SORT,
             at: Point::new(b.x, b.bottom() + 2.0),
             items: vec![
                 key(1, "Name", SortKey::Name),
-                key(2, "Date modified", SortKey::Date),
+                // (In the Recycle Bin that date is the date deleted, as its column says.)
+                key(2, if bin { "Date deleted" } else { "Date modified" }, SortKey::Date),
                 key(7, "Date created", SortKey::Created),
                 key(3, "Type", SortKey::Type),
                 key(4, "Size", SortKey::Size),
@@ -721,12 +723,16 @@ impl Toolbar {
                 MenuItem::new(5, "Ascending").checked(!t.descending && !here),
                 MenuItem::new(6, "Descending").checked(t.descending && !here),
                 MenuItem::separator(),
-                crate::menu::group_menu(t.group_by, [12, 13, 14]),
-                MenuItem::separator(),
+            ]
+            .into_iter()
+            // Group by: not on This PC or Home, which have their own layout (as the right-click menu).
+            .chain(t.can_group().then(|| [crate::menu::group_menu(t.group_by, [12, 13, 14], bin), MenuItem::separator()]).into_iter().flatten())
+            .chain([
                 // (Not checked while a column sorts this folder for now: picking it brings the rules back.)
                 MenuItem::new(8, "Sort rules").checked(custom && !t.column_now),
                 MenuItem::new(9, "Edit folder rules\u{2026}"),
-            ],
+            ])
+            .collect(),
             right_aligned: false,
         })
     }

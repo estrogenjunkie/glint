@@ -318,6 +318,28 @@ pub enum WallpaperFit {
     Actual,
 }
 
+/// A skin's waves (`waves`): silk ribbons of thin lines across the window, over the background
+/// and the wallpaper, under the bars and panels (waves.rs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waves {
+    /// None: no waves; still; or slowly moving.
+    pub mode: WaveMode,
+    /// The lines' colour; its strength is the strongest a line gets (`wave`).
+    pub line: Color,
+    /// The soft glow along the ribbons (`wave-glow`).
+    pub glow: Color,
+}
+
+/// Whether a skin's waves are there and whether they move (`waves`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WaveMode {
+    #[default]
+    None,
+    Still,
+    /// Drift slowly while Glint is in front and Windows' animations are on; still otherwise.
+    Moving,
+}
+
 /// Where a skin's wallpaper lies: the skin's `wallpaper-area`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WallpaperArea {
@@ -702,6 +724,8 @@ pub struct Theme {
     /// With the wallpaper behind the whole window: how much of it shows through the bars, sidebar,
     /// list and panels, 0 (they're solid) to 0.9 (`wallpaper-panels`: 0 to 90; 50 if not set).
     pub wallpaper_panels: f32,
+    /// The waves across the window (`waves`, `wave`, `wave-glow`).
+    pub waves: Waves,
     /// The part of the main window being drawn (`set_place`, `see`).
     pub place: PlaceNow,
 
@@ -803,6 +827,36 @@ impl Theme {
     /// selection-edge-width, so the standard 3 gives the 2 these always had.
     pub fn thin_select_edge(&self) -> f32 {
         self.select_edge_w * 2.0 / 3.0
+    }
+
+    /// The path box's and the search bar's colour for Windows' own text box while it's typed in:
+    /// that box can't be see-through, so a see-through `input` is laid over the toolbar's colour
+    /// (and that over the background, when the toolbar is see-through too), as it looks on screen.
+    pub fn input_solid(&self) -> Color {
+        let toolbar = self.window.with_alpha(1.0).mix(self.toolbar.with_alpha(1.0), self.toolbar.a);
+        self.input_over(toolbar)
+    }
+
+    /// A see-through `input` laid over `under` (solid): how a field looks on a surface of that
+    /// colour, for Windows' text box in it (the Settings and Skins windows' fields lie on `window`).
+    pub fn input_over(&self, under: Color) -> Color {
+        under.with_alpha(1.0).mix(self.input.with_alpha(1.0), self.input.a).with_alpha(1.0)
+    }
+
+    /// The thin line colour as it looks laid over the window's background: for Windows' 1-pixel
+    /// window border, which can't be see-through (a faint white line would come out white).
+    pub fn line_solid(&self) -> Color {
+        self.window.with_alpha(1.0).mix(self.line.with_alpha(1.0), self.line.a).with_alpha(1.0)
+    }
+
+    /// The text in that box: see-through text laid over `input_solid`.
+    pub fn text_on_input(&self) -> Color {
+        self.text_over(self.input_solid())
+    }
+
+    /// See-through text laid over `under` (solid).
+    pub fn text_over(&self, under: Color) -> Color {
+        under.with_alpha(1.0).mix(self.text.with_alpha(1.0), self.text.a).with_alpha(1.0)
     }
 
     /// The wallpaper lies behind the whole window (`wallpaper-area: window`), and there is one.

@@ -24,7 +24,7 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::FILETIME;
@@ -360,6 +360,8 @@ fn write_all(places: &[Place], mut outs: Vec<Option<Out>>, rx: Receiver<Block>, 
 
 /// A new index file being written, under a name of its own next to where it goes.
 struct Out {
+    /// Which walk it is of: a later one has a higher number.
+    number: u64,
     temp: PathBuf,
     w: BufWriter<File>,
     hash: Hash,
@@ -369,6 +371,26 @@ struct Out {
 
 /// Tells apart the files of searches that write at the same time.
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// The index files put in place so far, each with the number of the walk it is of (one per drive).
+static PLACED: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+
+/// Renames the finished file of walk `number` over the index `to`. When searches overlap, a walk
+/// can be done after one that started later and saw a newer state: its file doesn't replace that
+/// one's. False when the file can be thrown away then.
+fn put_in_place(temp: &Path, to: &Path, number: u64) -> std::io::Result<bool> {
+    let mut placed = PLACED.lock().unwrap_or_else(|e| e.into_inner());
+    let at = placed.iter().position(|(file, _)| file == to);
+    if at.is_some_and(|i| placed[i].1 > number) {
+        return Ok(false);
+    }
+    std::fs::rename(temp, to)?;
+    match at {
+        Some(i) => placed[i].1 = number,
+        None => placed.push((to.to_path_buf(), number)),
+    }
+    Ok(true)
+}
 
 /// Deletes the half-written files (`stem.<pid>-<n>.tmp`) a Glint that ended during a walk left in
 /// `dir`: those of a Glint that isn't running any more, or a day old (its number may be another
@@ -409,9 +431,10 @@ impl Out {
         std::fs::create_dir_all(dir).ok()?;
         let stem = place.file.file_name()?.to_string_lossy();
         remove_left_behind(dir, &stem);
-        let temp = dir.join(format!("{stem}.{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!("{stem}.{}-{number}.tmp", std::process::id()));
         let file = File::create(&temp).ok()?;
-        let mut out = Out { temp, w: BufWriter::with_capacity(1 << 18, file), hash: Hash::new(), folders: 0, items: 0 };
+        let mut out = Out { number, temp, w: BufWriter::with_capacity(1 << 18, file), hash: Hash::new(), folders: 0, items: 0 };
         let made = out.put(MAGIC).and_then(|_| out.put(&VERSION.to_le_bytes())).and_then(|_| out.put(&place.volume.to_le_bytes())).and_then(|_| out.put_text(&place.root));
         if made.is_err() {
             out.discard();
@@ -463,7 +486,8 @@ impl Out {
         Ok(())
     }
 
-    /// Ends the file and puts it in place of the old one (thrown away if that fails).
+    /// Ends the file and puts it in place of the old one (thrown away if that fails, or if a later
+    /// walk's is there already).
     fn commit(mut self, to: &Path) {
         let ended = (|| {
             self.put(&[END])?;
@@ -473,7 +497,7 @@ impl Out {
             self.w.write_all(&sum.to_le_bytes())?;
             self.w.flush()
         })();
-        let Out { temp, w, .. } = self;
+        let Out { number, temp, w, .. } = self;
         drop(w);
         // Another search may be reading the old file just then (the reader lets it be replaced,
         // but an older Windows may not): tried again for up to half a minute, here on the writer's
@@ -481,8 +505,8 @@ impl Out {
         let mut tries = 0;
         let placed = ended.is_ok()
             && loop {
-                if std::fs::rename(&temp, to).is_ok() {
-                    break true;
+                if let Ok(placed) = put_in_place(&temp, to, number) {
+                    break placed;
                 }
                 tries += 1;
                 if tries == 600 {
@@ -687,6 +711,31 @@ mod tests {
         let back = all(&s.place).unwrap();
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].1[0].name, "new.txt");
+    }
+
+    /// Two searches of one drive at the same time: the one that started last saw the newer state,
+    /// so its index stays, also when the other one's walk is done after it.
+    #[test]
+    fn an_older_walk_done_last_doesnt_replace_the_newer_index() {
+        let s = Spot::new("order");
+        let root = s.place.root.clone();
+        let names = || all(&s.place).map(|b| b[0].1[0].name.clone());
+        let write = |out: Out, name: &str| {
+            let (tx, rx) = sync_channel(QUEUE);
+            tx.send(Block { dir: root.clone(), items: vec![item(name, 0x20, 1)] }).unwrap();
+            drop(tx);
+            write_all(std::slice::from_ref(&s.place), vec![Some(out)], rx, &AtomicBool::new(true));
+        };
+        let older = Out::create(&s.place).unwrap();
+        let newer = Out::create(&s.place).unwrap();
+        write(newer, "new.txt");
+        assert_eq!(names().as_deref(), Some("new.txt"));
+        write(older, "old.txt");
+        assert_eq!(names().as_deref(), Some("new.txt"), "the older walk's index is thrown away");
+        assert_eq!(s.files_in_cache(), ["search-index-T.dat"], "no temporary file left");
+        // The next search's index takes its place as always.
+        write(Out::create(&s.place).unwrap(), "newest.txt");
+        assert_eq!(names().as_deref(), Some("newest.txt"));
     }
 
     #[test]

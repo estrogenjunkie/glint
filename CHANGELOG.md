@@ -1,5 +1,16 @@
 # Changelog
 
+## 26.12.6 · 16/12/2026 12:51
+
+- Added Group by > Date deleted in the Recycle Bin
+- Added moving waves for skins (waves in the skin text)
+- Added thin fonts for skins, like Segoe UI Light
+- Fixed Group by showing in places where it can't take effect
+- Fixed Folder rules "This folder" line for Group by
+- Fixed drive search sometimes showing old results first
+- Fixed text boxes in see-through skins
+- Fixed a white window outline in see-through skins
+
 ## 26.12.5 · 15/12/2026 09:20
 
 - Fixed Group by

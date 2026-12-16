@@ -383,7 +383,7 @@ pub fn create(app: AppState, options: Options) -> Result<HWND> {
 
         let dpi = GetDpiForWindow(hwnd).max(96);
         let renderer = Renderer::new(hwnd, dpi)?;
-        textbox::set_font_family(&renderer.font_family());
+        textbox::set_font_family(&renderer.box_font_family());
         let mut list = ListView::new();
         list.set_column_widths(&app.settings.column_width_map);
         let mut list2 = ListView::new();
@@ -1339,10 +1339,10 @@ impl Window {
         self.theme_generation = self.app.theme_generation;
         self.renderer.set_font(&self.app.theme.font, self.app.theme.font_size / size::FONT);
         self.renderer.set_title_font(&self.app.theme.title_font);
-        textbox::set_font_family(&self.renderer.font_family());
+        textbox::set_font_family(&self.renderer.box_font_family());
         self.layout();
         let theme = &self.app.theme;
-        let (bg, fg) = (theme.input.to_colorref(), theme.text.to_colorref());
+        let (bg, fg) = (theme.input_solid().to_colorref(), theme.text_on_input().to_colorref());
         // SAFETY: a new brush replaces the old one, which is deleted (no control paints in between:
         // we are on the UI thread).
         unsafe {
@@ -2134,6 +2134,14 @@ impl Window {
                 renderer.fill_paint(all, 0.0, &app.theme.panel_paint);
                 crate::list::paint_wallpaper_in(renderer, &app.theme, all, ctx.scale);
             }
+            // The skin's waves (waves.rs), over the background and the wallpaper.
+            if app.theme.waves.mode != crate::theme::WaveMode::None {
+                // SAFETY: a plain query on our own window.
+                let up = unsafe { !IsIconic(*hwnd).as_bool() };
+                let moving = up && crate::waves::moving(&app.theme.waves, crate::wallgif::in_front());
+                let drift = crate::waves::advance(ctx.now, moving);
+                crate::waves::paint(renderer, &app.theme.waves, Rect::new(0.0, 0.0, client.0, client.1), drift);
+            }
             marks.mark("clear");
             // (An older-Windows skin over a wallpaper behind the window: its bars see-through.)
             // Each part as see-through as the skin says for it (Theme::see).
@@ -2284,7 +2292,13 @@ impl Window {
         // (wallgif.rs pauses it otherwise) and this window isn't minimised.
         // SAFETY: a query and a timer on our own window; setting the timer again just moves it.
         unsafe {
-            if let Some(ms) = crate::wallgif::wake_in().filter(|_| !IsIconic(self.hwnd).as_bool()) {
+            // (Moving waves too: their next frame.)
+            let waves = crate::waves::moving(&self.app.theme.waves, crate::wallgif::in_front()).then_some(crate::waves::FRAME_MS);
+            let next = match (crate::wallgif::wake_in(), waves) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            if let Some(ms) = next.filter(|_| !IsIconic(self.hwnd).as_bool()) {
                 SetTimer(Some(self.hwnd), WALL_TIMER, ms, None);
             }
         }
