@@ -237,6 +237,8 @@ pub const COLOURS: &[(&str, &str)] = &[
     ("menu-selection-text", "its words"),
     ("menu-border", "edge of menus"),
     ("sidebar-text", "names of the places in the sidebar"),
+    ("wave", "the waves' lines; its strength is the strongest a line gets (#bed2f0 13%)"),
+    ("wave-glow", "the soft glow along the waves (#7896c8 10%)"),
 ];
 
 /// Colours that came later than AMD Radeon and NVIDIA: each follows an older colour when a skin
@@ -286,6 +288,9 @@ pub const DERIVED: &[(&str, &str)] = &[
     ("menu-border", "line"),
     ("sidebar-text", "text"),
     ("sidebar-selection-edge", "selection-edge"),
+    // Soft white lines, and a fainter glow.
+    ("wave", "#ffffff 16%"),
+    ("wave-glow", "wave 60%"),
 ];
 
 /// Everything else a skin can set, with what it does.
@@ -329,9 +334,7 @@ pub const OTHERS: &[(&str, &str)] = &[
     ("wallpaper-fade", "fades the wallpaper out at the list's edges: 0 to 50 (0 for none), as a part of the list's size"),
     ("wallpaper-area", "where the wallpaper lies: middle (the list's room; the preview covers it), middle-shrinks (the preview squeezes it), window-sized (the whole window's size, seen in the list) or window (behind everything)"),
     ("waves", "silk waves across the window: none, still or moving (moving drifts slowly while Glint is in front)"),
-    ("wave", "the waves' lines; its strength is the strongest a line gets (#bed2f0 13%)"),
-    ("wave-glow", "the soft glow along the waves (#7896c8 10%)"),
-    ("wallpaper-panels", "with wallpaper-area: window, how much shows through the bars and panels: 0 to 90 (50 if not set)"),
+    ("wallpaper-panels", "with wallpaper-area: window, how much shows through the bars and panels: 0 to 100 (50 if not set)"),
     ("era", "older Windows to look like: none, 98, 2000, xp or 7"),
     ("icons", "icons: windows (today's), classic, xp or aero (follows the era)"),
     ("logo-style", "what the title bars show at the left: box (logo-text in a box), chrome (the chrome letters), caps (GLiNT) or none"),
@@ -357,7 +360,7 @@ const NUMBERS: &[(&str, f32, f32, bool)] = &[
     ("wallpaper-size", 1.0, 400.0, false),
     ("wallpaper-blur", 0.0, 50.0, false),
     ("wallpaper-fade", 0.0, 50.0, false),
-    ("wallpaper-panels", 0.0, 90.0, false),
+    ("wallpaper-panels", 0.0, 100.0, false),
     ("scrollbar-width", 4.0, 18.0, false),
 ];
 
@@ -902,9 +905,7 @@ fn parse_in(text: &str, fallback_name: &str, dir: Option<&Path>) -> Parsed {
     let logo_paint = p("logo");
     let text = p("text").base();
     let selection_text = p("selection-text").base();
-    // The waves' colours: as the skin says, else soft white lines and a fainter glow.
-    let wave_line = if own.contains_key("wave") || base.contains_key("wave") { p("wave").base() } else { Color::hex(0xffffff).with_alpha(0.16) };
-    let wave_glow = if own.contains_key("wave-glow") || base.contains_key("wave-glow") { p("wave-glow").base() } else { wave_line.with_alpha(wave_line.a * 0.6) };
+    let (wave_line, wave_glow) = (p("wave").base(), p("wave-glow").base());
     let mut theme = Theme {
         dark,
         window: window_paint.base(),
@@ -3472,7 +3473,7 @@ logo-style: box
         }
         let p = parse("wallpaper-area: everywhere\nwallpaper-panels: 120\n", "x");
         assert_eq!(p.notes.len(), 2, "{:?}", p.notes);
-        assert_eq!((p.theme.wallpaper_area, p.theme.wallpaper_panels), (WallpaperArea::Middle, 0.9));
+        assert_eq!((p.theme.wallpaper_area, p.theme.wallpaper_panels), (WallpaperArea::Middle, 1.0));
         // The bars and panels are see-through only with the picture behind the whole window, and
         // there is one.
         let solid = Paint::Flat(Color::hex(0x336699));

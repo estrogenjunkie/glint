@@ -1,9 +1,19 @@
 # Changelog
 
+## 26.12.7 · 17/12/2026 15:57
+
+- Added more rows to the Skins window, like Corner roundness and Made by
+- Changed See-through panels to go up to 100
+- Renamed 26 Skins rows to shorter names
+- Fixed Skins search missing some rows
+- Fixed cut-off text in the Skins window
+- Fixed undo and redo sitting too close in the popped-out Skins window
+- Improved moving waves to 60 frames a second
+
 ## 26.12.6 · 16/12/2026 12:51
 
 - Added Group by > Date deleted in the Recycle Bin
-- Added moving waves for skins (waves in the skin text)
+- Added moving waves for skins
 - Added thin fonts for skins, like Segoe UI Light
 - Fixed Group by showing in places where it can't take effect
 - Fixed Folder rules "This folder" line for Group by

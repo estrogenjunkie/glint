@@ -2141,6 +2141,8 @@ impl Window {
                 let moving = up && crate::waves::moving(&app.theme.waves, crate::wallgif::in_front());
                 let drift = crate::waves::advance(ctx.now, moving);
                 crate::waves::paint(renderer, &app.theme.waves, Rect::new(0.0, 0.0, client.0, client.1), drift);
+            } else {
+                crate::waves::forget(renderer);
             }
             marks.mark("clear");
             // (An older-Windows skin over a wallpaper behind the window: its bars see-through.)
@@ -2292,14 +2294,13 @@ impl Window {
         // (wallgif.rs pauses it otherwise) and this window isn't minimised.
         // SAFETY: a query and a timer on our own window; setting the timer again just moves it.
         unsafe {
-            // (Moving waves too: their next frame.)
-            let waves = crate::waves::moving(&self.app.theme.waves, crate::wallgif::in_front()).then_some(crate::waves::FRAME_MS);
-            let next = match (crate::wallgif::wake_in(), waves) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            if let Some(ms) = next.filter(|_| !IsIconic(self.hwnd).as_bool()) {
+            let up = !IsIconic(self.hwnd).as_bool();
+            if let Some(ms) = crate::wallgif::wake_in().filter(|_| up) {
                 SetTimer(Some(self.hwnd), WALL_TIMER, ms, None);
+            }
+            // (Moving waves too: their next frame.)
+            if up && crate::waves::moving(&self.app.theme.waves, crate::wallgif::in_front()) {
+                crate::waves::ask_next_frame(self.hwnd);
             }
         }
         if let Some(left) = self.app.tab().waiting_long_in().filter(|d| !d.is_zero()) {

@@ -606,9 +606,7 @@ fn pacer_loop(hwnd: isize, period_us: &AtomicU32, stop: &AtomicBool) {
     // SAFETY: a timer handle of our own, closed at the end; the window is only asked to repaint
     // (from any thread that's allowed), and only while it still exists.
     unsafe {
-        let timer = CreateWaitableTimerExW(None, windows::core::PCWSTR::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
-            .or_else(|_| CreateWaitableTimerExW(None, windows::core::PCWSTR::null(), Default::default(), TIMER_ALL_ACCESS.0))
-            .ok();
+        let timer = FineTimer::new();
         let window = HWND(hwnd as *mut _);
         let mut next = Instant::now();
         while !stop.load(Ordering::SeqCst) {
@@ -618,22 +616,52 @@ fn pacer_loop(hwnd: isize, period_us: &AtomicU32, stop: &AtomicBool) {
                 // Behind (a busy PC): carry on from now, no burst of repaints to catch up.
                 next = now;
             }
-            let wait = next - now;
-            // Relative due times are negative, in 100 ns steps.
-            let due = -((wait.as_nanos() / 100) as i64).max(1);
-            match &timer {
-                Some(t) if SetWaitableTimer(*t, &due, 0, None, None, false).is_ok() => {
-                    WaitForSingleObject(*t, INFINITE);
-                }
-                _ => std::thread::sleep(wait),
-            }
+            timer.wait(next - now);
             if stop.load(Ordering::SeqCst) || !IsWindow(Some(window)).as_bool() {
                 break;
             }
             let _ = InvalidateRect(Some(window), None, false);
         }
-        if let Some(t) = timer {
-            let _ = CloseHandle(t);
+    }
+}
+
+/// A high-resolution timer a thread can wait on (Windows 10 1803 on; before that an ordinary
+/// waitable timer, or none: then it sleeps).
+pub struct FineTimer(Option<windows::Win32::Foundation::HANDLE>);
+
+impl FineTimer {
+    pub fn new() -> FineTimer {
+        // SAFETY: a timer handle of our own, closed when it's dropped.
+        FineTimer(unsafe {
+            CreateWaitableTimerExW(None, windows::core::PCWSTR::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+                .or_else(|_| CreateWaitableTimerExW(None, windows::core::PCWSTR::null(), Default::default(), TIMER_ALL_ACCESS.0))
+                .ok()
+        })
+    }
+
+    /// Holds this thread up for `time`.
+    pub fn wait(&self, time: Duration) {
+        // Relative due times are negative, in 100 ns steps.
+        let due = -((time.as_nanos() / 100) as i64).max(1);
+        // SAFETY: our own timer, and a due time that lives across the call.
+        unsafe {
+            match &self.0 {
+                Some(t) if SetWaitableTimer(*t, &due, 0, None, None, false).is_ok() => {
+                    WaitForSingleObject(*t, INFINITE);
+                }
+                _ => std::thread::sleep(time),
+            }
+        }
+    }
+}
+
+impl Drop for FineTimer {
+    fn drop(&mut self) {
+        if let Some(t) = self.0.take() {
+            // SAFETY: our own handle, closed once.
+            unsafe {
+                let _ = CloseHandle(t);
+            }
         }
     }
 }

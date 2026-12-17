@@ -722,7 +722,7 @@ pub struct Theme {
     /// Where the wallpaper lies (`wallpaper-area`).
     pub wallpaper_area: WallpaperArea,
     /// With the wallpaper behind the whole window: how much of it shows through the bars, sidebar,
-    /// list and panels, 0 (they're solid) to 0.9 (`wallpaper-panels`: 0 to 90; 50 if not set).
+    /// list and panels, 0 (they're solid) to 1 (`wallpaper-panels`: 0 to 100; 50 if not set).
     pub wallpaper_panels: f32,
     /// The waves across the window (`waves`, `wave`, `wave-glow`).
     pub waves: Waves,

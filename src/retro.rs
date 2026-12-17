@@ -128,7 +128,7 @@ pub fn dither(r: &mut Renderer, theme: &Theme, rect: Rect, face: Color) {
 pub fn title(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, active: bool) {
     let color = if active { theme.title_text } else { theme.title_text_inactive };
     let style = match theme.era {
-        Era::None => TextStyle::new(color).size(13.0).semibold(),
+        Era::None => TextStyle::new(color).size(13.0).semibold().title_font(),
         Era::Win98 | Era::Win2000 => TextStyle::new(color).size(12.0).bold().title_font(),
         Era::Xp => TextStyle::new(color).size(13.0).bold().title_font(),
         Era::Win7 => TextStyle::new(color).size(12.0).title_font(),

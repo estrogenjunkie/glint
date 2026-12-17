@@ -35,7 +35,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 // Names of several lines under the icon views' pictures (`text_wrapped`).
 use windows::Win32::Graphics::DirectWrite::{DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_WORD_WRAPPING_EMERGENCY_BREAK, DWRITE_WORD_WRAPPING_WRAP};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows_numerics::Vector2;
@@ -173,6 +173,9 @@ struct Target {
     /// Gradients' brushes, by their colours (`Renderer::fill_paint`), made the first time each is
     /// drawn and moved into place for each shape after that.
     gradients: HashMap<GradientKey, GradientBrushes>,
+    /// What `Renderer::fill_mask` last drew through in each of its places, to copy the next one
+    /// into (and its size).
+    masks: [Option<(u32, u32, ID2D1Bitmap)>; 2],
 }
 
 /// What a gradient's brushes are kept by: its colours (8 bits each of red, green, blue and
@@ -492,7 +495,7 @@ impl Renderer {
             };
             let brush = rt.CreateSolidColorBrush(&color_f(Color::hex(0)), None)?;
             let pictures = Pictures { dc: rt.cast::<ID2D1DeviceContext>().ok(), ..Pictures::default() };
-            self.target = Some(Target { rt, brush, bitmaps: Vec::new(), pictures, wordmarks: Default::default(), gradients: HashMap::new() });
+            self.target = Some(Target { rt, brush, bitmaps: Vec::new(), pictures, wordmarks: Default::default(), gradients: HashMap::new(), masks: Default::default() });
         }
         Ok(())
     }
@@ -782,6 +785,48 @@ impl Renderer {
         if let Some(t) = self.paint_with(color) {
             // SAFETY: the geometry, brush and stroke style are live.
             unsafe { t.rt.DrawGeometry(&geo, &t.brush, width, &self.round) };
+        }
+    }
+
+    /// Fills `width` x `height` squares, each `size` screen pixels big, the first at the window's
+    /// left edge and `top` squares down, with `color`, each as strong as its byte in `mask` (row
+    /// after row) says. `place`: 0 or 1, for two drawn in every frame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_mask(&mut self, place: usize, mask: &[u8], width: u32, height: u32, top: u32, size: u32, color: Color) {
+        if width == 0 || height == 0 || mask.len() < width as usize * height as usize || self.paint_with(color).is_none() {
+            return;
+        }
+        let scale = self.scale() / size as f32;
+        let Some(t) = self.target.as_mut() else { return };
+        let Some(kept) = t.masks.get_mut(place) else { return };
+        // SAFETY: `mask` holds at least height rows of width bytes, the bitmap's size and format,
+        // and lives across the calls, which copy it; the brush is live, and the mode is put back.
+        unsafe {
+            let there = match &*kept {
+                Some((w, h, bmp)) if (*w, *h) == (width, height) => bmp.CopyFromMemory(None, mask.as_ptr() as *const _, width).is_ok(),
+                _ => false,
+            };
+            if !there {
+                let props = D2D1_BITMAP_PROPERTIES {
+                    pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                };
+                *kept = t.rt.CreateBitmap(D2D_SIZE_U { width, height }, Some(mask.as_ptr() as *const _), width, &props).ok().map(|b| (width, height, b));
+            }
+            let Some((_, _, bmp)) = &*kept else { return };
+            let dest = D2D_RECT_F { left: 0.0, top: top as f32 / scale, right: width as f32 / scale, bottom: (top + height) as f32 / scale };
+            let mode = t.rt.GetAntialiasMode();
+            t.rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            t.rt.FillOpacityMask(bmp, &t.brush, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, Some(&dest), None);
+            t.rt.SetAntialiasMode(mode);
+        }
+    }
+
+    /// Lets go of what `fill_mask` keeps.
+    pub fn drop_masks(&mut self) {
+        if let Some(t) = self.target.as_mut() {
+            t.masks = Default::default();
         }
     }
 

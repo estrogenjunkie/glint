@@ -82,7 +82,7 @@ use crate::skin;
 use crate::textbox::{self, TextBox, TextEvent, TextEventKind, WM_APP_TEXT};
 use crate::thumbs;
 use crate::settings::LogoStyle;
-use crate::theme::{size, ButtonStyle, CaptionStyle, Color, Era, IconSet, Paint, Shape, SidebarStyle, Stop, TabStyle, Theme, WallpaperArea, WallpaperFit};
+use crate::theme::{size, ButtonStyle, CaptionStyle, Color, Era, IconSet, Paint, Shape, SidebarStyle, Stop, TabStyle, Theme, WallpaperArea, WallpaperFit, WaveMode};
 use crate::ui::{Command, Menu, MenuItem, Point, Rect};
 use crate::winutil::{hi_word, lo_word, place_visible, visible_rect};
 
@@ -111,12 +111,18 @@ const GRID_GAP: f32 = 4.0;
 const PICTURE_HINT: &str = "None";
 /// What the Logo box says while it's empty: no word means the chrome wordmark.
 const LOGO_HINT: &str = "GLINT";
+const AUTHOR_HINT: &str = "Your name";
+/// The longest name of who made a skin.
+const MAX_AUTHOR: usize = 80;
 /// The search at the top, which finds any setting.
 const SEARCH_ANY: &str = "Find any setting";
 /// A small icon button (undo, redo, the menu).
 const ICON: f32 = 26.0;
 
 const NOTE_LINE: f32 = 17.0;
+/// Docked: a line of a row's name and a line of its note.
+const NAME_H: f32 = 19.0;
+const NOTE_H: f32 = 16.0;
 /// The shortest the window gets (DIPs).
 const MIN_H: f32 = 540.0;
 
@@ -131,11 +137,20 @@ const NAV_ROW: f32 = 30.0;
 pub(crate) const TOP_BTN_W: f32 = 38.0;
 /// The search in the title bar while it's open.
 const POP_SEARCH_W: f32 = 260.0;
-/// The undo and redo buttons at the bottom of the pages.
+/// The undo and redo buttons at the bottom of the pages, and the gap between them.
 const POP_UNDO_W: f32 = 30.0;
 const POP_UNDO_H: f32 = 26.0;
+const POP_UNDO_GAP: f32 = 6.0;
+/// Between two columns of boxes; between a row's name and its drop-down or slider; and between a
+/// colour's name and its #code.
+const POP_GAP: f32 = 8.0;
+const POP_NAME_GAP: f32 = 6.0;
+const POP_CODE_GAP: f32 = 4.0;
 /// The Skins page: the room for the skin's name and what it is, over its buttons.
 const POP_ABOUT_H: f32 = 96.0;
+/// The row under it that says who made the skin, and the room for its name.
+const POP_AUTHOR_H: f32 = 32.0;
+const POP_AUTHOR_TITLE: f32 = 70.0;
 
 /// The popped-out window's pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +209,8 @@ struct Metrics {
     picture_w: f32,
     /// A slider (its knob's room each end included), the gap after it, and its number's box.
     slider_w: f32,
+    /// The same in the narrow boxes that aren't the wallpaper's.
+    short_slider_w: f32,
     value_gap: f32,
     value_w: f32,
     value_h: f32,
@@ -247,14 +264,17 @@ impl Metrics {
             browse_w: 76.0,
             picture_w: 110.0,
             slider_w: 134.0,
+            short_slider_w: 134.0,
             value_gap: 1.0,
-            value_w: 44.0,
+            // ("100%" and "-2000" whole, in a wide font: Chrome's Verdana)
+            value_w: 54.0,
             value_h: 26.0,
             toggle_w: 34.0,
             toggle_h: 18.0,
             thumb_w: 56.0,
             thumb_h: 36.0,
-            thumbs_title: 80.0,
+            // ("Same folder" whole in a wide font)
+            thumbs_title: 84.0,
             thumbs_h: 50.0,
             pad_h: 84.0,
             pad_max_w: 150.0,
@@ -293,9 +313,9 @@ impl Metrics {
             browse_w: 86.0,
             picture_w: 120.0,
             slider_w: 120.0,
+            short_slider_w: 70.0,
             value_gap: 4.0,
-            // ("100%" whole, in a wide font: Chrome's Verdana)
-            value_w: 50.0,
+            value_w: 54.0,
             value_h: 22.0,
             toggle_w: 30.0,
             toggle_h: 16.0,
@@ -318,21 +338,134 @@ impl Metrics {
     }
 }
 
-/// How wide a row's controls are together (its title has the rest).
-fn controls_w(m: &Metrics, ctl: Ctl) -> f32 {
+/// How wide slider `s`'s track is.
+fn slider_w(m: &Metrics, s: Slide) -> f32 {
+    if matches!(s, Slide::Radius | Slide::Glass) { m.short_slider_w } else { m.slider_w }
+}
+
+/// How wide a row's controls are together (its title has the rest), its box `value_w` wide (a
+/// drop-down, the picture's name or a colour's #code: see `standard_w`).
+fn controls_w(m: &Metrics, ctl: Ctl, value_w: f32) -> f32 {
     match ctl {
-        Ctl::Colour(_) => m.swatch + 6.0 + m.hex_w + 2.0 + m.clear_w,
-        Ctl::Picture => m.browse_w + 6.0 + m.picture_w + 2.0 + m.clear_w,
-        Ctl::Slide(_) => m.slider_w + m.value_gap + m.value_w,
+        Ctl::Colour(_) => m.swatch + 6.0 + value_w + 2.0 + m.clear_w,
+        Ctl::Picture => m.browse_w + 6.0 + value_w + 2.0 + m.clear_w,
+        Ctl::Slide(s) => slider_w(m, s) + m.value_gap + m.value_w,
         Ctl::LogoText => m.logo_w,
         // (At the top, never a row.)
         Ctl::Search => 0.0,
-        Ctl::Dark | Ctl::Grip => m.toggle_w,
+        Ctl::Dark | Ctl::Grip | Ctl::Edges => m.toggle_w,
         Ctl::Part(p) if crate::parts::is_flag(p) => m.toggle_w,
         Ctl::Place => 3.0 * GRID_CELL + 2.0 * GRID_GAP + 22.0 + m.pad_max_w,
         Ctl::Thumbs => 0.0,
-        _ => m.dropdown_w,
+        _ => value_w,
     }
+}
+
+/// How wide the box with a row's value is when nothing needs more room (0: it has none that grows).
+fn standard_w(m: &Metrics, ctl: Ctl) -> f32 {
+    match ctl {
+        Ctl::Colour(_) => m.hex_w,
+        Ctl::Picture => m.picture_w,
+        c if is_drop(c) => m.dropdown_w,
+        _ => 0.0,
+    }
+}
+
+/// Whether a row's control is a drop-down.
+fn is_drop(ctl: Ctl) -> bool {
+    match ctl {
+        Ctl::Colour(_) | Ctl::Picture | Ctl::Slide(_) | Ctl::LogoText | Ctl::Search | Ctl::Dark | Ctl::Grip | Ctl::Edges | Ctl::Place | Ctl::Thumbs => false,
+        Ctl::Part(p) => !crate::parts::is_flag(p),
+        _ => true,
+    }
+}
+
+/// Values of any length (fonts, skins' and pictures' names): their boxes grow where there's room,
+/// but no box on the page gets wider for them. What's cut shows whole under the mouse.
+fn any_length(ctl: Ctl) -> bool {
+    matches!(ctl, Ctl::Font | Ctl::TitleFont | Ctl::Partner | Ctl::Picture)
+}
+
+/// How wide a value's box is: `standard`, wider when the value needs it (`need`) and there's room
+/// (`free`: what the row's name leaves), narrower when the name needs it and the value still fits.
+fn grown(standard: f32, need: f32, free: f32) -> f32 {
+    if free >= standard {
+        need.clamp(standard, free)
+    } else {
+        need.max(free).min(standard)
+    }
+}
+
+/// How wide each of a page's columns is, `total` together: the same, unless one needs more
+/// (`needs`) and the others can spare it. None when they can't all have what they need.
+fn share_widths(needs: &[f32], total: f32) -> Option<Vec<f32>> {
+    if needs.iter().sum::<f32>() > total {
+        return None;
+    }
+    let mut wide = vec![false; needs.len()];
+    loop {
+        let left = total - needs.iter().zip(&wide).filter(|(_, w)| **w).map(|(n, _)| n).sum::<f32>();
+        let share = (left / wide.iter().filter(|w| !**w).count().max(1) as f32).floor();
+        let more: Vec<usize> = (0..needs.len()).filter(|&i| !wide[i] && needs[i] > share).collect();
+        if more.is_empty() || more.len() == wide.iter().filter(|w| !**w).count() {
+            return Some(needs.iter().zip(&wide).map(|(n, w)| if *w { *n } else { share.max(*n) }).collect());
+        }
+        for i in more {
+            wide[i] = true;
+        }
+    }
+}
+
+/// The value a row's box shows ("" for a row without one that grows).
+fn value_of(ctl: Ctl, app: &AppState) -> String {
+    match ctl {
+        Ctl::Partner => partner_name(&app.skins, &app.settings.skin),
+        Ctl::Picture => app.skins.find(&app.settings.skin).map(|e| picture_of(&e.text)).filter(|p| !p.is_empty()).unwrap_or_else(|| PICTURE_HINT.to_string()),
+        c if is_drop(c) => choice_label(c, &app.theme),
+        _ => String::new(),
+    }
+}
+
+/// The label of a drop-down's current choice.
+fn choice_label(ctl: Ctl, t: &Theme) -> String {
+    match ctl {
+        Ctl::Shape => SHAPES.iter().find(|(s, _, _)| *s == t.shape).map_or("", |(_, _, l)| l).to_string(),
+        Ctl::Slant => slant_label(t.slant),
+        Ctl::RowHeight => row_label(t.row_h),
+        Ctl::FontSize => size_label(t.font_size / PT),
+        Ctl::TabLine => width_label(t.tab_line_w),
+        Ctl::ToolbarLine => width_label(t.toolbar_line_w),
+        Ctl::RowEdge => width_label(t.select_edge_w),
+        Ctl::SidebarEdge => width_label(t.sidebar_select_edge_w),
+        Ctl::Buttons => label_of(&BUTTON_STYLES, t.buttons),
+        Ctl::Caption => label_of(&CAPTION_STYLES, t.caption_buttons),
+        Ctl::Tabs => label_of(&TAB_STYLES, t.tabs),
+        Ctl::Sidebar => label_of(&SIDEBAR_STYLES, t.sidebar_style),
+        Ctl::Era => label_of(&ERAS, t.era),
+        Ctl::Icons => label_of(&ICON_SETS, t.icons),
+        Ctl::Logo => label_of(&LOGOS, t.logo_style),
+        Ctl::Fit => label_of(&FITS, t.wallpaper_fit),
+        Ctl::Area => label_of(&AREAS, t.wallpaper_area),
+        Ctl::Waves => label_of(&WAVES, t.waves.mode),
+        Ctl::TitleFont if t.title_font.is_empty() => SAME_FONT.into(),
+        Ctl::TitleFont => t.title_font.clone(),
+        Ctl::TitleRuns => label_of(&RUNS, t.title_across),
+        Ctl::Menus => label_of(&MENUS, t.menus_dark),
+        Ctl::Part(p) => t.parts.label(p),
+        Ctl::Font => t.font.clone(),
+        Ctl::SidebarRow => number(t.sidebar_row_h),
+        Ctl::ScrollWidth => number(t.scrollbar_w),
+        _ => String::new(),
+    }
+}
+
+/// How wide a box must be to show `value` whole (0 for no value).
+fn value_need(r: &mut Renderer, ctl: Ctl, value: &str) -> f32 {
+    if value.is_empty() {
+        return 0.0;
+    }
+    let around = if ctl == Ctl::Picture { 16.0 } else { ksize::FIELD_PAD + ksize::ARROW_W };
+    r.measure(value, &TextStyle::new(Color::hex(0))).ceil() + around + 1.0
 }
 
 /// The sections folded at first: all but the wallpaper and the main colours.
@@ -350,17 +483,25 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
         let i = COLOURS.iter().position(|(k, _)| *k == key).unwrap_or(0);
         (Ctl::Colour(i), title, if hints.get(i).is_some_and(|h| !h.is_empty()) { FOLLOWS } else { "" })
     };
+    // The same with a note of its own while it doesn't follow another colour.
+    let noted = |key: &str, title: &'static str, note: &'static str| {
+        let (ctl, title, follows) = col(key, title);
+        (ctl, title, if follows.is_empty() { note } else { follows })
+    };
     vec![
         (
             "Overall look",
             vec![
                 (Ctl::Dark, "Dark skin", ""),
                 (Ctl::Era, "Old Windows look", "3D edge colours: 3D edges"),
+                (Ctl::Edges, "3D edges", "Raised and sunken edges"),
                 (Ctl::Shape, "Shape", "Corners follow this unless set"),
+                (Ctl::Slide(Slide::Radius), "Corner roundness", "Corners follow this unless set"),
                 (Ctl::Slant, "Slant amount", "When Shape is Slanted"),
                 (Ctl::Icons, "Icon set", ""),
                 (Ctl::Font, "Font", ""),
-                (Ctl::FontSize, "Text size, whole window", ""),
+                (Ctl::FontSize, "Text size", ""),
+                (Ctl::Partner, "Light or dark partner", "Used when Windows switches"),
             ],
         ),
         (
@@ -368,13 +509,13 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
             vec![
                 col("accent", "Accent"),
                 col("accent-text", "Text on accent"),
-                col("background", "Background, behind the panels"),
+                col("background", "Window background"),
                 col("text", "Text, everywhere"),
-                col("text-bright", "Strong text: titles and headings"),
+                col("text-bright", "Strong text"),
                 col("muted", "Faint text"),
                 col("disabled", "Greyed-out text"),
                 col("line", "Thin lines"),
-                col("highlight", "Thin shine along the top of bars and tabs"),
+                col("highlight", "Bar and tab shine"),
             ],
         ),
         (
@@ -397,9 +538,15 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
                 (Ctl::Slide(Slide::Across), "Left / right", ""),
                 (Ctl::Slide(Slide::Down), "Up / down", ""),
                 (Ctl::Slide(Slide::Zoom), "Zoom", ""),
+                (Ctl::Slide(Slide::Width), "Picture width", "Compared to the file list"),
+                (Ctl::Slide(Slide::MoveAcross), "Move across", ""),
+                (Ctl::Slide(Slide::MoveDown), "Move down", ""),
                 (Ctl::Slide(Slide::Opacity), "Picture strength", ""),
                 (Ctl::Slide(Slide::Blur), "Blur", ""),
                 (Ctl::Slide(Slide::Fade), "Soft edges", ""),
+                (Ctl::Waves, "Waves", "Needs a whole window picture"),
+                noted("wave", "Wave", "The lines"),
+                noted("wave-glow", "Wave glow", "The light along the lines"),
                 (Ctl::Slide(Slide::Panels), "See-through panels", "When covering the whole window"),
                 (Ctl::Part(P::SeeTitle), "See-through title bar and tabs", "Auto: as panels"),
                 (Ctl::Part(P::SeeToolbar), "See-through toolbar", "Auto: as panels"),
@@ -415,12 +562,15 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
                 part(P::TitleH, "Title bar height"),
                 (Ctl::Logo, "Logo style", ""),
                 (Ctl::LogoText, "Logo text", "Only with Logo style In a box"),
+                (Ctl::TitleFont, "Title font", "Window titles only"),
+                (Ctl::TitleRuns, "Title bar colour runs", "For gradient colours"),
+                (Ctl::Slide(Slide::Glass), "Glass see-through", "Old Windows look 7 only"),
                 col("title-bar", "Title bar"),
                 col("title-bar-inactive", "Title bar, inactive"),
                 col("title-gloss", "Title bar shine, top half"),
-                col("title-text", "Other windows' title text"),
-                col("title-text-inactive", "Other windows' title text, inactive"),
-                col("title-text-shadow", "Other windows' title text shadow"),
+                col("title-text", "Window title"),
+                col("title-text-inactive", "Window title, inactive"),
+                col("title-text-shadow", "Window title shadow"),
                 col("logo", "Logo box"),
                 col("logo-letters", "Logo box text"),
             ],
@@ -449,10 +599,10 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
             "Window buttons",
             vec![
                 (Ctl::Caption, "Window button style", ""),
-                col("caption-hover", "Minimise, maximise, + and tab close, under the mouse"),
-                col("caption-pressed", "Minimise, maximise, + and tab close, pressed"),
-                col("close-hover", "Close (window X), under the mouse"),
-                col("marble", "Minimise and maximise marbles"),
+                col("caption-hover", "Window buttons, hover"),
+                col("caption-pressed", "Window buttons, pressed"),
+                col("close-hover", "Close X, hover"),
+                col("marble", "Min and max marbles"),
                 col("marble-close", "Close marble"),
             ],
         ),
@@ -460,16 +610,16 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
             "Toolbar",
             vec![
                 part(P::ToolbarH, "Toolbar height"),
-                part(P::PathSep, "Sign between folders in the path"),
-                (Ctl::Part(P::PathCurrent), "Current folder in the path", "Box colour: Buttons"),
+                part(P::PathSep, "Path separator"),
+                (Ctl::Part(P::PathCurrent), "Current folder", "Box colour: Buttons"),
                 part(P::FilterW, "Search bar width"),
-                part(P::BoxRadius, "Path box and search bar corners"),
+                part(P::BoxRadius, "Box corners"),
                 (Ctl::ToolbarLine, "Bottom line width", ""),
                 col("toolbar", "Toolbar, also the current tab"),
                 col("toolbar-line", "Bottom line"),
-                col("tool-hover", "Back, forward, up and refresh, under the mouse"),
-                col("tool-pressed", "Back, forward, up and refresh, pressed"),
-                col("tool-border", "Back, forward, up and refresh, edge under the mouse"),
+                col("tool-hover", "Toolbar buttons, hover"),
+                col("tool-pressed", "Toolbar buttons, pressed"),
+                col("tool-border", "Toolbar button edge, hover"),
                 col("back-button", "Back and forward glass buttons"),
                 col("input", "Path box and search bar"),
                 col("input-border", "Path box and search bar edges"),
@@ -483,7 +633,7 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
                 part(P::ToolButtons, "Buttons show"),
                 part(P::ButtonCaps, "Words in capitals"),
                 part(P::ButtonRadius, "Button corners"),
-                col("button", "Buttons and current folder box"),
+                col("button", "Buttons and folder box"),
                 col("button-hover", "Buttons, under the mouse"),
                 col("button-text", "Button text"),
             ],
@@ -501,7 +651,7 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
                 part(P::SidebarHeadings, "Headings"),
                 part(P::DriveBars, "Drive bars"),
                 part(P::DriveBarH, "Drive bar thickness"),
-                (Ctl::SidebarEdge, "Sidebar selection line width", "Sidebar only. Side: Selection"),
+                (Ctl::SidebarEdge, "Sidebar line width", "Sidebar only. Side: Selection"),
                 col("sidebar", "Sidebar background"),
                 col("sidebar-text", "Sidebar text"),
                 col("sidebar-selection", "Sidebar selected place"),
@@ -521,10 +671,10 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
                 (Ctl::RowHeight, "File list row height", ""),
                 part(P::ListText, "File list text size"),
                 part(P::ListIcon, "File list icon size"),
-                (Ctl::Part(P::ListRows), "Lines or stripes between rows", "Line colour: Main colours > Thin lines"),
+                (Ctl::Part(P::ListRows), "Lines between rows", "Line colour: Main colours > Thin lines"),
                 (Ctl::Part(P::ColumnLines), "Show lines down the columns", "Colour: Main colours > Thin lines"),
                 part(P::FoldersBold, "Folder names in bold"),
-                (Ctl::RowEdge, "File list selection line width", "Also Home. Side: Selection"),
+                (Ctl::RowEdge, "File list line width", "Also Home. Side: Selection"),
                 part(P::HeaderH, "Column titles height"),
                 part(P::HeaderWeight, "Column titles boldness"),
                 col("selection", "File list selected rows"),
@@ -542,7 +692,7 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
                 (Ctl::Part(P::SelectLine), "Selection line side", "File list and sidebar together"),
                 part(P::SelectBold, "Selected name in bold"),
                 part(P::RowRadius, "Row corners"),
-                (Ctl::Part(P::HoverLook), "Rows under the mouse, look", "Outline uses Faint text"),
+                (Ctl::Part(P::HoverLook), "Hover look", "Outline uses Faint text"),
                 col("hover", "Rows under the mouse"),
                 col("selection-border", "Border round Band rows"),
             ],
@@ -556,7 +706,7 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
                 part(P::ScrollGap, "Space from the edge"),
                 (Ctl::Grip, "Show grip lines", ""),
                 col("scrollbar", "Scroll bars"),
-                col("scrollbar-hover", "Scroll bars, under the mouse"),
+                col("scrollbar-hover", "Scroll bars, hover"),
                 col("scrollbar-track", "Scroll bar track"),
                 col("scrollbar-border", "Scroll bar edges"),
                 col("scrollbar-grip-lines", "Grip lines"),
@@ -566,15 +716,16 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
         (
             "Menus",
             vec![
+                (Ctl::Menus, "Right-click menus", "Windows' own menus"),
                 part(P::MenuRowH, "Menu row height"),
-                part(P::MenuPick, "Menu item under the mouse, look"),
-                part(P::MenuGroups, "Line or space between menu groups"),
+                part(P::MenuPick, "Menu hover look"),
+                part(P::MenuGroups, "Menu dividers"),
                 part(P::MenuRadius, "Menu corners"),
                 part(P::MenuShadow, "Menu shadow"),
                 col("menu", "Menu background"),
                 col("menu-text", "Menu text"),
                 col("menu-selection", "Menu item under the mouse"),
-                col("menu-selection-text", "Menu item under the mouse, text"),
+                col("menu-selection-text", "Menu hover text"),
                 col("menu-border", "Menu edges"),
             ],
         ),
@@ -618,7 +769,7 @@ const TEXT_GROUP: u64 = u64::MAX;
 
 /// Every colour a skin has (skin::COLOURS), by the skin's name for it, with its title here, in
 /// the order the skin's text lists them in (`cards` places each in its card).
-const COLOURS: [(&str, &str); 76] = [
+const COLOURS: [(&str, &str); 78] = [
     // Main colours
     ("accent", "Accent"),
     ("accent-text", "Text on accent"),
@@ -708,6 +859,9 @@ const COLOURS: [(&str, &str); 76] = [
     ("bevel-light", "Inner light edge"),
     ("bevel-shadow", "Inner shadow edge"),
     ("bevel-dark", "Outer shadow edge"),
+    // Waves
+    ("wave", "Wave"),
+    ("wave-glow", "Wave glow"),
 ];
 
 /// The choices of the drop-downs.
@@ -750,6 +904,13 @@ const AREAS: [(WallpaperArea, &str, &str); 4] = [
     (WallpaperArea::WindowSized, "window-sized", "Window size, in middle"),
     (WallpaperArea::Window, "window", "Whole window"),
 ];
+const WAVES: [(WaveMode, &str, &str); 3] = [(WaveMode::None, "none", "None"), (WaveMode::Still, "still", "Still"), (WaveMode::Moving, "moving", "Moving")];
+/// Which way the title bar's gradient runs, and Windows' own right-click menus.
+const RUNS: [(bool, &str, &str); 2] = [(false, "false", "Top to bottom"), (true, "true", "Left to right")];
+const MENUS: [(bool, &str, &str); 2] = [(true, "dark", "Dark"), (false, "light", "Light")];
+/// The title font of a skin that doesn't say one, and a partner found by the skins' names.
+const SAME_FONT: &str = "Same as skin";
+const AUTO_PARTNER: &str = "Auto";
 /// DIPs in a point (9 pt = 12 DIPs).
 const PT: f32 = 96.0 / 72.0;
 /// A colour row's note when the colour follows another: the row shows which ("follows Accent").
@@ -799,6 +960,15 @@ enum Ctl {
     /// The older Windows the skin looks like, and its icons.
     Era,
     Icons,
+    /// Raised and sunken edges, as in Windows 2000 (bevels).
+    Edges,
+    /// The skin's light or dark other half (twin).
+    Partner,
+    /// The font of window titles, and which way the title bar's gradient runs (title-bar-across).
+    TitleFont,
+    TitleRuns,
+    /// Windows' own right-click menus: dark or light (menus).
+    Menus,
     /// The Logo setting (not part of the skin).
     Logo,
     /// The wallpaper: its picture (the box, BROWSE… and NONE), how it fits, and its sliders.
@@ -808,6 +978,8 @@ enum Ctl {
     Fit,
     /// Where it lies (wallpaper-area).
     Area,
+    /// The waves across the window (waves): none, still or moving.
+    Waves,
     /// Where it sits: the pad (across and down at once), the 3x3 squares and the two numbers.
     Place,
     Slide(Slide),
@@ -822,7 +994,7 @@ enum Ctl {
     ScrollWidth,
 }
 
-/// A wallpaper slider.
+/// A slider: the wallpaper's, the corners' and the glass title bar's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Slide {
     Opacity,
@@ -834,17 +1006,42 @@ enum Slide {
     Fade,
     /// How much shows through the bars and panels behind the whole window (wallpaper-panels).
     Panels,
+    /// The picture's width, in parts of the list's (wallpaper-size).
+    Width,
+    /// The two halves of `wallpaper-offset`, in DIPs.
+    MoveAcross,
+    MoveDown,
+    /// How round the corners are (radius).
+    Radius,
+    /// How much shows through Windows 7's glass title bar (see-through).
+    Glass,
+}
+
+/// Whether slider `s` does anything in skin `t` now (else it's greyed out).
+fn slide_on(s: Slide, t: &Theme) -> bool {
+    match s {
+        Slide::Radius => t.shape == Shape::Rounded,
+        Slide::Glass => t.era == Era::Win7,
+        // (Stretched, the picture is as wide as the list whatever this says.)
+        Slide::Width => !t.wallpaper.is_empty() && t.wallpaper_fit != WallpaperFit::Stretch,
+        _ => !t.wallpaper.is_empty(),
+    }
 }
 
 /// Each slider: its setting, smallest and biggest, a key's step and PageUp / PageDown's.
-const SLIDES: [(Slide, &str, f32, f32, f32, f32); 7] = [
+const SLIDES: [(Slide, &str, f32, f32, f32, f32); 12] = [
     (Slide::Opacity, "wallpaper-opacity", 0.0, 100.0, 1.0, 10.0),
     (Slide::Zoom, "wallpaper-zoom", -500.0, 500.0, 5.0, 50.0),
     (Slide::Across, "wallpaper-position", 0.0, 100.0, 1.0, 10.0),
     (Slide::Down, "wallpaper-position", 0.0, 100.0, 1.0, 10.0),
     (Slide::Blur, "wallpaper-blur", 0.0, 50.0, 1.0, 5.0),
     (Slide::Fade, "wallpaper-fade", 0.0, 50.0, 1.0, 5.0),
-    (Slide::Panels, "wallpaper-panels", 0.0, 90.0, 1.0, 10.0),
+    (Slide::Panels, "wallpaper-panels", 0.0, 100.0, 1.0, 10.0),
+    (Slide::Width, "wallpaper-size", 1.0, 400.0, 1.0, 10.0),
+    (Slide::MoveAcross, "wallpaper-offset", -2000.0, 2000.0, 1.0, 50.0),
+    (Slide::MoveDown, "wallpaper-offset", -2000.0, 2000.0, 1.0, 50.0),
+    (Slide::Radius, "radius", 0.0, 16.0, 1.0, 4.0),
+    (Slide::Glass, "see-through", 0.0, 90.0, 1.0, 10.0),
 ];
 
 /// Which part of a control: the main one (a colour's swatch), a colour's #hex box, or its NONE
@@ -870,6 +1067,8 @@ enum Btn {
     New,
     Duplicate,
     Rename,
+    /// Who made the skin: popped out a box to type in, docked in the menu.
+    Author,
     Delete,
     Import,
     Export,
@@ -884,18 +1083,19 @@ enum Btn {
 fn beside_of(b: Btn) -> crate::pathbar::Beside {
     use crate::pathbar::Beside;
     match b {
-        Btn::Undo | Btn::New | Btn::Rename | Btn::Import => Beside::RIGHT,
-        Btn::Redo | Btn::Duplicate | Btn::Delete | Btn::Export => Beside::LEFT,
-        Btn::Folder | Btn::Skin | Btn::More => Beside::NONE,
+        Btn::New | Btn::Rename | Btn::Import => Beside::RIGHT,
+        Btn::Duplicate | Btn::Delete | Btn::Export => Beside::LEFT,
+        Btn::Undo | Btn::Redo | Btn::Folder | Btn::Skin | Btn::More | Btn::Author => Beside::NONE,
     }
 }
 
-const BUTTONS: [(Btn, &str); 9] = [
+const BUTTONS: [(Btn, &str); 10] = [
     (Btn::Undo, "UNDO"),
     (Btn::Redo, "REDO"),
     (Btn::New, "NEW"),
     (Btn::Duplicate, "DUPLICATE"),
     (Btn::Rename, "RENAME"),
+    (Btn::Author, "Made by"),
     (Btn::Delete, "DELETE"),
     (Btn::Import, "IMPORT\u{2026}"),
     (Btn::Export, "EXPORT\u{2026}"),
@@ -903,10 +1103,11 @@ const BUTTONS: [(Btn, &str); 9] = [
 ];
 
 /// The menu beside the skin's drop-down (a line after Delete).
-const MORE: [(Btn, &str); 7] = [
+const MORE: [(Btn, &str); 8] = [
     (Btn::New, "New"),
     (Btn::Duplicate, "Duplicate"),
     (Btn::Rename, "Rename"),
+    (Btn::Author, "Made by"),
     (Btn::Delete, "Delete"),
     (Btn::Import, "Import\u{2026}"),
     (Btn::Export, "Export\u{2026}"),
@@ -958,7 +1159,7 @@ fn glyph_of(b: Btn) -> Glyph {
         Btn::Redo => Glyph::Redo,
         Btn::New => Glyph::New,
         Btn::Duplicate => Glyph::Duplicate,
-        Btn::Rename => Glyph::Rename,
+        Btn::Rename | Btn::Author => Glyph::Rename,
         Btn::Delete => Glyph::Delete,
         Btn::Import => Glyph::Import,
         Btn::Export => Glyph::Export,
@@ -1008,6 +1209,8 @@ enum Editing {
     LogoText(String),
     /// Renaming this skin (its id).
     Rename(String),
+    /// Who made the skin, with what it said before.
+    Author(String),
     /// The wallpaper's file name, with what the skin had before.
     Picture(String),
     /// A slider's number typed in its box, with the value before (Esc puts it back).
@@ -1170,6 +1373,14 @@ struct Row {
     rect: Rect,
     title: &'static str,
     note: &'static str,
+    /// What its box shows (see `value_of`), and how wide the box is.
+    value: String,
+    value_w: f32,
+    /// Docked: its name and its note in lines that fit beside its controls (the note after the
+    /// name on the same line when both fit: `inline`).
+    name_lines: Vec<String>,
+    note_lines: Vec<String>,
+    inline: bool,
 }
 
 /// The drawn parts of the page other than rows.
@@ -1253,6 +1464,8 @@ pub struct SkinWindow {
     menu_for: Option<Ctl>,
     /// The fonts installed (read when the font drop-down first opens).
     fonts: Vec<String>,
+    /// The partners the drop-down offers, as it last opened.
+    partners: Vec<Partner>,
     /// The skin the colour picker or the Save dialog was opened for (the one in use can change
     /// meanwhile, from the main window).
     dialog_for: Option<String>,
@@ -1407,6 +1620,7 @@ pub fn create(owner: HWND, theme: &Theme, popped: bool, bounds: Option<[i32; 4]>
             status_mine: false,
             menu_for: None,
             fonts: Vec::new(),
+            partners: Vec::new(),
             dialog_for: None,
             ask: AskBox::default(),
             asking: None,
@@ -1758,7 +1972,10 @@ fn follows_hint(written: &str) -> String {
         _ => (written.trim(), None),
     };
     let key = skin::normalize_key(name);
-    let title = COLOURS.iter().find(|(k, _)| *k == key).map_or(name, |(_, t)| t);
+    // The name its row shows in the Skins window (else its whole name).
+    let at = COLOURS.iter().position(|(k, _)| *k == key);
+    let shown = at.and_then(|i| cards(&[]).into_iter().flat_map(|(_, rows)| rows).find(|(c, ..)| *c == Ctl::Colour(i)).map(|r| r.1));
+    let title = shown.or(at.map(|i| COLOURS[i].1)).unwrap_or(name);
     match strength {
         Some(pct) => format!("follows {title} at {pct}"),
         None => format!("follows {title}"),
@@ -1818,6 +2035,39 @@ fn with_first(p: &Paint, c: Color) -> Paint {
     Paint::from_stops(&stops[..g.stops().len()])
 }
 
+/// Who made the skin with `text` ("" when it doesn't say).
+fn author_of(text: &str) -> String {
+    skin::value_in(text, "author").map(|v| v.trim().to_string()).unwrap_or_default()
+}
+
+/// A skin that can be another's light or dark partner: its id, its name, and how a `twin` line
+/// names it (its name, or its id when another skin is called the same).
+#[derive(Clone, Debug, PartialEq)]
+struct Partner {
+    id: String,
+    name: String,
+    written: String,
+}
+
+/// The skins that can be `id`'s partner: every light one for a dark skin, every dark one for a
+/// light one.
+fn partners(lib: &skin::Library, id: &str) -> Vec<Partner> {
+    let Some(me) = lib.find(id) else { return Vec::new() };
+    let called = |name: &str| lib.entries().iter().filter(|o| o.name.trim().to_lowercase() == name.trim().to_lowercase()).count();
+    lib.entries()
+        .iter()
+        .filter(|o| o.dark != me.dark)
+        .map(|o| Partner { id: o.id.clone(), name: o.name.clone(), written: if called(&o.name) > 1 { o.id.clone() } else { o.name.clone() } })
+        .collect()
+}
+
+/// The name of `id`'s light or dark partner now ("None" when it has none).
+fn partner_name(lib: &skin::Library, id: &str) -> String {
+    let Some(me) = lib.find(id) else { return String::new() };
+    let twin = lib.twin(id, !me.dark);
+    lib.find(&twin).filter(|o| o.id != me.id).map_or_else(|| "None".to_string(), |o| o.name.clone())
+}
+
 /// A number as a skin writes it: "8", "8.5".
 fn number(x: f32) -> String {
     if (x - x.round()).abs() < 0.01 {
@@ -1852,6 +2102,11 @@ fn slide_value(s: Slide, t: &Theme) -> f32 {
         Slide::Blur => t.wallpaper_blur as f32,
         Slide::Fade => t.wallpaper_fade * 100.0,
         Slide::Panels => t.wallpaper_panels * 100.0,
+        Slide::Width => t.wallpaper_size.unwrap_or(1.0) * 100.0,
+        Slide::MoveAcross => t.wallpaper_offset.0,
+        Slide::MoveDown => t.wallpaper_offset.1,
+        Slide::Radius => t.radius,
+        Slide::Glass => t.see_through * 100.0,
     };
     let (_, min, max, ..) = slide_spec(s);
     v.round().clamp(min, max)
@@ -1894,6 +2149,8 @@ fn slide_changes(s: Slide, v: f32, t: &Theme) -> Vec<(&'static str, String)> {
     let value = match s {
         Slide::Across => position_text(v / 100.0, t.wallpaper_at_y, t.wallpaper_fit),
         Slide::Down => position_text(t.wallpaper_at, Some(v / 100.0), t.wallpaper_fit),
+        Slide::MoveAcross => format!("{} {}", number(v), number(t.wallpaper_offset.1)),
+        Slide::MoveDown => format!("{} {}", number(t.wallpaper_offset.0), number(v)),
         _ => number(v),
     };
     vec![(key, value)]
@@ -1921,8 +2178,11 @@ fn slide_default(s: Slide, t: &Theme) -> f32 {
         Slide::Opacity => 50.0,
         Slide::Across => 50.0,
         Slide::Down => default_down(t.wallpaper_fit) * 100.0,
-        Slide::Zoom | Slide::Blur | Slide::Fade => 0.0,
+        Slide::Zoom | Slide::Blur | Slide::Fade | Slide::MoveAcross | Slide::MoveDown | Slide::Glass => 0.0,
         Slide::Panels => 50.0,
+        Slide::Width => 100.0,
+        // (As the skins it's based on.)
+        Slide::Radius => 6.0,
     }
 }
 
@@ -1933,8 +2193,16 @@ fn slide_reset(text: &str, s: Slide, t: &Theme) -> String {
     match (s, t.wallpaper_at_y) {
         (Slide::Across, Some(y)) => skin::with_value(text, key, &position_text(0.5, Some(y), t.wallpaper_fit)),
         (Slide::Down, _) if (t.wallpaper_at - 0.5).abs() > 0.001 => skin::with_value(text, key, &position_text(t.wallpaper_at, None, t.wallpaper_fit)),
+        (Slide::MoveAcross, _) if t.wallpaper_offset.1 != 0.0 => skin::with_value(text, key, &format!("0 {}", number(t.wallpaper_offset.1))),
+        (Slide::MoveDown, _) if t.wallpaper_offset.0 != 0.0 => skin::with_value(text, key, &format!("{} 0", number(t.wallpaper_offset.0))),
         _ => skin::without_value(text, key),
     }
+}
+
+/// What slider `s`'s box shows in skin `t`: its number, or Auto for a width the skin doesn't
+/// say (the picture's fit decides it then).
+fn slide_shown(s: Slide, t: &Theme) -> String {
+    if s == Slide::Width && t.wallpaper_size.is_none() { "Auto".into() } else { slide_label(s, slide_value(s, t)) }
 }
 
 /// A number typed in slider `s`'s box: "40", "-50", "+20", "30%", " 7.6 " (rounded). None while
@@ -2030,7 +2298,7 @@ fn pan_place(from: (f32, f32), delta: (f32, f32), room: (f32, f32), standard: (f
 fn slide_label(s: Slide, v: f32) -> String {
     match s {
         Slide::Zoom if v > 0.0 => format!("+{}", number(v)),
-        Slide::Across | Slide::Down => format!("{}%", number(v)),
+        Slide::Across | Slide::Down | Slide::Width => format!("{}%", number(v)),
         _ => number(v),
     }
 }
@@ -2294,9 +2562,10 @@ impl SkinWindow {
         Rect::new(0.0, size::TITLE_H + 10.0 + n * (NAV_ROW + 2.0), NAV_W, NAV_ROW)
     }
 
-    /// Popped out: undo and redo, side by side at the bottom of the pages.
+    /// Popped out: undo and redo, side by side at the bottom of the pages, a gap between them (two
+    /// whole buttons, so they never run into each other in any skin).
     fn pop_undo_rect(&self, b: Btn) -> Rect {
-        let x = if b == Btn::Undo { 10.0 } else { 10.0 + POP_UNDO_W - 3.0 };
+        let x = if b == Btn::Undo { 10.0 } else { 10.0 + POP_UNDO_W + POP_UNDO_GAP };
         Rect::new(x, self.size.1 - 10.0 - POP_UNDO_H, POP_UNDO_W, POP_UNDO_H)
     }
 
@@ -2306,7 +2575,7 @@ impl SkinWindow {
         let w = ((page.w - 24.0 - 10.0) / 2.0).max(120.0);
         let (x, y) = (page.x + 12.0, page.y + 12.0);
         let left = Rect::new(x, y, w, (page.h - 24.0).max(80.0));
-        let right = Rect::new(x + w + 10.0, y, w, (26.0 + 10.0 + POP_ABOUT_H + 4.0 * ksize::BUTTON_H + 3.0 * BUTTON_GAP + 14.0).min(left.h));
+        let right = Rect::new(x + w + 10.0, y, w, (26.0 + 10.0 + POP_ABOUT_H + POP_AUTHOR_H + 4.0 * ksize::BUTTON_H + 3.0 * BUTTON_GAP + 14.0).min(left.h));
         (left, right)
     }
 
@@ -2436,7 +2705,7 @@ impl SkinWindow {
     fn button_on(&self, b: Btn, app: &AppState) -> bool {
         let entry = app.skins.find(&app.settings.skin);
         match b {
-            Btn::Rename | Btn::Delete => entry.is_some_and(|e| !e.built_in()),
+            Btn::Rename | Btn::Delete | Btn::Author => entry.is_some_and(|e| !e.built_in()),
             Btn::Duplicate | Btn::Export => entry.is_some(),
             Btn::Undo => self.can_undo(app, false),
             Btn::Redo => self.can_undo(app, true),
@@ -2459,6 +2728,11 @@ impl SkinWindow {
             let (_, about) = self.pop_skin_boxes();
             let full = (about.w - 24.0).min(2.0 * 150.0 + BUTTON_GAP);
             let half = (full - BUTTON_GAP) / 2.0;
+            if b == Btn::Author {
+                let h = self.m().field_h;
+                let y = about.y + self.m().heading_h + 10.0 + POP_ABOUT_H;
+                return Rect::new(about.x + 12.0 + POP_AUTHOR_TITLE, y, (full - POP_AUTHOR_TITLE).max(40.0), h);
+            }
             let (row, col, whole) = match b {
                 Btn::New => (0, 0, false),
                 Btn::Duplicate => (0, 1, false),
@@ -2468,7 +2742,7 @@ impl SkinWindow {
                 Btn::Export => (2, 1, false),
                 _ => (3, 0, true),
             };
-            let y = about.y + self.m().heading_h + 10.0 + POP_ABOUT_H + row as f32 * (ksize::BUTTON_H + BUTTON_GAP);
+            let y = about.y + self.m().heading_h + 10.0 + POP_ABOUT_H + POP_AUTHOR_H + row as f32 * (ksize::BUTTON_H + BUTTON_GAP);
             let x = about.x + 12.0 + col as f32 * (half + BUTTON_GAP);
             return Rect::new(x, y, if whole { full } else { half }, ksize::BUTTON_H);
         }
@@ -2529,22 +2803,19 @@ impl SkinWindow {
         match (row.ctl, part) {
             // A colour: the swatch, its box and a small x.
             (Ctl::Colour(_), Part::Clear) => Some(Rect::new(right - m.clear_w, mid(m.clear_h), m.clear_w, m.clear_h)),
-            (Ctl::Colour(_), Part::Hex) => Some(Rect::new(right - m.clear_w - 2.0 - m.hex_w, mid(m.hex_h), m.hex_w, m.hex_h)),
-            (Ctl::Colour(_), Part::Main) => Some(Rect::new(right - m.clear_w - 2.0 - m.hex_w - 6.0 - m.swatch, mid(m.swatch), m.swatch, m.swatch)),
+            (Ctl::Colour(_), Part::Hex) => Some(Rect::new(right - m.clear_w - 2.0 - row.value_w, mid(m.hex_h), row.value_w, m.hex_h)),
+            (Ctl::Colour(_), Part::Main) => Some(Rect::new(right - m.clear_w - 2.0 - row.value_w - 6.0 - m.swatch, mid(m.swatch), m.swatch, m.swatch)),
             (Ctl::Part(p), Part::Main) if crate::parts::is_flag(p) => Some(Rect::new(right - m.toggle_w, mid(m.toggle_h), m.toggle_w, m.toggle_h)),
-            (Ctl::Shape | Ctl::Slant | Ctl::RowHeight | Ctl::FontSize | Ctl::TabLine | Ctl::ToolbarLine | Ctl::RowEdge | Ctl::SidebarEdge | Ctl::Buttons | Ctl::Caption | Ctl::Tabs | Ctl::Sidebar | Ctl::Era | Ctl::Icons | Ctl::Logo | Ctl::Fit | Ctl::Area | Ctl::Part(_) | Ctl::Font | Ctl::SidebarRow | Ctl::ScrollWidth, Part::Main) => {
-                // Popped out, the wallpaper's boxes are wide: its drop-downs get room for their
-                // longest choice ("Window size, in middle"), not "Middle, stays...".
-                let w = if self.popped && self.pop_page == PopPage::Wallpaper && row.rect.w >= 380.0 { 170.0 } else { m.dropdown_w };
-                Some(Rect::new(right - w, mid(m.field_h), w, m.field_h))
+            (Ctl::Shape | Ctl::Slant | Ctl::RowHeight | Ctl::FontSize | Ctl::TabLine | Ctl::ToolbarLine | Ctl::RowEdge | Ctl::SidebarEdge | Ctl::Buttons | Ctl::Caption | Ctl::Tabs | Ctl::Sidebar | Ctl::Era | Ctl::Icons | Ctl::Logo | Ctl::Fit | Ctl::Area | Ctl::Waves | Ctl::Partner | Ctl::TitleFont | Ctl::TitleRuns | Ctl::Menus | Ctl::Part(_) | Ctl::Font | Ctl::SidebarRow | Ctl::ScrollWidth, Part::Main) => {
+                Some(Rect::new(right - row.value_w, mid(m.field_h), row.value_w, m.field_h))
             }
             (Ctl::LogoText, Part::Main) => Some(Rect::new(right - m.logo_w, mid(m.field_h), m.logo_w, m.field_h)),
             // The wallpaper: BROWSE…, its name and a small x.
             (Ctl::Picture, Part::Clear) => Some(Rect::new(right - m.clear_w, mid(m.clear_h), m.clear_w, m.clear_h)),
-            (Ctl::Picture, Part::Hex) => Some(Rect::new(right - m.clear_w - 2.0 - m.picture_w, mid(m.field_h), m.picture_w, m.field_h)),
-            (Ctl::Picture, Part::Main) => Some(Rect::new(right - m.clear_w - 2.0 - m.picture_w - 6.0 - m.browse_w, mid(m.field_h), m.browse_w, m.field_h)),
+            (Ctl::Picture, Part::Hex) => Some(Rect::new(right - m.clear_w - 2.0 - row.value_w, mid(m.field_h), row.value_w, m.field_h)),
+            (Ctl::Picture, Part::Main) => Some(Rect::new(right - m.clear_w - 2.0 - row.value_w - 6.0 - m.browse_w, mid(m.field_h), m.browse_w, m.field_h)),
             // A slider, then its number.
-            (Ctl::Slide(_), Part::Main) => Some(Rect::new(right - m.value_w - m.value_gap - m.slider_w, mid(m.field_h), m.slider_w, m.field_h)),
+            (Ctl::Slide(s), Part::Main) => Some(Rect::new(right - m.value_w - m.value_gap - slider_w(&m, s), mid(m.field_h), slider_w(&m, s), m.field_h)),
             (Ctl::Slide(_), Part::Hex) => Some(Rect::new(right - m.value_w, mid(m.value_h), m.value_w, m.value_h)),
             // Position: the pad, then the 3x3 squares (the sliders under it say the numbers).
             (Ctl::Place, Part::Main) => {
@@ -2567,7 +2838,7 @@ impl SkinWindow {
                     Rect::new(x0 + i as f32 * (m.thumb_w + THUMB_GAP), mid(m.thumb_h), m.thumb_w, m.thumb_h)
                 })
             }
-            (Ctl::Dark | Ctl::Grip, Part::Main) => Some(Rect::new(right - m.toggle_w, mid(m.toggle_h), m.toggle_w, m.toggle_h)),
+            (Ctl::Dark | Ctl::Grip | Ctl::Edges, Part::Main) => Some(Rect::new(right - m.toggle_w, mid(m.toggle_h), m.toggle_w, m.toggle_h)),
             _ => None,
         }
     }
@@ -2670,7 +2941,11 @@ impl SkinWindow {
         let folded = if typed.is_empty() { self.folded.clone() } else { Vec::new() };
         let hints: Vec<String> = self.colours.iter().map(|c| c.hint.clone()).collect();
         let (title_style, note_style) = (TextStyle::new(Color::hex(0)), TextStyle::new(Color::hex(0)).size(ksize::NOTE_FONT));
+        let pad_w = self.pad_w();
         let renderer = &mut self.renderer;
+        // (Every #code's box as wide as the widest code needs in the skin's font.)
+        let place_w = 3.0 * GRID_CELL + 2.0 * GRID_GAP + 22.0 + pad_w;
+        let code_w = m.hex_w.max(renderer.measure("#dddddddd", &title_style).ceil() + 17.0);
         let mut blocks = Vec::new();
         let mut rows = Vec::new();
         let mut y = m.first_y;
@@ -2678,15 +2953,7 @@ impl SkinWindow {
             let ctls: Vec<_> = ctls
                 .iter()
                 .copied()
-                .filter(|(c, t, _)| {
-                    typed.is_empty()
-                        || found_by(title, &typed)
-                        || found_by(t, &typed)
-                        // (a colour also by its whole name and its name in the skin's text, a
-                        // part by its name there: "hover" finds every hover colour)
-                        || matches!(c, Ctl::Colour(i) if COLOURS.get(*i).is_some_and(|(key, full)| found_by(full, &typed) || found_by(key, &typed)))
-                        || matches!(c, Ctl::Part(p) if found_by(crate::parts::SPECS[*p as usize].key, &typed))
-                })
+                .filter(|(c, t, n)| typed.is_empty() || row_found(title, *c, t, n, &typed))
                 .collect();
             if ctls.is_empty() {
                 return;
@@ -2706,22 +2973,42 @@ impl SkinWindow {
                 if i > 0 {
                     blocks.push(Block::Line(Rect::new(x0 + 1.0, *y, card_w - 2.0, 1.0)));
                 }
-                // A note goes after its title when both fit on the line.
-                let inline = !n.is_empty() && !matches!(ctl, Ctl::Place | Ctl::Thumbs) && {
-                    let note = match ctl {
-                        Ctl::Colour(c) if *n == FOLLOWS => hints.get(*c).map_or("", String::as_str),
-                        _ => n,
-                    };
-                    let room = card_w - 2.0 * m.row_pad - controls_w(&m, *ctl) - 8.0;
-                    renderer.measure(t, &title_style) + 8.0 + renderer.measure(note, &note_style) <= room
+                let note = match ctl {
+                    Ctl::Colour(c) if *n == FOLLOWS => hints.get(*c).map_or("", String::as_str),
+                    _ => n,
                 };
+                // (Whole pixels, as they're drawn: a note a hair too long was cut.)
+                let title_w = renderer.measure(t, &title_style).ceil();
+                let note_w = if note.is_empty() { 0.0 } else { renderer.measure(note, &note_style).ceil() };
+                let value = value_of(*ctl, app);
+                let room = card_w - 2.0 * m.row_pad - 8.0;
+                let value_w = match ctl {
+                    Ctl::Colour(_) => code_w,
+                    c => grown(standard_w(&m, *c), value_need(renderer, *c, &value), room - controls_w(&m, *c, 0.0) - title_w.max(note_w)),
+                };
+                // A note goes after its title when both fit on the line.
+                let inline = !n.is_empty() && !matches!(ctl, Ctl::Place | Ctl::Thumbs) && title_w + 8.0 + note_w <= room - controls_w(&m, *ctl, value_w);
+                // What's too long for one line goes on in the next.
+                let text_w = match ctl {
+                    Ctl::Place => room - place_w,
+                    Ctl::Thumbs => m.thumbs_title - 8.0,
+                    c => room - controls_w(&m, *c, value_w),
+                }
+                .max(40.0);
+                let name_lines = if title_w <= text_w { vec![t.to_string()] } else { kit::wrap(renderer, t, &title_style, text_w) };
+                let note_lines = match () {
+                    _ if note.is_empty() => Vec::new(),
+                    _ if inline || note_w <= text_w => vec![note.to_string()],
+                    _ => kit::wrap(renderer, note, &note_style, text_w),
+                };
+                let extra = (name_lines.len().max(1) - 1) as f32 * NAME_H + (note_lines.len().max(1) - 1) as f32 * NOTE_H;
                 let h = match ctl {
                     Ctl::Place => m.place_h,
                     Ctl::Thumbs => m.thumbs_h,
-                    _ if n.is_empty() || inline => m.row_h,
-                    _ => m.row_note_h,
+                    _ if n.is_empty() || inline => m.row_h + extra,
+                    _ => m.row_note_h + extra,
                 };
-                rows.push(Row { ctl: *ctl, rect: Rect::new(x0, *y, card_w, h), title: t, note: n });
+                rows.push(Row { ctl: *ctl, rect: Rect::new(x0, *y, card_w, h), title: t, note: n, value, value_w, name_lines, note_lines, inline });
                 *y += h;
             }
             blocks.insert(at, Block::Card(Rect::new(x0, top, card_w, *y - top)));
@@ -2754,7 +3041,6 @@ impl SkinWindow {
     /// Popped out: the page's boxes, as many to a line as fit (three; two for the wallpaper),
     /// each going under the shortest line so far. The Skins page has its own two boxes.
     fn layout_popped(&mut self, app: &AppState, m: &Metrics) {
-        let _ = app;
         let page = self.page_rect();
         let typed = self.colour_search.trim().to_lowercase();
         let hints: Vec<String> = self.colours.iter().map(|c| c.hint.clone()).collect();
@@ -2762,20 +3048,22 @@ impl SkinWindow {
         let mut rows = Vec::new();
         if self.pop_page != PopPage::Skins {
             let room = page.w - 2.0 * m.pad_x - m.gutter;
-            let mut cols: usize = if self.pop_page == PopPage::Wallpaper { 2 } else { 3 };
-            let col_w = |n: usize| (room - (n as f32 - 1.0) * 10.0) / n as f32;
-            while cols > 1 && col_w(cols) < if self.pop_page == PopPage::Wallpaper { 340.0 } else { 230.0 } {
+            // (Searching, a wallpaper row found gets the wallpaper page's wider boxes, so its name fits
+            // beside its slider.)
+            let wide = self.pop_page == PopPage::Wallpaper
+                || (!typed.is_empty() && cards(&hints).iter().any(|(title, ctls)| *title == "Wallpaper" && ctls.iter().any(|(c, t, n)| !matches!(c, Ctl::Colour(_)) && row_found(title, *c, t, n, &typed))));
+            let mut cols: usize = if wide { 2 } else { 3 };
+            let col_w = |n: usize| (room - (n as f32 - 1.0) * POP_GAP) / n as f32;
+            while cols > 1 && col_w(cols) < if wide { 340.0 } else { 230.0 } {
                 cols -= 1;
             }
-            let w = col_w(cols).max(160.0).floor();
-            let mut tops = vec![m.first_y; cols];
             let page_kind = self.pop_page;
             // The wallpaper's page has two boxes side by side: where the picture sits (the
             // preview and the sliders) on the left, the picture and the see-through rows on the
             // right.
             let mut groups = Vec::new();
             for (title, ctls) in cards(&hints) {
-                if page_kind == PopPage::Wallpaper && title == "Wallpaper" {
+                if (page_kind == PopPage::Wallpaper || !typed.is_empty()) && title == "Wallpaper" {
                     let (place, rest): (Vec<_>, Vec<_>) = ctls.into_iter().partition(|(c, _, _)| matches!(c, Ctl::Place | Ctl::Slide(_)));
                     groups.push(("Position", title, place));
                     groups.push(("Picture", title, rest));
@@ -2783,38 +3071,65 @@ impl SkinWindow {
                     groups.push((title, title, ctls));
                 }
             }
+            let h_of = |c: Ctl| match c {
+                Ctl::Place => m.place_h,
+                Ctl::Thumbs => m.thumbs_h,
+                _ => m.row_h,
+            };
+            // Each box's heading, its rows (with their values) and how wide it must be to show them whole.
+            let mut boxes = Vec::new();
             for (heading, title, ctls) in groups {
                 let shown: Vec<_> = ctls
                     .into_iter()
-                    .filter(|(c, _, _)| pop_page_has(page_kind, title, *c))
-                    .filter(|(c, t, _)| {
-                        typed.is_empty()
-                            || found_by(title, &typed)
-                            || found_by(t, &typed)
-                            || matches!(c, Ctl::Colour(i) if COLOURS.get(*i).is_some_and(|(key, full)| found_by(full, &typed) || found_by(key, &typed)))
-                            || matches!(c, Ctl::Part(p) if found_by(crate::parts::SPECS[*p as usize].key, &typed))
-                    })
+                    // A search looks on every page, not just this one.
+                    .filter(|(c, _, _)| !typed.is_empty() || pop_page_has(page_kind, title, *c))
+                    .filter(|(c, t, n)| typed.is_empty() || row_found(title, *c, t, n, &typed))
+                    .map(|(c, t, n)| (c, t, n, value_of(c, app)))
                     .collect();
                 if shown.is_empty() {
                     continue;
                 }
-                let h_of = |c: Ctl| match c {
-                    Ctl::Place => m.place_h,
-                    Ctl::Thumbs => m.thumbs_h,
-                    _ => m.row_h,
-                };
-                let height = m.heading_h + 2.0 * m.heading_gap + shown.iter().map(|(c, _, _)| h_of(*c)).sum::<f32>();
-                let col = (0..cols).min_by(|a, b| tops[*a].total_cmp(&tops[*b])).unwrap_or(0);
-                let x = page.x + m.pad_x + col as f32 * (w + 10.0);
-                let top = tops[col];
+                let need = shown.iter().map(|(c, t, _, v)| self.pop_row_need(m, *c, t, v)).fold(0.0, f32::max) + 2.0;
+                boxes.push((heading, shown, need));
+            }
+            // Each box goes under the shortest line so far; a line with a longer row gets wider when
+            // the others can spare it, else there's one line fewer.
+            let (places, widths) = loop {
+                let mut tops = vec![m.first_y; cols];
+                let mut needs = vec![0.0_f32; cols];
+                let mut places = Vec::new();
+                for (_, shown, need) in &boxes {
+                    let col = (0..cols).min_by(|a, b| tops[*a].total_cmp(&tops[*b])).unwrap_or(0);
+                    let height = m.heading_h + 2.0 * m.heading_gap + shown.iter().map(|(c, ..)| h_of(*c)).sum::<f32>();
+                    places.push((col, tops[col], height));
+                    tops[col] += height + m.card_gap;
+                    needs[col] = needs[col].max(*need);
+                }
+                match share_widths(&needs, room - (cols as f32 - 1.0) * POP_GAP) {
+                    Some(widths) => break (places, widths),
+                    None if cols == 1 => break (places, vec![col_w(1).max(160.0).floor()]),
+                    None => cols -= 1,
+                }
+            };
+            for ((heading, shown, _), (col, top, height)) in boxes.into_iter().zip(places) {
+                let w = widths[col];
+                let x = page.x + m.pad_x + widths[..col].iter().map(|w| w + POP_GAP).sum::<f32>();
                 blocks.push(Block::Box(Rect::new(x, top, w, height), heading));
                 let mut y = top + m.heading_h + m.heading_gap;
-                for (ctl, t, n) in shown {
+                for (ctl, t, n, value) in shown {
                     let h = h_of(ctl);
-                    rows.push(Row { ctl, rect: Rect::new(x + 1.0, y, w - 2.0, h), title: t, note: n });
+                    // The wallpaper's boxes are wide: its drop-downs get room for their longest
+                    // choice ("Window size, in middle").
+                    let standard = if is_drop(ctl) && page_kind == PopPage::Wallpaper && w >= 382.0 { 170.0 } else { standard_w(m, ctl) };
+                    let value_w = if matches!(ctl, Ctl::Colour(_)) {
+                        standard
+                    } else {
+                        let title_w = self.renderer.measure(t, &TextStyle::new(Color::hex(0))).ceil();
+                        grown(standard, value_need(&mut self.renderer, ctl, &value), w - 2.0 - 2.0 * m.row_pad - POP_NAME_GAP - controls_w(m, ctl, 0.0) - title_w)
+                    };
+                    rows.push(Row { ctl, rect: Rect::new(x + 1.0, y, w - 2.0, h), title: t, note: n, value, value_w, name_lines: Vec::new(), note_lines: Vec::new(), inline: false });
                     y += h;
                 }
-                tops[col] = top + height + m.card_gap;
             }
         }
         let end = blocks.iter().map(Block::rect).map(|r| r.bottom()).fold(0.0, f32::max);
@@ -2826,7 +3141,7 @@ impl SkinWindow {
             Spot::Ctl(Ctl::Search, _) => false,
             Spot::Ctl(c, _) => !self.rows.iter().any(|r| r.ctl == c),
             Spot::Fold(_) => true,
-            Spot::List | Spot::Button(Btn::New | Btn::Duplicate | Btn::Rename | Btn::Delete | Btn::Import | Btn::Export | Btn::Folder) => self.pop_page != PopPage::Skins,
+            Spot::List | Spot::Button(Btn::New | Btn::Duplicate | Btn::Rename | Btn::Author | Btn::Delete | Btn::Import | Btn::Export | Btn::Folder) => self.pop_page != PopPage::Skins,
             Spot::Button(Btn::Skin | Btn::More) => true,
             _ => false,
         };
@@ -2850,6 +3165,7 @@ impl SkinWindow {
         let was = self.pad_w();
         self.read_list_size(matches!(app.theme.wallpaper_area, WallpaperArea::WindowSized | WallpaperArea::Window));
         if (self.pad_w() - was).abs() > 0.5 {
+            self.layout(app);
             self.edit_at = None;
         }
         let now = self.now();
@@ -2876,6 +3192,11 @@ impl SkinWindow {
             self.paint_caption(&theme);
             self.paint_top(&theme, app);
             self.paint_page(&theme, app);
+            // (Not when the sections are only folded shut: their headings are there then.)
+            if self.blocks.is_empty() {
+                self.paint_nothing_here(&theme);
+            }
+            self.paint_pop_tip(&theme, app);
         }
         if let Some((id, skin_id)) = &self.asking {
             let name = app.skins.find(skin_id).map_or_else(|| skin_id.clone(), |e| e.name.clone());
@@ -2948,9 +3269,9 @@ impl SkinWindow {
             };
             glyph(&mut self.renderer, icon, Rect::new(rect.x + 12.0, rect.y, 18.0, rect.h), ink);
         }
-        for (b, beside) in [(Btn::Undo, crate::pathbar::Beside::RIGHT), (Btn::Redo, crate::pathbar::Beside::LEFT)] {
+        for b in [Btn::Undo, Btn::Redo] {
             let (rect, look) = (self.pop_undo_rect(b), self.button_look(b, app));
-            icon_face(&mut self.renderer, theme, rect, glyph_of(b), look, beside);
+            icon_face(&mut self.renderer, theme, rect, glyph_of(b), look, crate::pathbar::Beside::NONE);
         }
         self.paint_pop_caption(theme);
         if self.pop_page == PopPage::Skins {
@@ -2958,10 +3279,7 @@ impl SkinWindow {
         } else {
             self.paint_page(theme, app);
             if self.rows.is_empty() {
-                let typed = self.colour_search.trim();
-                let words = if typed.is_empty() { "Nothing here.".to_string() } else { format!("Nothing here matches \u{201c}{typed}\u{201d}.") };
-                let page = self.page_rect();
-                self.renderer.text(&words, Rect::new(page.x, page.y + 24.0, page.w, 20.0), &TextStyle::new(theme.muted).align(Align::Center));
+                self.paint_nothing_here(theme);
             }
         }
         self.paint_pop_tip(theme, app);
@@ -3042,8 +3360,8 @@ impl SkinWindow {
         self.paint_list(theme, app);
     }
 
-    /// Popped out: a setting's whole name (and its note) over it, when the mouse is on a name that
-    /// is cut short or has a note.
+    /// A setting's whole name over it when the mouse is on one that is cut short (popped out, its
+    /// note too), or its whole value when the mouse is on a box that cuts it.
     fn paint_pop_tip(&mut self, theme: &Theme, app: &AppState) {
         let _ = app;
         let Some(p) = self.mouse.filter(|_| self.asking.is_none() && self.pressed.is_none() && self.sliding.is_none()) else { return };
@@ -3061,12 +3379,23 @@ impl SkinWindow {
 
     /// The text of the tip at `p` (see `paint_pop_tip`).
     fn pop_tip_at(&mut self, p: Point) -> Option<String> {
-        if !self.popped || self.pop_page == PopPage::Skins || !self.page_rect().contains(p) {
+        if (self.popped && self.pop_page == PopPage::Skins) || !self.page_rect().contains(p) {
             return None;
         }
         let m = self.m();
         let row = self.rows.iter().find(|r| self.on_page(r.rect).contains(p))?.clone();
         let rect = self.on_page(row.rect);
+        // A value its box cuts (a long font name).
+        if !row.value.is_empty() && value_need(&mut self.renderer, row.ctl, &row.value) > row.value_w + 1.0 {
+            let part = if row.ctl == Ctl::Picture { Part::Hex } else { Part::Main };
+            if self.part_rect(&row, part).is_some_and(|b| self.on_page(b).contains(p)) {
+                return Some(row.value);
+            }
+        }
+        // (Docked, names and notes are whole: in as many lines as they need.)
+        if !self.popped {
+            return None;
+        }
         let (x, w) = self.pop_title_room(&row, rect, &m);
         if p.x < x || p.x > x + w {
             return None;
@@ -3084,15 +3413,42 @@ impl SkinWindow {
     }
 
     /// Popped out: where a row's name goes (from, how wide), on screen for `rect`.
-    fn pop_title_room(&self, row: &Row, rect: Rect, m: &Metrics) -> (f32, f32) {
+    fn pop_title_room(&mut self, row: &Row, rect: Rect, m: &Metrics) -> (f32, f32) {
         match row.ctl {
-            Ctl::Colour(_) => {
+            Ctl::Colour(c) => {
                 let x = rect.x + m.row_pad + 1.0 + m.swatch + 8.0;
-                (x, (rect.right() - m.row_pad - m.clear_w - 6.0 - m.hex_w - 6.0 - x).max(20.0))
+                // (Up to the #code's letters, not its box: "Window buttons, pressed" fits whole.)
+                // (While it's typed in, up to its box.)
+                let typing = matches!(self.editing, Some(Editing::Hex(j, _)) if j == c);
+                let code = match self.colours.get(c) {
+                    Some(c) if !typing => (code_words(&c.text).chars().count() as f32 * self.renderer.mono_char_width(CODE_FONT)).min(m.hex_w),
+                    _ => m.hex_w,
+                };
+                (x, (rect.right() - m.row_pad - m.clear_w - 6.0 - code - POP_CODE_GAP - x).max(20.0))
             }
             Ctl::Thumbs => (rect.x + m.row_pad, m.thumbs_title - 8.0),
             Ctl::Place => (rect.x + m.row_pad, (rect.w - 2.0 * m.row_pad - (3.0 * GRID_CELL + 2.0 * GRID_GAP + 22.0 + self.pad_w()) - 8.0).max(20.0)),
-            _ => (rect.x + m.row_pad, (rect.w - 2.0 * m.row_pad - controls_w(m, row.ctl) - 8.0).max(20.0)),
+            _ => (rect.x + m.row_pad, (rect.w - 2.0 * m.row_pad - controls_w(m, row.ctl, row.value_w) - POP_NAME_GAP).max(20.0)),
+        }
+    }
+
+    /// Popped out: how wide a row must be to show its name and its value (`value`) whole.
+    fn pop_row_need(&mut self, m: &Metrics, ctl: Ctl, title: &str, value: &str) -> f32 {
+        let title_w = self.renderer.measure(title, &TextStyle::new(Color::hex(0))).ceil();
+        match ctl {
+            Ctl::Colour(c) => {
+                let letters = self.colours.get(c).map_or(0, |c| code_words(&c.text).chars().count());
+                let code = (letters as f32 * self.renderer.mono_char_width(CODE_FONT)).min(m.hex_w).ceil();
+                2.0 * m.row_pad + 1.0 + m.swatch + 8.0 + title_w + POP_CODE_GAP + code + 6.0 + m.clear_w
+            }
+            Ctl::Thumbs => 0.0,
+            Ctl::Place => 2.0 * m.row_pad + title_w + 8.0 + 3.0 * GRID_CELL + 2.0 * GRID_GAP + 22.0 + self.pad_w(),
+            _ => {
+                let need = if any_length(ctl) { 0.0 } else { value_need(&mut self.renderer, ctl, value) };
+                // (A drop-down can be a little narrower than usual before the page has fewer columns.)
+                let standard = standard_w(m, ctl) - if is_drop(ctl) { 16.0 } else { 0.0 };
+                2.0 * m.row_pad + title_w + POP_NAME_GAP + controls_w(m, ctl, standard.max(need))
+            }
         }
     }
 
@@ -3138,6 +3494,15 @@ impl SkinWindow {
         // The buttons, in the other box.
         for (b, label) in self.pop_buttons() {
             let (rect, look) = (self.button_rect(*b), self.button_look(*b, app));
+            if *b == Btn::Author {
+                let editing = matches!(self.editing, Some(Editing::Author(_)));
+                let who = app.skins.find(&app.settings.skin).map(|e| author_of(&e.text)).unwrap_or_default();
+                let r = &mut self.renderer;
+                let ink = if look.enabled { theme.text } else { theme.muted };
+                r.text(label, Rect::new(rect.x - POP_AUTHOR_TITLE, rect.y, POP_AUTHOR_TITLE - 8.0, rect.h), &TextStyle::new(ink));
+                kit::field(r, theme, rect, (!editing && !who.is_empty()).then_some(who.as_str()), editing, look);
+                continue;
+            }
             kit::button_beside(&mut self.renderer, theme, rect, label, look, beside_of(*b));
         }
     }
@@ -3162,7 +3527,10 @@ impl SkinWindow {
         let skin_look = Look { enabled: true, ..self.button_look(Btn::Skin, app) };
         let icons: Vec<(Btn, Rect, Look)> = [Btn::Undo, Btn::Redo, Btn::More].iter().map(|b| (*b, self.icon_rect(*b), self.button_look(*b, app))).collect();
         let editing_search = matches!(self.editing, Some(Editing::Search(_)));
-        let renaming = matches!(self.editing, Some(Editing::Rename(_)));
+        let renaming = matches!(self.editing, Some(Editing::Rename(_) | Editing::Author(_)));
+        // (The box is where the name was: what it's for now.)
+        let note = if matches!(self.editing, Some(Editing::Author(_))) { "Who made this skin" } else { note };
+        let status = self.status.as_ref().filter(|_| !matches!(self.editing, Some(Editing::Author(_))));
         let line = Rect::new(12.0, size::TITLE_H + 70.0, (self.size.0 - 24.0).max(0.0), 15.0);
         let r = &mut self.renderer;
         if renaming {
@@ -3186,7 +3554,7 @@ impl SkinWindow {
             r.text(words, Rect::new(search.x + 24.0, search.y, (search.w - 30.0).max(0.0), search.h), &TextStyle::new(color));
         }
         // What just happened, or else what this skin is.
-        match &self.status {
+        match status {
             Some((said, true)) => r.text(said, line, &TextStyle::new(theme.accent).size(ksize::NOTE_FONT).semibold()),
             Some((said, false)) => r.text(said, line, &TextStyle::new(theme.muted).size(ksize::NOTE_FONT)),
             None => r.text(note, line, &TextStyle::new(theme.muted).size(ksize::NOTE_FONT)),
@@ -3196,6 +3564,14 @@ impl SkinWindow {
     fn look_of(&self, ctl: Ctl, part: Part, enabled: bool) -> Look {
         let me = Hot::Ctl(ctl, part);
         Look { hover: self.hover == Some(me), pressed: self.pressed == Some(me) && self.hover == Some(me), focused: self.cues && self.focus == Spot::Ctl(ctl, part), enabled }
+    }
+
+    /// What a page without anything on it says (a search that finds nothing), docked and popped out.
+    fn paint_nothing_here(&mut self, theme: &Theme) {
+        let typed = self.colour_search.trim();
+        let words = if typed.is_empty() { "Nothing here.".to_string() } else { format!("Nothing here matches \u{201c}{typed}\u{201d}.") };
+        let page = self.page_rect();
+        self.renderer.text(&words, Rect::new(page.x, page.y + 24.0, page.w, 20.0), &TextStyle::new(theme.muted).align(Align::Center));
     }
 
     fn paint_page(&mut self, theme: &Theme, app: &AppState) {
@@ -3209,6 +3585,7 @@ impl SkinWindow {
         let now = self.now();
         let dark = self.flips.at("dark", app.theme.dark, now);
         let grip = self.flips.at("grip", app.theme.scrollbar_grip, now);
+        let edges = self.flips.at("edges", app.theme.bevels, now);
         // The parts' switches, each where it's drawn now (0 off to 1 on).
         let flag_at: Vec<f32> = crate::parts::ALL
             .iter()
@@ -3240,16 +3617,12 @@ impl SkinWindow {
             let text_w = match row.ctl {
                 Ctl::Thumbs => m.thumbs_title - 8.0,
                 Ctl::Place => rect.w - 2.0 * m.row_pad - (3.0 * GRID_CELL + 2.0 * GRID_GAP + 22.0 + self.pad_w()) - 8.0,
-                _ => rect.w - 2.0 * m.row_pad - controls_w(&m, row.ctl) - 8.0,
+                _ => rect.w - 2.0 * m.row_pad - controls_w(&m, row.ctl, row.value_w) - 8.0,
             }
             .max(40.0);
             let title_style = TextStyle::new(if enabled { theme.text } else { theme.muted });
             let note_style = TextStyle::new(theme.muted).size(ksize::NOTE_FONT);
             let x = rect.x + m.row_pad;
-            let note = match row.ctl {
-                Ctl::Colour(c) if row.note == FOLLOWS => self.colours.get(c).map_or("", |s| s.hint.as_str()),
-                _ => row.note,
-            };
             if popped {
                 // One line: the row under the mouse lit, its name (its note shows over it, by the
                 // mouse).
@@ -3258,23 +3631,37 @@ impl SkinWindow {
                 }
                 let (tx, tw) = self.pop_title_room(&row, rect, &m);
                 self.renderer.text(row.title, Rect::new(tx, rect.y + ((rect.h - 19.0) / 2.0).round(), tw, 19.0), &title_style);
-            } else if row.note.is_empty() {
-                self.renderer.text(row.title, Rect::new(x, rect.y + ((rect.h - 19.0) / 2.0).round(), text_w, 19.0), &title_style);
-            } else if rect.h <= m.row_h + 0.5 {
-                // On one line: the note after the title.
-                let y = rect.y + ((rect.h - 19.0) / 2.0).round();
-                self.renderer.text(row.title, Rect::new(x, y, text_w, 19.0), &title_style);
-                let after = self.renderer.measure(row.title, &title_style).ceil() + 8.0;
-                self.renderer.text(note, Rect::new(x + after, y, (text_w - after).max(0.0), 19.0), &note_style);
             } else {
-                let y = rect.y + ((rect.h - 35.0) / 2.0).round();
-                self.renderer.text(row.title, Rect::new(x, y, text_w, 19.0), &title_style);
-                self.renderer.text(note, Rect::new(x, y + 19.0, text_w, 16.0), &note_style);
+                // The name's lines, then the note's (or the note after the name when both fit).
+                let under = if row.inline { 0 } else { row.note_lines.len() };
+                let tall = row.name_lines.len() as f32 * NAME_H + under as f32 * NOTE_H;
+                let mut y = rect.y + ((rect.h - tall) / 2.0).round();
+                for line in &row.name_lines {
+                    self.renderer.text(line, Rect::new(x, y, text_w, NAME_H), &title_style);
+                    y += NAME_H;
+                }
+                if row.inline {
+                    let after = self.renderer.measure(row.title, &title_style).ceil() + 8.0;
+                    for line in &row.note_lines {
+                        self.renderer.text(line, Rect::new(x + after, y - NAME_H, (text_w - after).max(0.0), NAME_H), &note_style);
+                    }
+                } else {
+                    for line in &row.note_lines {
+                        self.renderer.text(line, Rect::new(x, y, text_w, NOTE_H), &note_style);
+                        y += NOTE_H;
+                    }
+                }
             }
             let main = self.part_rect(&row, Part::Main).map(shift);
             let hex = self.part_rect(&row, Part::Hex).map(shift);
             // How the wallpaper looks means nothing until it has a picture.
-            let enabled = enabled && (has_picture || !matches!(row.ctl, Ctl::Fit | Ctl::Area | Ctl::Slide(_) | Ctl::Place));
+            // (Nor a slider for something the skin doesn't have now.)
+            let enabled = enabled
+                && match row.ctl {
+                    Ctl::Slide(s) => slide_on(s, &app.theme),
+                    Ctl::Fit | Ctl::Area | Ctl::Place => has_picture,
+                    _ => true,
+                };
             let main_look = self.look_of(row.ctl, Part::Main, enabled);
             let hex_look = self.look_of(row.ctl, Part::Hex, enabled);
             let clear = self.part_rect(&row, Part::Clear).map(shift);
@@ -3288,7 +3675,7 @@ impl SkinWindow {
             let clear_look = self.look_of(row.ctl, Part::Clear, clear_on);
             let pen = self.part_rect(&row, Part::Pen).map(shift);
             let pen_look = self.look_of(row.ctl, Part::Pen, enabled);
-            let label = self.choice_label(row.ctl, &app.theme);
+            let label = value_of(row.ctl, app);
             let extra: Vec<(Part, Rect, Look)> = self.extra_parts(&row).into_iter().filter_map(|part| Some((part, shift(self.part_rect(&row, part)?), self.look_of(row.ctl, part, enabled)))).collect();
             let place_drag = self.sliding.as_ref().is_some_and(|d| d.pad);
             let pad_wall = if row.ctl == Ctl::Place { main.and_then(|m| self.pad_wallpaper(app, m)) } else { None };
@@ -3306,14 +3693,10 @@ impl SkinWindow {
                         } else {
                             // Its #code, in capitals ("None", "Gradient"); faint while it follows
                             // another colour. Under the mouse it's a box to type in.
-                            let words = match c.text.as_str() {
-                                "none" => "None".to_string(),
-                                t if t.contains(',') => "Gradient".to_string(),
-                                t => t.to_uppercase(),
-                            };
+                            let words = code_words(&c.text);
                             let ink = if c.follows.is_some() { theme.muted.with_alpha(theme.muted.a * 0.75) } else { theme.muted };
                             let ink = if hex_look.hover && hex_look.enabled { theme.text } else { ink };
-                            let size = 10.5;
+                            let size = CODE_FONT;
                             let cw = r.mono_char_width(size);
                             let tw = (words.chars().count() as f32 * cw).min(hx.w);
                             let line = 14.0;
@@ -3347,7 +3730,9 @@ impl SkinWindow {
                     }
                     if let Some(hx) = hex {
                         let editing = matches!(self.editing, Some(Editing::Hex(j, _)) if j == i);
-                        kit::field(r, theme, hx, (!editing).then_some(c.text.as_str()), editing, hex_look);
+                        // (A gradient's colours don't fit: its name, as popped out; whole while typing.)
+                        let shown = if c.text.contains(',') { "Gradient" } else { c.text.as_str() };
+                        kit::field(r, theme, hx, (!editing).then_some(shown), editing, hex_look);
                     }
                 }
                 Ctl::Part(p) if crate::parts::is_flag(p) => {
@@ -3355,7 +3740,7 @@ impl SkinWindow {
                         kit::toggle(r, theme, m, flag_at[p as usize], main_look);
                     }
                 }
-                Ctl::Shape | Ctl::Slant | Ctl::RowHeight | Ctl::FontSize | Ctl::TabLine | Ctl::ToolbarLine | Ctl::RowEdge | Ctl::SidebarEdge | Ctl::Buttons | Ctl::Caption | Ctl::Tabs | Ctl::Sidebar | Ctl::Era | Ctl::Icons | Ctl::Logo | Ctl::Fit | Ctl::Area | Ctl::Part(_) | Ctl::Font | Ctl::SidebarRow | Ctl::ScrollWidth => {
+                Ctl::Shape | Ctl::Slant | Ctl::RowHeight | Ctl::FontSize | Ctl::TabLine | Ctl::ToolbarLine | Ctl::RowEdge | Ctl::SidebarEdge | Ctl::Buttons | Ctl::Caption | Ctl::Tabs | Ctl::Sidebar | Ctl::Era | Ctl::Icons | Ctl::Logo | Ctl::Fit | Ctl::Area | Ctl::Waves | Ctl::Partner | Ctl::TitleFont | Ctl::TitleRuns | Ctl::Menus | Ctl::Part(_) | Ctl::Font | Ctl::SidebarRow | Ctl::ScrollWidth => {
                     if let Some(m) = main {
                         kit::dropdown(r, theme, m, &label, main_look);
                     }
@@ -3408,8 +3793,7 @@ impl SkinWindow {
                     }
                     if let Some(hx) = hex {
                         let editing = matches!(self.editing, Some(Editing::Number(j, _)) if j == s);
-                        let v = slide_value(s, &app.theme);
-                        kit::field(r, theme, hx, (!editing).then_some(slide_label(s, v).as_str()), editing, hex_look);
+                        kit::field(r, theme, hx, (!editing).then_some(slide_shown(s, &app.theme).as_str()), editing, hex_look);
                     }
                 }
                 Ctl::Thumbs => {
@@ -3473,6 +3857,11 @@ impl SkinWindow {
                         }
                     }
                 }
+                Ctl::Edges => {
+                    if let Some(m) = main {
+                        kit::toggle(r, theme, m, edges, main_look);
+                    }
+                }
                 Ctl::Grip => {
                     if let Some(m) = main {
                         kit::toggle(r, theme, m, grip, main_look);
@@ -3484,34 +3873,6 @@ impl SkinWindow {
         let hover = matches!(self.hover, Some(Hot::PageThumb)) || matches!(self.drag, Some((Hot::PageThumb, _)));
         let track = self.page_track();
         kit::scrollbar(&mut self.renderer, theme, track, &self.page, hover, self.holding.hold_of(1));
-    }
-
-    /// The label of a drop-down's current choice.
-    fn choice_label(&self, ctl: Ctl, t: &Theme) -> String {
-        match ctl {
-            Ctl::Shape => SHAPES.iter().find(|(s, _, _)| *s == t.shape).map_or("", |(_, _, l)| l).to_string(),
-            Ctl::Slant => slant_label(t.slant),
-            Ctl::RowHeight => row_label(t.row_h),
-            Ctl::FontSize => size_label(t.font_size / PT),
-            Ctl::TabLine => width_label(t.tab_line_w),
-            Ctl::ToolbarLine => width_label(t.toolbar_line_w),
-            Ctl::RowEdge => width_label(t.select_edge_w),
-            Ctl::SidebarEdge => width_label(t.sidebar_select_edge_w),
-            Ctl::Buttons => label_of(&BUTTON_STYLES, t.buttons),
-            Ctl::Caption => label_of(&CAPTION_STYLES, t.caption_buttons),
-            Ctl::Tabs => label_of(&TAB_STYLES, t.tabs),
-            Ctl::Sidebar => label_of(&SIDEBAR_STYLES, t.sidebar_style),
-            Ctl::Era => label_of(&ERAS, t.era),
-            Ctl::Icons => label_of(&ICON_SETS, t.icons),
-            Ctl::Logo => label_of(&LOGOS, t.logo_style),
-            Ctl::Fit => label_of(&FITS, t.wallpaper_fit),
-            Ctl::Area => label_of(&AREAS, t.wallpaper_area),
-            Ctl::Part(p) => t.parts.label(p),
-            Ctl::Font => t.font.clone(),
-            Ctl::SidebarRow => number(t.sidebar_row_h),
-            Ctl::ScrollWidth => number(t.scrollbar_w),
-            _ => String::new(),
-        }
     }
 
     /// Puts the one-line box over what it edits (when that's in view; otherwise editing ends), and
@@ -3528,12 +3889,13 @@ impl SkinWindow {
             Some(Editing::Picture(_)) => self.rows.iter().find(|r| r.ctl == Ctl::Picture).and_then(|r| self.part_rect(r, Part::Hex)).map(|r| self.on_page(r)),
             Some(Editing::Number(s, _)) => self.rows.iter().find(|r| r.ctl == Ctl::Slide(*s)).and_then(|r| self.part_rect(r, Part::Hex)).map(|r| self.on_page(r)),
             // (One column: over the skin's drop-down.)
-            Some(Editing::Rename(_)) if !self.popped => Some(self.skin_box()),
+            Some(Editing::Rename(_) | Editing::Author(_)) if !self.popped => Some(self.skin_box()),
+            Some(Editing::Author(_)) => (self.pop_page == PopPage::Skins).then(|| self.button_rect(Btn::Author)),
             Some(Editing::Rename(id)) => self.items.iter().find(|i| i.id == *id).map(|i| self.item_on_screen(i.rect).inset(6.0, 3.0)),
             None => None,
         };
         let top = match self.editing {
-            Some(Editing::Rename(_)) => !self.popped,
+            Some(Editing::Rename(_) | Editing::Author(_)) => !self.popped,
             Some(Editing::Search(_)) => true,
             _ => false,
         };
@@ -3614,9 +3976,7 @@ impl SkinWindow {
             if let Some((page, _)) = POP_PAGES.iter().find(|(pg, _)| self.nav_rect(*pg).contains(p)) {
                 return Some(Hot::Nav(*page));
             }
-            // Their exact shapes: they lean where they meet.
-            let beside = |b: Btn| if b == Btn::Undo { crate::pathbar::Beside::RIGHT } else { crate::pathbar::Beside::LEFT };
-            return [Btn::Undo, Btn::Redo].into_iter().find(|b| crate::pathbar::box_contains_beside(self.pop_undo_rect(*b), self.lean, beside(*b), p)).map(Hot::Button);
+            return [Btn::Undo, Btn::Redo].into_iter().find(|b| crate::pathbar::box_contains_beside(self.pop_undo_rect(*b), self.lean, crate::pathbar::Beside::NONE, p)).map(Hot::Button);
         }
         if self.pop_page == PopPage::Skins {
             if let Some(thumb) = self.list.thumb(self.list_track()) {
@@ -3653,7 +4013,7 @@ impl SkinWindow {
             for part in [Part::Clear, Part::Main, Part::Hex, Part::Pen].into_iter().chain(self.extra_parts(row)) {
                 let Some(r) = self.part_rect(row, part).map(|r| self.on_page(r)) else { continue };
                 let hit = match (row.ctl, part) {
-                    (Ctl::Dark | Ctl::Grip, _) => kit::toggle_contains(r, p),
+                    (Ctl::Dark | Ctl::Grip | Ctl::Edges, _) => kit::toggle_contains(r, p),
                     (Ctl::Part(q), _) if crate::parts::is_flag(q) => kit::toggle_contains(r, p),
                     // (The pad's dot can sit on its edge: a little room round it.)
                     (Ctl::Place, Part::Main) => r.inset(-8.0, -8.0).contains(p),
@@ -3685,8 +4045,16 @@ impl SkinWindow {
             if before != row_at(self, self.mouse) || tip_before != self.pop_tip_at(p) || tip_before.is_some() {
                 self.invalidate();
             }
+        } else {
+            // Docked: only what's cut shows whole.
+            let before = self.mouse.and_then(|q| self.pop_tip_at(q));
+            self.mouse = Some(p);
+            if before.is_some() || self.pop_tip_at(p).is_some() {
+                self.invalidate();
+            }
         }
-        if !self.tracking {
+        // (Hidden for a test driver, the real mouse is never here: Windows would say it left.)
+        if !self.tracking && !crate::testhide::on() {
             let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
             // SAFETY: a valid struct for our own window.
             self.tracking = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
@@ -3807,7 +4175,7 @@ impl SkinWindow {
             }
             Some(Hot::Ctl(Ctl::Slide(s), part @ Part::Main)) => {
                 self.focus = Spot::Ctl(Ctl::Slide(s), part);
-                if app.skins.find(&app.settings.skin).is_some() && !app.theme.wallpaper.is_empty() {
+                if app.skins.find(&app.settings.skin).is_some() && slide_on(s, &app.theme) {
                     // On the knob: grabbed where it is (nothing jumps); elsewhere on the track the
                     // knob jumps to the click.
                     let mut sliding = Sliding::new(s);
@@ -3905,11 +4273,13 @@ impl SkinWindow {
 
     /// Slider `s` set to `v`: the skin's text gets it (unless it already says so).
     fn slide_to(&mut self, s: Slide, v: f32, app: &mut AppState) -> Vec<Ask> {
-        if app.skins.find(&app.settings.skin).is_none() || app.theme.wallpaper.is_empty() || !v.is_finite() {
+        if app.skins.find(&app.settings.skin).is_none() || !slide_on(s, &app.theme) || !v.is_finite() {
             return Vec::new();
         }
         let (_, min, max, ..) = slide_spec(s);
-        if (v.round().clamp(min, max) - slide_value(s, &app.theme)).abs() < 0.5 {
+        // (A width of 100 isn't what a skin without one shows: that's Auto.)
+        let unset = s == Slide::Width && app.theme.wallpaper_size.is_none();
+        if !unset && (v.round().clamp(min, max) - slide_value(s, &app.theme)).abs() < 0.5 {
             return Vec::new();
         }
         let changes = slide_changes(s, v, &app.theme);
@@ -3976,7 +4346,7 @@ impl SkinWindow {
 
     /// Slider `s` back to the skin's default (double-click, or Delete on it).
     fn reset_slide(&mut self, s: Slide, app: &mut AppState) -> Vec<Ask> {
-        if app.skins.find(&app.settings.skin).is_none() || app.theme.wallpaper.is_empty() {
+        if app.skins.find(&app.settings.skin).is_none() || !slide_on(s, &app.theme) {
             return Vec::new();
         }
         let t = app.theme.clone();
@@ -4037,7 +4407,7 @@ impl SkinWindow {
             vec![Btn::Undo, Btn::Redo, Btn::More]
         };
         for b in buttons {
-            if own || !matches!(b, Btn::Rename | Btn::Delete) {
+            if own || !matches!(b, Btn::Rename | Btn::Delete | Btn::Author) {
                 spots.push(Spot::Button(b));
             }
         }
@@ -4223,7 +4593,7 @@ impl SkinWindow {
                 self.cues = true;
                 let dropdown = matches!(
                     self.focus,
-                    Spot::Ctl(Ctl::Shape | Ctl::Slant | Ctl::RowHeight | Ctl::FontSize | Ctl::TabLine | Ctl::ToolbarLine | Ctl::RowEdge | Ctl::SidebarEdge | Ctl::Buttons | Ctl::Caption | Ctl::Tabs | Ctl::Sidebar | Ctl::Era | Ctl::Icons | Ctl::Logo | Ctl::Fit | Ctl::Area | Ctl::Part(_) | Ctl::Font | Ctl::SidebarRow | Ctl::ScrollWidth, _)
+                    Spot::Ctl(Ctl::Shape | Ctl::Slant | Ctl::RowHeight | Ctl::FontSize | Ctl::TabLine | Ctl::ToolbarLine | Ctl::RowEdge | Ctl::SidebarEdge | Ctl::Buttons | Ctl::Caption | Ctl::Tabs | Ctl::Sidebar | Ctl::Era | Ctl::Icons | Ctl::Logo | Ctl::Fit | Ctl::Area | Ctl::Waves | Ctl::Partner | Ctl::TitleFont | Ctl::TitleRuns | Ctl::Menus | Ctl::Part(_) | Ctl::Font | Ctl::SidebarRow | Ctl::ScrollWidth, _)
                 );
                 // (One column: the skin's drop-down and the menu of the rest open as drop-downs do.)
                 let dropdown = dropdown || (!self.popped && matches!(self.focus, Spot::List | Spot::Button(Btn::More)));
@@ -4482,6 +4852,37 @@ impl SkinWindow {
                 }
                 menu(self.fonts.iter().enumerate().map(|(n, f)| MenuItem::new(n as u32 + 1, f).font(f).checked(f.eq_ignore_ascii_case(&t.font))).collect())
             }
+            (Ctl::TitleFont, _) => {
+                self.menu_for = Some(ctl);
+                if self.fonts.is_empty() {
+                    self.fonts = crate::render::system_fonts();
+                }
+                let same = MenuItem::new(1, SAME_FONT).checked(t.title_font.is_empty());
+                menu(std::iter::once(same).chain(self.fonts.iter().enumerate().map(|(n, f)| MenuItem::new(n as u32 + 2, f).font(f).checked(f.eq_ignore_ascii_case(&t.title_font)))).collect())
+            }
+            (Ctl::TitleRuns, _) => {
+                self.menu_for = Some(ctl);
+                menu(styles(&RUNS.map(|(s, _, l)| (l, s == t.title_across))))
+            }
+            (Ctl::Menus, _) => {
+                self.menu_for = Some(ctl);
+                menu(styles(&MENUS.map(|(s, _, l)| (l, s == t.menus_dark))))
+            }
+            (Ctl::Partner, _) => {
+                self.menu_for = Some(ctl);
+                let written = app.skins.find(&app.settings.skin).and_then(|e| skin::value_in(&e.text, "twin")).is_some_and(|v| !v.trim().is_empty());
+                let now = app.skins.twin(&app.settings.skin, !t.dark);
+                let offered = partners(&app.skins, &app.settings.skin);
+                let auto = MenuItem::new(1, AUTO_PARTNER).checked(!written);
+                let items = std::iter::once(auto).chain(offered.iter().enumerate().map(|(n, p)| MenuItem::new(n as u32 + 2, &p.name).checked(written && p.id == now))).collect();
+                self.partners = offered;
+                menu(items)
+            }
+            (Ctl::Edges, _) => {
+                let now = self.now();
+                self.flips.start("edges", !t.bevels, now, kit::SWITCH_TIME);
+                self.change(app, &[("bevels", (!t.bevels).to_string())])
+            }
             (Ctl::SidebarRow, _) => {
                 self.menu_for = Some(ctl);
                 menu(SIDEBAR_ROWS.iter().enumerate().map(|(n, v)| MenuItem::new(n as u32 + 1, &number(*v)).checked((*v - t.sidebar_row_h).abs() < 0.01)).collect())
@@ -4553,7 +4954,8 @@ impl SkinWindow {
                 self.set_picture(app, &name)
             }
             (Ctl::Thumbs, _) => Vec::new(),
-            (Ctl::Fit | Ctl::Area | Ctl::Slide(_) | Ctl::Place, _) if app.theme.wallpaper.is_empty() => Vec::new(),
+            (Ctl::Fit | Ctl::Area | Ctl::Place, _) if app.theme.wallpaper.is_empty() => Vec::new(),
+            (Ctl::Slide(s), _) if !slide_on(s, &app.theme) => Vec::new(),
             (Ctl::Place, Part::Grid(i)) => {
                 let (x, y) = grid_place(i as usize);
                 self.place_to(x, y, app)
@@ -4571,6 +4973,10 @@ impl SkinWindow {
             (Ctl::Area, _) => {
                 self.menu_for = Some(ctl);
                 menu(styles(&AREAS.map(|(s, _, l)| (l, s == t.wallpaper_area))))
+            }
+            (Ctl::Waves, _) => {
+                self.menu_for = Some(ctl);
+                menu(styles(&WAVES.map(|(s, _, l)| (l, s == t.waves.mode))))
             }
             (Ctl::Picture, Part::Hex) => {
                 let now = app.skins.find(&app.settings.skin).map(|e| picture_of(&e.text)).unwrap_or_default();
@@ -4667,6 +5073,24 @@ impl SkinWindow {
             Ctl::Icons => word_at(&ICON_SETS, n, "icons"),
             Ctl::Fit => word_at(&FITS, n, "wallpaper-fit"),
             Ctl::Area => word_at(&AREAS, n, "wallpaper-area"),
+            Ctl::Waves => word_at(&WAVES, n, "waves"),
+            Ctl::TitleRuns => word_at(&RUNS, n, "title-bar-across"),
+            Ctl::Menus => word_at(&MENUS, n, "menus"),
+            // The first is the skin's own font: the line goes.
+            Ctl::TitleFont => match n.checked_sub(1) {
+                None => return self.take_line_out(app, "title-font"),
+                Some(n) => match self.fonts.get(n) {
+                    Some(f) => vec![("title-font", f.clone())],
+                    None => return Vec::new(),
+                },
+            },
+            Ctl::Partner => match n.checked_sub(1) {
+                None => return self.take_line_out(app, "twin"),
+                Some(n) => match self.partners.get(n) {
+                    Some(p) => vec![("twin", p.written.clone())],
+                    None => return Vec::new(),
+                },
+            },
             Ctl::Part(q) => {
                 let key = crate::parts::SPECS[q as usize].key;
                 match crate::parts::choices(q).into_iter().nth(n) {
@@ -4697,6 +5121,15 @@ impl SkinWindow {
         self.change(app, &changes)
     }
 
+    /// The skin in use without its line for `key` (nothing changes, and a built-in skin gets no
+    /// copy, when it has none).
+    fn take_line_out(&mut self, app: &mut AppState, key: &str) -> Vec<Ask> {
+        if app.skins.find(&app.settings.skin).is_none_or(|e| skin::value_in(&e.text, key).is_none()) {
+            return Vec::new();
+        }
+        self.change_text(app, |text| skin::without_value(text, key))
+    }
+
     /// Shows only the colours whose name has `typed` in it (all of them for nothing).
     fn search_colours(&mut self, typed: String) {
         if typed != self.colour_search {
@@ -4711,6 +5144,7 @@ impl SkinWindow {
         // Only the logo's word has a hint: empty means the chrome wordmark.
         self.edit_box.set_hint(match what {
             Editing::LogoText(_) => LOGO_HINT,
+            Editing::Author(_) => AUTHOR_HINT,
             Editing::Picture(_) => PICTURE_HINT,
             Editing::Search(_) => SEARCH_ANY,
             _ => "",
@@ -4791,11 +5225,24 @@ impl SkinWindow {
                 Vec::new()
             }
             Editing::Number(_, _) if !keep => self.put_text_back(app, before_text),
+            // (Left as it was, a width that was Auto stays Auto.)
+            Editing::Number(Slide::Width, before) if app.theme.wallpaper_size.is_none() && typed_number(Slide::Width, &typed).is_none_or(|v| v == before) => Vec::new(),
             Editing::Number(s, before) => self.slide_to(s, typed_number(s, &typed).unwrap_or(before), app),
             Editing::Picture(before) => match typed_picture(&typed).filter(|_| keep) {
                 Some(name) if name != before => self.set_picture(app, &name),
                 _ => Vec::new(),
             },
+            Editing::Author(before) => {
+                let who: String = typed.trim().chars().take(MAX_AUTHOR).collect();
+                let who = who.trim_end();
+                if !keep || who == before {
+                    return Vec::new();
+                }
+                if who.is_empty() {
+                    return self.take_line_out(app, "author");
+                }
+                self.change(app, &[("author", who.to_string())])
+            }
             Editing::Rename(id) => {
                 let name = typed.trim().to_string();
                 if !keep || name.is_empty() || app.skins.find(&id).is_none_or(|e| e.name == name) {
@@ -4868,6 +5315,12 @@ impl SkinWindow {
                     self.list.reveal(rect.y, rect.bottom(), 4.0, self.now());
                 }
                 self.start_editing(Editing::Rename(e.id.clone()), &e.name, app);
+                Vec::new()
+            }
+            Btn::Author => {
+                let Some(e) = current.filter(|e| !e.built_in()) else { return Vec::new() };
+                let who = author_of(&e.text);
+                self.start_editing(Editing::Author(who.clone()), &who, app);
                 Vec::new()
             }
             Btn::Delete => {
@@ -5222,7 +5675,7 @@ impl SkinWindow {
             }
             WM_MOUSELEAVE => {
                 self.tracking = false;
-                if self.mouse.take().is_some() && self.popped {
+                if self.mouse.take().is_some() {
                     self.invalidate();
                 }
                 if self.drag.is_none() && self.hover.take().is_some() {
@@ -5574,6 +6027,84 @@ fn found_by(title: &str, typed: &str) -> bool {
     title.to_lowercase().contains(&typed.trim().to_lowercase())
 }
 
+/// Whether the search `typed` finds a row: by its card's title, its title, or its name in the
+/// skin's text ("wave" finds Waves, Wave and Wave glow; "hover" every hover colour). Not by its
+/// note: "see-through" mustn't find Panel corners.
+fn row_found(card: &str, ctl: Ctl, title: &str, _note: &str, typed: &str) -> bool {
+    found_by(card, typed)
+        || found_by(title, typed)
+        || OLD_NAMES.iter().any(|(now, was)| *now == title && found_by(was, typed))
+        || match ctl {
+            Ctl::Colour(i) => COLOURS.get(i).is_some_and(|(key, full)| found_by(full, typed) || found_by(key, typed)),
+            Ctl::Part(p) => found_by(crate::parts::SPECS[p as usize].key, typed),
+            _ => skin_keys(ctl).iter().any(|k| found_by(k, typed)),
+        }
+}
+
+/// Rows renamed short (2026-12-17): their old names still find them.
+const OLD_NAMES: [(&str, &str); 10] = [
+    ("Text size", "Text size, whole window"),
+    ("Path separator", "Sign between folders in the path"),
+    ("Current folder", "Current folder in the path"),
+    ("Box corners", "Path box and search bar corners"),
+    ("Sidebar line width", "Sidebar selection line width"),
+    ("Lines between rows", "Lines or stripes between rows"),
+    ("File list line width", "File list selection line width"),
+    ("Hover look", "Rows under the mouse, look"),
+    ("Menu hover look", "Menu item under the mouse, look"),
+    ("Menu dividers", "Line or space between menu groups"),
+];
+
+/// A row's names in the skin's text (none for one that writes nothing).
+fn skin_keys(ctl: Ctl) -> Vec<&'static str> {
+    match ctl {
+        Ctl::Shape => vec!["shape"],
+        Ctl::Slant => vec!["slant", "path-slant"],
+        Ctl::RowHeight => vec!["row-height"],
+        Ctl::FontSize => vec!["font-size"],
+        Ctl::TabLine => vec!["tab-line-width"],
+        Ctl::ToolbarLine => vec!["toolbar-line-width"],
+        Ctl::RowEdge => vec!["selection-edge-width"],
+        Ctl::SidebarEdge => vec!["sidebar-selection-edge-width"],
+        Ctl::LogoText => vec!["logo-text"],
+        Ctl::Dark => vec!["dark"],
+        Ctl::Buttons => vec!["buttons"],
+        Ctl::Caption => vec!["caption-buttons"],
+        Ctl::Tabs => vec!["tabs"],
+        Ctl::Sidebar => vec!["sidebar-style"],
+        Ctl::Grip => vec!["grip"],
+        Ctl::Era => vec!["era"],
+        Ctl::Icons => vec!["icons"],
+        Ctl::Edges => vec!["edges"],
+        Ctl::Partner => vec!["twin"],
+        Ctl::TitleFont => vec!["title-font"],
+        Ctl::TitleRuns => vec!["title-bar-across"],
+        Ctl::Menus => vec!["menus"],
+        Ctl::Logo => vec!["logo-style"],
+        Ctl::Picture | Ctl::Thumbs | Ctl::Place => vec!["wallpaper"],
+        Ctl::Fit => vec!["wallpaper-fit"],
+        Ctl::Area => vec!["wallpaper-area"],
+        Ctl::Waves => vec!["waves"],
+        Ctl::Slide(s) => SLIDES.iter().filter(|(x, ..)| *x == s).map(|(_, key, ..)| *key).collect(),
+        Ctl::Font => vec!["font"],
+        Ctl::SidebarRow => vec!["sidebar-row-height"],
+        Ctl::ScrollWidth => vec!["scrollbar-width"],
+        Ctl::Colour(_) | Ctl::Part(_) | Ctl::Search => Vec::new(),
+    }
+}
+
+/// Popped out: the size of a colour's #code.
+const CODE_FONT: f32 = 10.5;
+
+/// Popped out: what a colour's row says for `text`: its #code in capitals, "None" or "Gradient".
+fn code_words(text: &str) -> String {
+    match text {
+        "none" => "None".to_string(),
+        t if t.contains(',') => "Gradient".to_string(),
+        t => t.to_uppercase(),
+    }
+}
+
 fn slant_label(v: f32) -> String {
     match v {
         x if x < 0.5 => "0 (standard)".into(),
@@ -5662,7 +6193,7 @@ mod tests {
         }
         let rows: Vec<Ctl> = cards.iter().flat_map(|(_, r)| r.iter().map(|(c, ..)| *c)).collect();
         assert!(rows.iter().enumerate().all(|(n, c)| !rows[..n].contains(c)), "no row twice");
-        assert_eq!(rows.len(), 161, "85 settings and 76 colours");
+        assert_eq!(rows.len(), 174, "96 settings and 78 colours");
         // Each shows what the skin says, read back from its own line.
         let text: String = COLOURS.iter().enumerate().map(|(i, (k, _))| format!("{k}: #{:02x}0203\n", i + 1)).collect();
         for (i, c) in shown_colours(&text).iter().enumerate() {
@@ -5674,7 +6205,7 @@ mod tests {
         assert_eq!(shown[at("selection")].text, "#10203033");
         assert_eq!(shown[at("selection")].follows.as_deref(), Some("accent 20%"));
         assert_eq!(shown[at("selection")].hint, "follows Accent at 20%");
-        assert_eq!(shown[at("title-bar")].hint, "follows Background, behind the panels");
+        assert_eq!(shown[at("title-bar")].hint, "follows Window background");
         assert_eq!(shown[at("tab")].text, "none");
     }
 
@@ -5729,6 +6260,145 @@ mod tests {
         assert_eq!(label_of(&SIDEBAR_STYLES, skin::built_in_theme(skin::DEFAULT).sidebar_style), "Plain");
     }
 
+    /// The search finds every row by its title and by its name in the skin's text, on any page.
+    #[test]
+    fn the_search_finds_every_row() {
+        let hints: Vec<String> = shown_colours("dark: true\n").into_iter().map(|c| c.hint).collect();
+        for (card, ctls) in cards(&hints) {
+            for (c, t, n) in ctls {
+                assert!(row_found(card, c, t, n, &t.to_lowercase()), "{t}");
+                if !matches!(c, Ctl::Colour(_) | Ctl::Part(_)) {
+                    assert!(!skin_keys(c).is_empty(), "{t} has no name");
+                }
+            }
+        }
+        let found = |typed: &str| -> Vec<&str> { cards(&hints).into_iter().flat_map(|(card, ctls)| ctls.into_iter().filter(move |(c, t, n)| row_found(card, *c, t, n, typed)).map(|r| r.1)).collect() };
+        let waves = found("wave");
+        assert!(["Waves", "Wave", "Wave glow"].iter().all(|w| waves.contains(w)), "{waves:?}");
+        assert!(found("wallpaper-panels").contains(&"See-through panels"));
+        assert!(found("caption-buttons").contains(&"Window button style"));
+        assert!(!found("see-through").contains(&"Panel corners"));
+        assert!(found("other windows").contains(&"Window title"));
+        assert!(found("stripes").contains(&"Lines between rows") && found("whole window").contains(&"Text size"));
+        assert!(OLD_NAMES.iter().all(|(now, _)| cards(&hints).iter().any(|(_, rows)| rows.iter().any(|r| r.1 == *now))));
+    }
+
+    /// The waves' drop-down and colours: in the Wallpaper card (popped out, the colours are with the
+    /// other colours), writing the skin's lines, with the colours a skin without them has.
+    #[test]
+    fn the_waves_rows_write_what_the_skin_reads() {
+        for (n, (mode, word, label)) in WAVES.into_iter().enumerate() {
+            assert_eq!(word_at(&WAVES, n, "waves"), [("waves", word.to_string())]);
+            let p = skin::parse(&skin::with_value("name: x\n", "waves", word), "x");
+            assert_eq!((p.theme.waves.mode, p.notes.len(), label_of(&WAVES, mode)), (mode, 0, label.to_string()));
+        }
+        assert!(word_at(&WAVES, 3, "waves").is_empty());
+        let at = |key: &str| COLOURS.iter().position(|(k, _)| *k == key).unwrap();
+        let (line, glow) = (Ctl::Colour(at("wave")), Ctl::Colour(at("wave-glow")));
+        let hints: Vec<String> = shown_colours("dark: true\n").into_iter().map(|c| c.hint).collect();
+        let cards = cards(&hints);
+        let card = &cards.iter().find(|(t, _)| *t == "Wallpaper").unwrap().1;
+        let from = card.iter().position(|(c, ..)| *c == Ctl::Waves).unwrap();
+        assert_eq!(card[from..from + 3].iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), [(Ctl::Waves, "Waves"), (line, "Wave"), (glow, "Wave glow")]);
+        assert_eq!((card[from + 1].2, card[from + 2].2), ("The lines", FOLLOWS));
+        assert!(pop_page_has(PopPage::Wallpaper, "Wallpaper", Ctl::Waves));
+        assert!(pop_page_has(PopPage::Colours, "Wallpaper", line) && pop_page_has(PopPage::Colours, "Wallpaper", glow));
+        // Left out: soft white lines, and a glow that follows them.
+        let shown = shown_colours("dark: true\n");
+        assert_eq!((shown[at("wave")].text.as_str(), shown[at("wave-glow")].hint.as_str()), ("#ffffff29", "follows Wave at 60%"));
+        let t = skin::parse("dark: true\nwave: #ff0000 50%\n", "x").theme;
+        assert!((t.waves.glow.a - 0.3).abs() < 0.01 && t.waves.glow.r == 1.0 && t.waves.glow.g == 0.0);
+        // Typed in their boxes, as the Wave skins write them.
+        assert_eq!(typed_value("wave", "#bed2f0 13%").as_deref(), Some("#bed2f0 13%"));
+        assert_eq!(typed_value("wave-glow", "none").as_deref(), Some("none"));
+    }
+
+    /// The settings that were only in the skin's text once: each row is in its card, and writes
+    /// what the skin reads.
+    #[test]
+    fn every_skin_setting_has_its_row() {
+        let cards = cards(&[]);
+        let card = |c: Ctl| cards.iter().find(|(_, r)| r.iter().any(|(x, ..)| *x == c)).map(|(t, _)| *t);
+        assert_eq!([Ctl::Edges, Ctl::Slide(Slide::Radius), Ctl::Partner].map(card), [Some("Overall look"); 3]);
+        assert_eq!([Ctl::TitleFont, Ctl::TitleRuns, Ctl::Slide(Slide::Glass)].map(card), [Some("Title bar"); 3]);
+        assert_eq!([Slide::Width, Slide::MoveAcross, Slide::MoveDown].map(|s| card(Ctl::Slide(s))), [Some("Wallpaper"); 3]);
+        assert_eq!(card(Ctl::Menus), Some("Menus"));
+        for (n, (across, word, label)) in RUNS.into_iter().enumerate() {
+            assert_eq!(word_at(&RUNS, n, "title-bar-across"), [("title-bar-across", word.to_string())]);
+            let p = skin::parse(&format!("title-bar-across: {word}"), "x");
+            assert_eq!((p.theme.title_across, p.notes.len(), label_of(&RUNS, across)), (across, 0, label.to_string()));
+        }
+        for (dark, word, label) in MENUS {
+            let p = skin::parse(&format!("dark: {}\nmenus: {word}", !dark), "x");
+            assert_eq!((p.theme.menus_dark, p.notes.len(), label_of(&MENUS, dark)), (dark, 0, label.to_string()));
+        }
+        for on in [true, false] {
+            let p = skin::parse(&format!("bevels: {on}"), "x");
+            assert_eq!((p.theme.bevels, p.notes.len()), (on, 0));
+        }
+        // Everything a skin can set has its place here (path-slant goes with the slant; the rest
+        // is the skin's name and words about it).
+        let source = include_str!("skinwin.rs");
+        let source = &source[..source.find("\nmod tests {").unwrap()];
+        for (key, _) in skin::OTHERS {
+            assert!(source.contains(&format!("\"{key}\"")), "{key} has no control in the Skins window");
+        }
+    }
+
+    #[test]
+    fn the_width_is_auto_until_set_and_the_offsets_keep_each_other() {
+        let t = |text: &str| skin::parse(text, "x").theme;
+        assert_eq!(slide_shown(Slide::Width, &t("")), "Auto");
+        let set = slid("", Slide::Width, 100.0);
+        assert_eq!((set.trim(), slide_shown(Slide::Width, &t(&set)).as_str()), ("wallpaper-size: 100", "100%"));
+        assert_eq!(slide_shown(Slide::Width, &t(&slide_reset(&set, Slide::Width, &t(&set)))), "Auto");
+        let both = slid(&slid("", Slide::MoveAcross, -20.0), Slide::MoveDown, 35.0);
+        assert_eq!(both.trim(), "wallpaper-offset: -20 35");
+        let across = slide_reset(&both, Slide::MoveAcross, &t(&both));
+        assert_eq!(across.trim(), "wallpaper-offset: 0 35");
+        assert_eq!(slide_reset(&across, Slide::MoveDown, &t(&across)).trim(), "");
+        // Greyed out while they'd do nothing.
+        let on = |text: &str| SLIDES.iter().map(|s| s.0).filter(|s| slide_on(*s, &t(text))).collect::<Vec<_>>();
+        assert!(on("shape: straight").is_empty());
+        assert_eq!(on("shape: rounded\nera: 7"), [Slide::Radius, Slide::Glass]);
+        let picture = on("shape: straight\nwallpaper: C:\\a.png");
+        assert_eq!(picture.len(), SLIDES.len() - 2, "{picture:?}");
+        assert!(!on("wallpaper: C:\\a.png\nwallpaper-fit: stretch").contains(&Slide::Width));
+    }
+
+    #[test]
+    fn partners_are_the_other_kind_and_named_so_they_are_found() {
+        let mut lib = skin::Library::new();
+        lib.add_for_tests("file:Night", "name: Night\ndark: true\n");
+        lib.add_for_tests("file:Day", "name: Day\ndark: false\n");
+        lib.add_for_tests("file:a", "name: Same\ndark: false\n");
+        lib.add_for_tests("file:b", "name: same\ndark: false\n");
+        assert_eq!(partner_name(&lib, "file:Night"), "None");
+        assert_eq!(partner_name(&lib, skin::DEFAULT), "Lilac (Light)");
+        let offered = partners(&lib, "file:Night");
+        assert!(offered.iter().all(|p| !lib.find(&p.id).unwrap().dark) && offered.len() >= 4);
+        for p in &offered {
+            let mut lib2 = skin::Library::new();
+            for e in lib.entries().iter().filter(|e| !e.built_in() && e.id != "file:Night") {
+                lib2.add_for_tests(&e.id, &e.text);
+            }
+            lib2.add_for_tests("file:Night", &skin::with_value("name: Night\ndark: true\n", "twin", &p.written));
+            assert_eq!(lib2.twin("file:Night", false), p.id, "{p:?}");
+            assert_eq!(partner_name(&lib2, "file:Night"), p.name);
+        }
+        assert!(partners(&lib, "file:gone").is_empty());
+    }
+
+    #[test]
+    fn who_made_a_skin_is_read_and_written() {
+        assert_eq!(author_of("name: x\n"), "");
+        for who in ["Tamara", "Zo\u{eb} // a \"b\"", "#1 \u{1F98A}", "a: b"] {
+            let text = skin::with_value("name: x\n", "author", who);
+            assert_eq!(author_of(&text), who, "{text}");
+            assert!(skin::parse(&text, "x").notes.is_empty(), "{text}");
+        }
+    }
+
     #[test]
     fn the_choices_write_what_the_skin_reads() {
         for (shape, word, _) in SHAPES {
@@ -5759,13 +6429,15 @@ mod tests {
     #[test]
     fn every_slider_value_is_written_and_read_back_the_same() {
         for (s, _, min, max, ..) in SLIDES {
+            // (Every 4th of the 4,001 a picture can be moved.)
+            let step = ((max - min) / 1000.0).ceil().max(1.0);
             let mut v = min;
             while v <= max {
                 let text = slid("dark: true\n", s, v);
                 let p = skin::parse(&text, "x");
                 assert!(p.notes.is_empty(), "{s:?} {v}: {:?}\n{text}", p.notes);
                 assert_eq!(shown(&text, s), v, "{s:?} at {v}:\n{text}");
-                v += 1.0;
+                v += step;
             }
         }
     }
@@ -6102,6 +6774,129 @@ mod tests {
         assert!(!folded.contains(&"Wallpaper") && !folded.contains(&"Main colours"));
         assert!(!folded.contains(&"Overall look") && folded.contains(&"Tabs") && folded.contains(&"3D edges"));
         assert_eq!(folded.len(), CARDS.len() - 3);
+    }
+
+    #[test]
+    fn boxes_and_lines_grow_for_what_they_show() {
+        // A value that fits keeps the standard box; a longer one takes what the name leaves.
+        assert_eq!((grown(124.0, 60.0, 150.0), grown(124.0, 140.0, 150.0), grown(124.0, 300.0, 150.0)), (124.0, 140.0, 150.0));
+        // A long name: the box gives it room while its own value fits.
+        assert_eq!((grown(124.0, 60.0, 100.0), grown(124.0, 110.0, 100.0), grown(124.0, 300.0, 100.0)), (100.0, 110.0, 124.0));
+        // Columns: the same, one wider when the others can spare it, or not at all.
+        assert_eq!(share_widths(&[200.0, 250.0, 100.0], 804.0), Some(vec![268.0; 3]));
+        assert_eq!(share_widths(&[255.0, 280.0, 100.0], 804.0), Some(vec![262.0, 280.0, 262.0]));
+        assert_eq!(share_widths(&[262.0, 280.0, 100.0], 800.0), Some(vec![262.0, 280.0, 258.0]));
+        assert_eq!(share_widths(&[300.0, 280.0, 260.0], 804.0), None);
+    }
+
+    /// What a page cuts short: names, notes and values (those of any length too with `all`).
+    fn cuts(w: &mut SkinWindow, all: bool) -> Vec<String> {
+        let m = w.m();
+        let mut out = Vec::new();
+        for row in w.rows.clone() {
+            let (name, note) = (TextStyle::new(Color::hex(0)), TextStyle::new(Color::hex(0)).size(ksize::NOTE_FONT));
+            if w.popped {
+                let (_, room) = w.pop_title_room(&row, row.rect, &m);
+                let title = w.renderer.measure(row.title, &name);
+                if title > room {
+                    out.push(format!("name {} ({title} in {room})", row.title));
+                }
+            } else {
+                let controls = match row.ctl {
+                    Ctl::Place => 3.0 * GRID_CELL + 2.0 * GRID_GAP + 22.0 + w.pad_w(),
+                    Ctl::Thumbs => row.rect.w - 2.0 * m.row_pad - m.thumbs_title,
+                    c => controls_w(&m, c, row.value_w),
+                };
+                let room = row.rect.w - 2.0 * m.row_pad - controls - 8.0;
+                let mut used = 0.0;
+                for line in &row.name_lines {
+                    used = w.renderer.measure(line, &name);
+                    if used > room {
+                        out.push(format!("name {line} ({used} in {room})"));
+                    }
+                }
+                let room = if row.inline { room - used.ceil() - 8.0 } else { room };
+                for line in &row.note_lines {
+                    let wide = w.renderer.measure(line, &note);
+                    if wide > room {
+                        out.push(format!("note {} > {line} ({wide} in {room})", row.title));
+                    }
+                }
+                assert!(row.name_lines.join(" ") == row.title && row.note.is_empty() == row.note_lines.is_empty(), "{row:?}");
+                let tall = row.name_lines.len() as f32 * NAME_H + if row.inline { 0.0 } else { row.note_lines.len() as f32 * NOTE_H };
+                assert!(tall <= row.rect.h, "{row:?}");
+            }
+            if let Ctl::Slide(s) = row.ctl {
+                let (_, min, max, ..) = slide_spec(s);
+                for v in [min, max] {
+                    let number = slide_label(s, v);
+                    if w.renderer.measure(&number, &TextStyle::new(Color::hex(0))) > m.value_w - 16.0 {
+                        out.push(format!("number {} > {number}", row.title));
+                    }
+                }
+            }
+            if matches!(row.ctl, Ctl::Colour(_)) && !w.popped && w.renderer.measure("Gradient", &TextStyle::new(Color::hex(0))) > row.value_w - 16.0 {
+                out.push(format!("value {} > Gradient", row.title));
+            }
+            if all || !any_length(row.ctl) {
+                let need = value_need(&mut w.renderer, row.ctl, &row.value);
+                if need > row.value_w + 1.0 {
+                    out.push(format!("value {} > {} ({need} in {})", row.title, row.value, row.value_w));
+                }
+            }
+        }
+        out
+    }
+
+    /// No name, note or value is cut on any page, in a thin, a plain and a wide font, at every
+    /// width the window can have. (Not shown: the windows are only measured.)
+    #[test]
+    fn nothing_is_cut_on_any_page() {
+        let mut said = Vec::new();
+        for font in ["Segoe UI Light, Segoe UI Semilight, Segoe UI", "Segoe UI Variable Text, Segoe UI", "Segoe UI", "Verdana, Tahoma, Segoe UI"] {
+            let mut app = AppState::for_tests(crate::settings::Settings::default());
+            for popped in [true, false] {
+                app.theme = skin::built_in_theme(skin::DEFAULT);
+                app.theme.font = font.into();
+                let mut w = create(HWND::default(), &app.theme, popped, None).expect("a window");
+                w.folded.clear();
+                // Every choice of every drop-down.
+                for n in 0..8 {
+                    let mut text = String::new();
+                    for p in crate::parts::ALL {
+                        let choices: Vec<_> = crate::parts::choices(p).into_iter().filter_map(|(_, v)| v).collect();
+                        text += &format!("{}: {}\n", crate::parts::SPECS[p as usize].key, choices[n % choices.len()]);
+                    }
+                    fn word<T>(choices: &[(T, &'static str, &'static str)], n: usize) -> &'static str {
+                        choices[n % choices.len()].1
+                    }
+                    text += &format!("era: {}\nicons: {}\nlogo-style: {}\ncaption-buttons: {}\n", word(&ERAS, n), word(&ICON_SETS, n), word(&LOGOS, n), word(&CAPTION_STYLES, n));
+                    text += &format!("wallpaper-fit: {}\nwallpaper-area: {}\nwaves: {}\ntitle-bar-across: {}\n", word(&FITS, n), word(&AREAS, n), word(&WAVES, n), word(&RUNS, n));
+                    text += &format!("font-size: {}pt\nslant: {}\nrow-height: {}\n", FONT_SIZES[n], SLANTS[n], ROW_HEIGHTS[n % 7]);
+                    app.theme = skin::parse(&text, "x").theme;
+                    app.theme.font = font.into();
+                    w.apply_theme(&app.theme);
+                    let widths: Vec<f32> = if popped { (704..=1040).step_by(12).chain([998, 1300, 1900]).map(|w| w as f32).collect() } else { vec![344.0, 360.0, 404.0, 420.0, 600.0] };
+                    for width in widths {
+                        w.size = (width, 900.0);
+                        for page in [PopPage::Colours, PopPage::Shapes, PopPage::Wallpaper].into_iter().take(if popped { 3 } else { 1 }) {
+                            w.pop_page = page;
+                            w.layout(&app);
+                            assert!(w.rows.len() > 10 && w.rows.iter().all(|r| r.rect.right() <= width), "{width} {page:?}");
+                            // (As wide as it opens, it keeps its three columns in Glint's own font.)
+                            if width == 998.0 && page != PopPage::Wallpaper && !font.starts_with("Verdana") {
+                                let mut lefts: Vec<i32> = w.blocks.iter().map(|b| b.rect().x as i32).collect();
+                                lefts.sort_unstable();
+                                lefts.dedup();
+                                assert_eq!(lefts.len(), 3, "{font} {n} {page:?}");
+                            }
+                            said.extend(cuts(&mut w, false).into_iter().map(|c| format!("{font} {n} {width} {popped} {page:?}: {c}")));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(said.is_empty(), "{} cut:\n{}", said.len(), said.join("\n"));
     }
 
     #[test]
