@@ -512,7 +512,7 @@ pub fn band(r: &mut Renderer, theme: &Theme, rect: Rect, glass: Rect, active: bo
     }
 }
 
-/// A text box on the toolbar (the address, the filter): 98 / 2000's sunken white box, XP's thin
+/// A text box on the toolbar (the address, the search bar): 98 / 2000's sunken white box, XP's thin
 /// blue edge, 7's glass box with its dark top edge (brighter under the mouse).
 pub fn field(r: &mut Renderer, theme: &Theme, rect: Rect, hot: bool) {
     let paint = theme.input_paint;
@@ -785,7 +785,7 @@ fn title_case(word: &str) -> String {
     chars.next().map_or_else(String::new, |f| f.to_uppercase().chain(chars).collect())
 }
 
-/// The filter box's magnifier in the era's style, 16 DIPs, centred on `m`.
+/// The search bar's magnifier in the era's style, 16 DIPs, centred on `m`.
 pub fn magnifier(r: &mut Renderer, theme: &Theme, m: Point, active: bool) {
     let at = Rect::new(m.x - 8.0, m.y - 8.0, 16.0, 16.0);
     let p = &Pen::over(r, at, 16.0);

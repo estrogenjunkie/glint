@@ -151,7 +151,7 @@ pub fn init(hwnd: HWND) {
 
 /// Matches the bits Windows still draws (the 1-pixel border, menus) to the skin: light or dark.
 /// Skins of 98 / 2000 get square corners, as those windows had; the skin's menu colours (if any)
-/// go to the menus Glint draws itself (oldmenu.rs).
+/// go to the menus Glint draws itself (skinmenu.rs).
 pub fn apply_theme(hwnd: HWND, theme: &Theme) {
     let dark = BOOL::from(theme.dark);
     // 98 / 2000 draw their own frame (`paint_classic_border`): no line of Windows 11's round it
@@ -170,7 +170,7 @@ pub fn apply_theme(hwnd: HWND, theme: &Theme) {
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as *const _, 4);
     }
     dark_menus(theme.menus_dark);
-    crate::oldmenu::set_style(theme);
+    crate::skinmenu::set_style(theme);
     crate::render::set_text_aliased(theme.era.classic());
 }
 

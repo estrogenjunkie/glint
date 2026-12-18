@@ -339,7 +339,7 @@ pub enum Command {
     /// Show only items whose name matches this (folder.rs `NameFilter`: several words, or a pattern
     /// like `*.pdf`). "" shows all. With Subfolders on, the subfolders are searched too.
     SetFilter(String),
-    /// The "Subfolders" switch next to the filter (Ctrl+Shift+F): the filter searches subfolders.
+    /// The "Subfolders" switch next to the search bar (Ctrl+Shift+F): the filter searches subfolders.
     ToggleSubfolders,
     /// A search result's folder opens, with it selected ("Open file location").
     OpenFileLocation,
@@ -356,7 +356,7 @@ pub enum Command {
     /// Close the Space preview (its × button, Esc).
     ClosePreview,
     /// The splitter between the list and the details panel or preview was dragged: the pane's new
-    /// width in DIPs (0: back to the standard width). Handled by the window (side.rs).
+    /// width in DIPs (0: back to the standard width). Handled by the window (rightpane.rs).
     SideWidth(f32),
     /// Show or hide the status bar (the Settings window's "Show the status bar"). Handled by the
     /// window.
@@ -379,14 +379,14 @@ pub enum Command {
     /// Open Settings at this page with the keyboard on the row with this title (found with the
     /// command box).
     OpenSetting(usize, String),
-    /// Open the skin customiser (Settings > Appearance > CUSTOMISE…), or bring it to the front.
+    /// Open the Skins window (Settings > Appearance > EDIT SKINS…), or bring it to the front.
     /// Handled by the window.
     OpenSkinEditor,
     /// Close the Settings window (the × on its tab, when it opens as a tab).
     CloseSettings,
     /// Switch the path bar to typing (Ctrl+L, F4). Handled by the toolbar's `begin_path_edit`.
     EditPath,
-    /// Put the cursor in the filter box (Ctrl+F). Handled by the toolbar's `focus_filter`.
+    /// Put the cursor in the search bar (Ctrl+F). Handled by the toolbar's `focus_filter`.
     FocusFilter,
     Minimize,
     ToggleMaximize,

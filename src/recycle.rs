@@ -24,7 +24,7 @@
 //! (SHChangeNotifyRegister) on a thread of its own that sleeps in GetMessage, so nothing polls.
 //!
 //! For testing, `GLINT_TEST_BIN=<folder>` makes Glint use a pretend bin: the `$R…` / `$I…` pairs in
-//! that folder (in the Windows 10 format, as `info_bytes` in the tests writes them), instead of the
+//! that folder (in the Windows 10 format, as fastbin.rs `info_bytes` writes them), instead of the
 //! real one.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
@@ -416,19 +416,6 @@ pub fn parse_info(b: &[u8]) -> Option<Info> {
     (!original.is_empty()).then_some(Info { original, size, deleted })
 }
 
-/// An `$I…` file in the Windows 10/11 format (the tests make pretend bins with it).
-#[cfg(test)]
-pub fn info_bytes(original: &str, size: u64, deleted: u64) -> Vec<u8> {
-    let path: Vec<u16> = original.encode_utf16().chain([0]).collect();
-    let mut out = Vec::with_capacity(28 + path.len() * 2);
-    out.extend(2u64.to_le_bytes());
-    out.extend(size.to_le_bytes());
-    out.extend(deleted.to_le_bytes());
-    out.extend((path.len() as u32).to_le_bytes());
-    out.extend(path.iter().flat_map(|u| u.to_le_bytes()));
-    out
-}
-
 // ---------------------------------------------------------------- what can be touched
 
 /// Whether `path` is something Glint may move out of or delete from the bin: a `$R…` / `$I…` item
@@ -700,7 +687,7 @@ fn restore_one(real: &str, original: &str) -> Result<String, String> {
         let target = join(&dir, &free);
         match move_item(real, &target, is_dir) {
             Ok(()) => return Ok(target),
-            Err(80 | 183) => continue, // ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS
+            Err(80 | 183) => {} // ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS: the next number
             Err(code) => return Err(fileops::explain(windows::core::HRESULT::from_win32(code))),
         }
     }
@@ -1017,6 +1004,7 @@ fn watch_thread(on_change: impl Fn()) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fastbin::info_bytes;
     use crate::folder;
 
     /// Ctrl+Z of a delete picks, for each path, what the old search over the whole bin picked: the

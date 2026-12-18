@@ -1,5 +1,5 @@
 //! The toolbar under the title bar: the sidebar switch; back, forward, up and refresh; the path bar
-//! (pathbar.rs); the filter box; the SORT, VIEW and SETTINGS word buttons. A line in the skin's
+//! (pathbar.rs); the search bar; the SORT, VIEW and SETTINGS word buttons. A line in the skin's
 //! colour runs along its bottom (2 DIPs of red in AMD Radeon).
 //!
 //! - Nav buttons draw their arrows as vector shapes (no icon font needed) and grey out when there
@@ -8,7 +8,7 @@
 //!   hidden earlier steps, right-click to copy or edit it. Clicking the empty part, double-clicking,
 //!   Ctrl+L or F4 switch to typing: a real Win32 text box (textbox.rs) with Windows' own folder
 //!   suggestions; Enter goes there, Esc cancels.
-//! - The filter box filters the list live as you type (several words, or a pattern like `*.pdf`;
+//! - The search bar filters the list live as you type (several words, or a pattern like `*.pdf`;
 //!   the first match is selected and Enter opens it, Down goes to the list); Esc or its × clears
 //!   it. The switch at its right end (Ctrl+Shift+F) makes it search the subfolders too (search.rs).
 //! - SORT, VIEW and SETTINGS are word buttons in the skin's shape - slanted in AMD Radeon where
@@ -107,10 +107,10 @@ const ICON_ONLY_W: f32 = 36.0;
 const ICON_ROOM: f32 = 20.0;
 /// The space between two word buttons, measured across (between their parallel sides).
 const WORD_GAP: f32 = 6.0;
-/// Room for the magnifier on the left of the filter box, and for its × on the right.
+/// Room for the magnifier on the left of the search bar, and for its × on the right.
 const FILTER_ICON_W: f32 = 28.0;
 const FILTER_CLEAR_W: f32 = 26.0;
-/// The Subfolders switch at the right end of the filter box.
+/// The Subfolders switch at the right end of the search bar.
 const SUBFOLDERS_W: f32 = 26.0;
 /// 2000 and XP: the word "Address" before the path, and the Go button after it.
 const ADDRESS_W: f32 = 54.0;
@@ -183,10 +183,10 @@ pub struct Toolbar {
     filter_box: TextBox,
     /// Windows' folder suggestions are switched on for the path box the first time it is used.
     autocomplete: bool,
-    /// The filter text the box shows, to notice when the tab's filter changes under us.
+    /// The search text the box shows, to notice when the tab's filter changes under us.
     shown_filter: String,
     shown_tab: u64,
-    /// The filter box's grey hint as it reads now (`search_hint`).
+    /// The search bar's grey hint as it reads now (`search_hint`).
     hint: &'static str,
     /// The paths behind the items of the last "…" popup (item id - 1).
     menu_paths: Vec<String>,
@@ -201,7 +201,7 @@ pub struct Toolbar {
     lean: f32,
     line_w: f32,
     /// What SORT, VIEW and SETTINGS show (`toolbar-buttons`), their words in capitals
-    /// (`button-capitals`), and the filter box's width when the skin fixes it (`filter-width`).
+    /// (`button-capitals`), and the search bar's width when the skin fixes it (`filter-width`).
     buttons: ToolButtons,
     /// An older Windows' toolbar: what the skin's toolbar-buttons asks for (None: the era's own look).
     era_show: Option<ToolButtons>,
@@ -285,7 +285,7 @@ impl Toolbar {
         Effect::Redraw
     }
 
-    /// Put the cursor in the filter box (Ctrl+F).
+    /// Put the cursor in the search bar (Ctrl+F).
     pub fn focus_filter(&mut self, _ctx: &Ctx, _app: &mut AppState) -> Effect {
         // (Hidden while see-through over a wallpaper: it shows to be typed in.)
         let was_hidden = !self.filter_box.is_visible();
@@ -412,7 +412,7 @@ impl Toolbar {
         }
     }
 
-    /// The filter box gets narrower when the window does, so the path keeps some room.
+    /// The search bar gets narrower when the window does, so the path keeps some room.
     fn filter_w(&self) -> f32 {
         if let Some(w) = self.filter_fixed {
             return w;
@@ -436,7 +436,7 @@ impl Toolbar {
         let view = Rect::new(settings.x + self.lean - WORD_GAP - view_w, iy, view_w, size::INPUT_H);
         let sort = Rect::new(view.x + self.lean - WORD_GAP - sort_w, iy, sort_w, size::INPUT_H);
         let filter = Rect::new(sort.x - 8.0 - self.filter_w(), iy, self.filter_w(), size::INPUT_H);
-        // The address takes what is left between the buttons and the filter. 7 has Refresh at its
+        // The address takes what is left between the buttons and the search bar. 7 has Refresh at its
         // right end instead of among the buttons; 2000 and XP put "Address" before it and Go after.
         let seven = self.era == Era::Win7;
         let band_era = matches!(self.era, Era::Win98 | Era::Win2000 | Era::Xp);
@@ -476,7 +476,7 @@ impl Toolbar {
         }
     }
 
-    /// Where the filter's text box sits: between the magnifier and the × (and the switch).
+    /// Where the search bar's text box sits: between the magnifier and the × (and the switch).
     fn filter_edit_rect(&self) -> Rect {
         let f = self.rect_of(Part::Filter);
         Rect::new(f.x + FILTER_ICON_W, f.y, (f.w - FILTER_ICON_W - FILTER_CLEAR_W - SUBFOLDERS_W).max(10.0), f.h)
@@ -689,11 +689,6 @@ impl Toolbar {
         r.polyline(&ring, 1.2, color);
         let d = rad * std::f32::consts::FRAC_1_SQRT_2;
         r.line(Point::new(cx + d + 0.6, cy + d + 0.6), Point::new(c.x + 5.5, c.y + 5.5), 1.5, color);
-    }
-
-    fn paint_cross(r: &mut Renderer, c: Point, half: f32, width: f32, color: Color) {
-        r.line(Point::new(c.x - half, c.y - half), Point::new(c.x + half, c.y + half), width, color);
-        r.line(Point::new(c.x + half, c.y - half), Point::new(c.x - half, c.y + half), width, color);
     }
 
     // ------------------------------------------------------------ menus
@@ -943,7 +938,7 @@ impl Toolbar {
         let mouse = self.mouse.filter(|_| path_hot);
         self.path.paint(r, theme, app, self.path_box.is_visible(), mouse);
 
-        // The filter: the era's box, its magnifier, and × while filtering.
+        // The search bar: the era's box, its magnifier, and × while filtering.
         let f = self.rect_of(Part::Filter);
         retrotool::field(r, theme, f.center(f.w, ERA_FIELD_H), self.hover == Some(Part::Filter));
         if !self.filter_typing(theme) {
@@ -954,7 +949,7 @@ impl Toolbar {
         if filtering {
             let x = self.rect_of(Part::FilterClear);
             let hot = self.hover == Some(Part::FilterClear);
-            Self::paint_cross(r, Point::new(x.x + x.w / 2.0, x.y + x.h / 2.0), 3.5, 1.2, if hot { theme.text } else { theme.muted });
+            crate::kit::cross(r, Point::new(x.x + x.w / 2.0, x.y + x.h / 2.0), 3.5, 1.2, if hot { theme.text } else { theme.muted });
         }
         let sub = self.rect_of(Part::Subfolders);
         let color = if app.tab().path.is_empty() {
@@ -1070,7 +1065,7 @@ impl Component for Toolbar {
         let mouse = self.mouse.filter(|_| self.hover == Some(Part::Path));
         self.path.paint(r, theme, app, self.path_box.is_visible(), mouse);
 
-        // Filter: magnifier, the text box (a child window drawn by Windows), and × while filtering.
+        // The search bar: magnifier, the text box (a child window drawn by Windows), and × while filtering.
         let f = self.rect_of(Part::Filter);
         let typing = self.filter_typing(theme);
         fill_field(r, theme, f, typing);
@@ -1087,7 +1082,7 @@ impl Component for Toolbar {
                 crate::pathbar::under_box(r, theme, x.center(20.0, 20.0), 0.0, &theme.button_hover.into());
                 fill_box(r, theme, x.center(20.0, 20.0), 0.0, theme.button_hover);
             }
-            Self::paint_cross(r, Point::new(x.x + x.w / 2.0, x.y + x.h / 2.0), 3.5, 1.2, if hot { theme.text } else { theme.muted });
+            crate::kit::cross(r, Point::new(x.x + x.w / 2.0, x.y + x.h / 2.0), 3.5, 1.2, if hot { theme.text } else { theme.muted });
         }
         // The Subfolders switch: red while on, grey (and doing nothing but saying why) in This PC.
         let sub = self.rect_of(Part::Subfolders);

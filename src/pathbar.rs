@@ -635,7 +635,7 @@ fn paint_row_now(r: &mut Renderer, theme: &Theme, rect: Rect, selected: bool, fi
     }
 }
 
-/// A text field of the main window (the path, the filter box): the skin's `input` paint, round
+/// A text field of the main window (the path, the search bar): the skin's `input` paint, round
 /// corners in a rounded skin, and its `input-border` edge if it has one. `typing`: Windows' text
 /// box is over it, so it stays solid (that box can't be see-through over the wallpaper).
 pub fn fill_field(r: &mut Renderer, theme: &Theme, rect: Rect, typing: bool) {

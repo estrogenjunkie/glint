@@ -1,7 +1,7 @@
 //! Colour tags: a coloured dot on the files and folders the person marks (right-click > Tag: Red,
 //! Orange, Yellow, Green, Blue or Purple, and Remove tag; menu.rs). The dot shows by the name in
 //! Details, Tree and List and on the tile in the icon views (list.rs calls [`after_name`] and
-//! [`on_tile`]), and the filter box finds them (folder.rs `NameFilter`): `tag:red` keeps the red
+//! [`on_tile`]), and the search bar finds them (folder.rs `NameFilter`): `tag:red` keeps the red
 //! items, `tag:` alone every tagged one, and `tag:red invoice` the red ones with "invoice" in the
 //! name. An item has one tag at most.
 //!
@@ -54,7 +54,7 @@ use crate::ui::{Point, Rect};
 
 /// The file's name, next to settings.json.
 pub const FILE_NAME: &str = "tags.txt";
-/// How a tag is asked for in the filter box: `tag:red`, or `tag:` for any.
+/// How a tag is asked for in the search bar: `tag:red`, or `tag:` for any.
 pub const FILTER_WORD: &str = "tag:";
 /// The lock every Glint window takes to write the file.
 const LOCK_NAME: PCWSTR = w!("Local\\Glint.Tags");
@@ -94,7 +94,7 @@ impl Tag {
         }
     }
 
-    /// Its word in the file, the filter box and the status bar.
+    /// Its word in the file, the search bar and the status bar.
     pub fn word(self) -> &'static str {
         match self {
             Tag::Red => "red",
@@ -207,7 +207,7 @@ thread_local! {
     static SHOWN: std::cell::RefCell<Option<Arc<Map>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The tags as the filter box sees them: the window's own, as they were last changed. (A filter is
+/// The tags as the search bar sees them: the window's own, as they were last changed. (A filter is
 /// made in many places, search threads too, so they're put here rather than handed round.)
 pub fn shown() -> Arc<Map> {
     #[cfg(not(test))]

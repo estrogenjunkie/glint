@@ -1,4 +1,4 @@
-//! Image dimensionss and lengths for the file list's "Image dimensions" and "Duration" columns (both off until
+//! Image dimensions and lengths for the file list's "Image dimensions" and "Duration" columns (both off until
 //! ticked in the column titles' right-click menu, and then only shown where something can have them,
 //! [`here`]): how many pixels wide and tall a picture or a video is, and how long a video or a song
 //! plays. They come from Windows' property system, the

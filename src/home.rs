@@ -524,6 +524,14 @@ fn pin(r: &mut Renderer, c: Point, color: crate::theme::Color) {
     r.line(Point::new(c.x, c.y + 1.0), Point::new(c.x, c.y + 6.0), 1.1, color);
 }
 
+/// A heading's box under the mouse: solid even over a see-through file list.
+fn solid_hover(r: &mut Renderer, theme: &Theme, b: Rect) {
+    let keep = r.fade();
+    r.set_fade(1.0);
+    crate::pathbar::fill_solid(r, theme, b, theme.radius.min(4.0), &theme.hover_paint);
+    r.set_fade(keep);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -748,12 +756,4 @@ mod tests {
         assert_eq!(l.items().count(), 0);
         assert!(l.spot_at(Point::new(PAD + 30.0, l.spots[2].1.y + 5.0)) == Some(Spot::Recent));
     }
-}
-
-/// A heading's box under the mouse: solid even over a see-through file list.
-fn solid_hover(r: &mut Renderer, theme: &Theme, b: Rect) {
-    let keep = r.fade();
-    r.set_fade(1.0);
-    crate::pathbar::fill_solid(r, theme, b, theme.radius.min(4.0), &theme.hover_paint);
-    r.set_fade(keep);
 }

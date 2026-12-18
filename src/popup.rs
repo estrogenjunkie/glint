@@ -75,7 +75,7 @@ pub fn show(owner: HWND, at: POINT, menu: &Menu, default_item: u32, built: Optio
         if default_item != 0 {
             let _ = SetMenuDefaultItem(h, default_item, 0);
         }
-        crate::oldmenu::dress(h, &shared);
+        crate::skinmenu::dress(h, &shared);
         // The colours' dots (Tag ›), on the items the dressing left for Windows to draw.
         let mut dots = Vec::new();
         add_dots(h, &menu.items, GetDpiForWindow(owner), &mut dots);
@@ -104,7 +104,7 @@ pub fn show(owner: HWND, at: POINT, menu: &Menu, default_item: u32, built: Optio
 }
 
 /// Puts each item's dot (`MenuItem::dot`: Tag ›'s colours) or picture (`MenuItem::picture`) beside
-/// its words - on the items Windows draws: a skin's own menus (oldmenu.rs) draw their items
+/// its words - on the items Windows draws: a skin's own menus (skinmenu.rs) draw their items
 /// themselves, words only. The pictures go in `made`, to be deleted once the menu is gone.
 ///
 /// # Safety

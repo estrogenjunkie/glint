@@ -1,4 +1,4 @@
-//! The update prompt: "Glint 0.3.1 is ready (you have 0.3.0)", what's new (the changelog's sections
+//! The update prompt: "Glint 26.12.8 is ready (you have 26.12.7)", what's new (the changelog's sections
 //! since the version Glint has, scrolling), and the person's four choices: [SKIP THIS VERSION],
 //! [UPDATE], [LATER], and - quieter, at the bottom left - "Stop checking for updates". A small window of Glint's own, owned by the main window, drawn with kit.rs
 //! in Glint's look (update.rs decides when it shows).

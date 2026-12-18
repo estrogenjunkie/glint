@@ -3,7 +3,7 @@
 //!
 //! `settings.skin` is always the skin on screen: switching light or dark switches it to its light
 //! or dark version (`skin::Library::twin`), so Settings shows what you see. The look is made from
-//! the skin's text again whenever that text changes (the customiser, a file edited in Notepad), and
+//! the skin's text again whenever that text changes (the Skins window, a file edited in Notepad), and
 //! `theme_generation` goes up so the windows follow (window.rs `sync_theme`).
 
 use super::{row_height, AppState};
@@ -41,7 +41,7 @@ impl AppState {
         self.dark == dark
     }
 
-    /// A skin picked (Settings' drop-down, the customiser's list). "Light or dark" follows the
+    /// A skin picked (Settings' drop-down, the Skins window's list). "Light or dark" follows the
     /// pick: picking a light skin means light - unless it's "Same as Windows" and Windows is light
     /// anyway.
     pub fn pick_skin(&mut self, id: &str) {

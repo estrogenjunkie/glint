@@ -2294,7 +2294,7 @@ mod aero {
             _ => {}
         }
         // The drive: a grey box, its light front, a slot, the green light.
-        let (x, y, w, h) = if big { (2.0, 16.0, 28.0, 12.0) } else { (2.0, 16.0, 28.0, 12.0) };
+        let (x, y, w, h) = (2.0, 16.0, 28.0, 12.0);
         c.paint(&round(x, y, w, h, 2.0), &lin((0.0, y), (0.0, y + h), &[(0.0, 0xf4f4f4), (0.45, 0xd9d9d9), (0.5, 0xc8c8c8), (1.0, 0xa9a9a9)]), &flat(0x6e6e6e));
         c.fill(&rect(x + 3.0, y + h * 0.62, w - 10.0, c.hair().max(1.0)), &flat(0x5a5a5a));
         c.fill(&oval(x + w - 4.0, y + h * 0.62, 2.4, 2.0), &flat_a(0x9bf29b, 0.7));

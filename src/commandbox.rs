@@ -6,7 +6,7 @@
 //! first letters work too ("sv" finds Split view). Text that looks like a path offers "Go to" first;
 //! a pattern with `*` or `?`, or a colour tag (`tag:red`), offers "Select" first (`*.pdf` selects
 //! every PDF here, and the other files stay in view); other text ends with "Search for … here",
-//! which puts it in the filter. "?" or "help" shows the guide instead: every command with what it
+//! which puts it in the search bar. "?" or "help" shows the guide instead: every command with what it
 //! does in a few plain words, by group, A to Z in each (`guide`); it scrolls, and a row still runs.
 //!
 //! While the box is open the window hands it the mouse and the keys (window.rs):
@@ -62,7 +62,7 @@ pub enum Action {
     FolderSizes(bool),
     /// Rename the selected items all at once (needs two or more).
     RenameMany,
-    /// Put this text in the filter, with the cursor there.
+    /// Put this text in the search bar, with the cursor there.
     Search(String),
     /// Select the items here whose names match this pattern (`*.pdf`), and only those.
     SelectPattern(String),

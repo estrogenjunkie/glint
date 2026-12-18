@@ -203,7 +203,8 @@ pub struct Clock {
 /// The rules local time follows.
 #[derive(Clone, Copy, Debug)]
 pub enum Zone {
-    /// Always `Clock::offset`.
+    /// Always `Clock::offset` (tests).
+    #[cfg(test)]
     Fixed,
     /// This computer's time zone, with the daylight saving rule for each time's own date (as the
     /// Date column shows it, folder.rs `local_time`).
@@ -273,6 +274,7 @@ impl Clock {
     /// Local time minus UTC at `t`.
     fn offset_at(&self, t: u64) -> i64 {
         match &self.zone {
+            #[cfg(test)]
             Zone::Fixed => self.offset,
             #[cfg(test)]
             Zone::Given(z) => offset_at(t, Some(z)).unwrap_or(self.offset),

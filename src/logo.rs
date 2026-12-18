@@ -1,5 +1,5 @@
 //! The logo at the left of every title bar (the main window's, and those of Settings, the skin
-//! customiser and the update prompt): the word "glint" in chrome, with a sparkle as the dot on the
+//! Skins window and the update prompt): the word "glint" in chrome, with a sparkle as the dot on the
 //! i (res/logo), or the same in capitals, "GLiNT" (the "Logo" setting's GLiNT; a little wider). It
 //! is a picture, not text: one PNG per display scale, 100 % to 300 %, each in a version for dark
 //! skins and one for light skins (the sparkle is blue there, so it doesn't vanish on white), all

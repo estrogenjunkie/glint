@@ -1362,6 +1362,48 @@ fn box_line(line: &[u16], n: usize, radius: usize, wrap: bool, mut put: impl FnM
     }
 }
 
+/// A small uncompressed TIFF (`w` x `h`, `rgb` row by row, top-down as stored) with EXIF
+/// `orientation`, for tests.
+#[cfg(test)]
+pub(crate) fn tiff_for_tests(w: u16, h: u16, orientation: u16, rgb: &[[u8; 3]]) -> Vec<u8> {
+    let entries: [(u16, u16, u32); 10] = [
+        (256, 3, u32::from(w)),
+        (257, 3, u32::from(h)),
+        (258, 3, 134), // bits per sample: three numbers, kept after the list
+        (259, 3, 1),
+        (262, 3, 2),
+        (273, 4, 140),
+        (274, 3, u32::from(orientation)),
+        (277, 3, 3),
+        (278, 3, u32::from(h)),
+        (279, 4, rgb.len() as u32 * 3),
+    ];
+    let mut b = Vec::new();
+    b.extend_from_slice(b"II*\0");
+    b.extend_from_slice(&8u32.to_le_bytes());
+    b.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for (tag, kind, value) in entries {
+        b.extend_from_slice(&tag.to_le_bytes());
+        b.extend_from_slice(&kind.to_le_bytes());
+        b.extend_from_slice(&(if tag == 258 { 3u32 } else { 1 }).to_le_bytes());
+        if kind == 3 && tag != 258 {
+            b.extend_from_slice(&(value as u16).to_le_bytes());
+            b.extend_from_slice(&[0, 0]);
+        } else {
+            b.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    b.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(b.len(), 134);
+    for _ in 0..3 {
+        b.extend_from_slice(&8u16.to_le_bytes());
+    }
+    for p in rgb {
+        b.extend_from_slice(p);
+    }
+    b
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1817,46 +1859,4 @@ mod tests {
         assert!(!covers(Some((1920, 1080)), Some((2560, 1440))) && !covers(Some((1920, 1080)), Some((1080, 1920))));
     }
 
-}
-
-/// A small uncompressed TIFF (`w` x `h`, `rgb` row by row, top-down as stored) with EXIF
-/// `orientation`, for tests.
-#[cfg(test)]
-pub(crate) fn tiff_for_tests(w: u16, h: u16, orientation: u16, rgb: &[[u8; 3]]) -> Vec<u8> {
-    let entries: [(u16, u16, u32); 10] = [
-        (256, 3, u32::from(w)),
-        (257, 3, u32::from(h)),
-        (258, 3, 134), // bits per sample: three numbers, kept after the list
-        (259, 3, 1),
-        (262, 3, 2),
-        (273, 4, 140),
-        (274, 3, u32::from(orientation)),
-        (277, 3, 3),
-        (278, 3, u32::from(h)),
-        (279, 4, rgb.len() as u32 * 3),
-    ];
-    let mut b = Vec::new();
-    b.extend_from_slice(b"II*\0");
-    b.extend_from_slice(&8u32.to_le_bytes());
-    b.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-    for (tag, kind, value) in entries {
-        b.extend_from_slice(&tag.to_le_bytes());
-        b.extend_from_slice(&kind.to_le_bytes());
-        b.extend_from_slice(&(if tag == 258 { 3u32 } else { 1 }).to_le_bytes());
-        if kind == 3 && tag != 258 {
-            b.extend_from_slice(&(value as u16).to_le_bytes());
-            b.extend_from_slice(&[0, 0]);
-        } else {
-            b.extend_from_slice(&value.to_le_bytes());
-        }
-    }
-    b.extend_from_slice(&0u32.to_le_bytes());
-    assert_eq!(b.len(), 134);
-    for _ in 0..3 {
-        b.extend_from_slice(&8u16.to_le_bytes());
-    }
-    for p in rgb {
-        b.extend_from_slice(p);
-    }
-    b
 }

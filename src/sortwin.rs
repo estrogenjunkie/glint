@@ -1,5 +1,5 @@
 //! Folder rules, the editor for the custom sort order and folders' views (SORT > Edit folder
-//! rules…, Settings > Files and folders > EDIT…):
+//! rules…, Settings > Files > Sort rules > EDIT…):
 //! a window of Glint's own, drawn in the Settings window's style (kit.rs). It opens on its own, in
 //! the middle of the screen and wide enough for its longest line; it moves and resizes like
 //! Settings, and is remembered where it was left ("SortBounds"). DOCK in its title bar puts it
@@ -29,7 +29,7 @@
 //!   it shows the result.
 //!
 //! Every change is used a moment after typing stops (APPLY_TIMER): every open tab, and
-//! settings.json ("SortRecipe"). Like the skin customiser, its state lives in the main window's
+//! settings.json ("SortRecipe"). Like the Skins window, its state lives in the main window's
 //! state and its messages go through the main window's guard; menus, showing and closing come back
 //! as a [`Job`].
 
@@ -649,8 +649,8 @@ pub fn run_job(hwnd: HWND, scale: f32, job: Job, show_menu: fn(HWND, &Menu, f32)
 /// The window procedure: the rest goes to the state, which the main window keeps, through its
 /// guard (window::sorting::sort_message).
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // The skin's own menus (oldmenu.rs).
-    if let Some(r) = crate::oldmenu::handle(hwnd, msg, wparam, lparam) {
+    // The skin's own menus (skinmenu.rs).
+    if let Some(r) = crate::skinmenu::handle(hwnd, msg, wparam, lparam) {
         return r;
     }
     match msg {

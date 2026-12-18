@@ -510,7 +510,7 @@ pub struct Theme {
     /// The sidebar, and the status bar.
     pub sidebar: Color,
     pub statusbar: Color,
-    /// Text boxes (path, filter).
+    /// Text boxes (path box, search bar).
     pub input: Color,
     /// Word buttons (SORT, SETTINGS) and the current step of the path.
     pub chip: Color,
@@ -600,7 +600,7 @@ pub struct Theme {
     pub panel_paint: Paint,
     pub sidebar_paint: Paint,
     pub statusbar_paint: Paint,
-    /// `input`: the path and filter boxes (Glint's own windows' text boxes too).
+    /// `input`: the path box and the search bar (Glint's own windows' text boxes too).
     pub input_paint: Paint,
     /// `chip` and `chip_hover`: the skin's `button` and `button-hover` (with `buttons: liquid`,
     /// the glass of the toolbar's marbles and capsules).
@@ -648,7 +648,7 @@ pub struct Theme {
     /// other columns of a selected row (`text` unless the skin sets `selection-text`).
     pub selection_text: Color,
     pub selection_details: Color,
-    /// The edge of the path and filter boxes (clear: none).
+    /// The edge of the path box and the search bar (clear: none).
     pub input_border: Color,
     /// Words and signs on buttons (SORT, VIEW, SETTINGS; with `buttons: liquid`, the toolbar's
     /// signs too).
@@ -674,7 +674,7 @@ pub struct Theme {
     /// How thick the scrollbars' thumbs are, in DIPs (6 = `size::SCROLLBAR_W`).
     pub scrollbar_w: f32,
     /// Windows 2000's 3D edges (`bevels: true`): raised caption buttons, tabs and word buttons,
-    /// sunken path and filter boxes, toolbar buttons that rise under the mouse.
+    /// sunken path box and search bar, toolbar buttons that rise under the mouse.
     pub bevels: bool,
     /// Back and forward as round glass buttons of their own (XP's green, Windows 7's blue); clear
     /// for the usual signs.
@@ -992,7 +992,7 @@ impl Theme {
         }
     }
 
-    /// The corners of the path and filter boxes, `h` high: the skin's `box-radius`, else the
+    /// The corners of the path box and the search bar, `h` high: the skin's `box-radius`, else the
     /// shape's.
     pub fn box_corner(&self, h: f32) -> f32 {
         match self.parts.get(P::BoxRadius) {

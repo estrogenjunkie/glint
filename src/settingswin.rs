@@ -1,7 +1,7 @@
 //! The Settings window (Ctrl+, or the SETTINGS button): a small window of its own, owned by the
 //! main window and drawn by Glint like everything else. Its four pages (General, Look, Files, Keys)
 //! are tabs along the top or a list down the left, with a search box above them and a line at the
-//! bottom (Glint's version, Report a bug, RESET PAGE). A change applies at once and is saved like
+//! bottom (Glint's version, Report a bug, RESET THIS PAGE). A change applies at once and is saved like
 //! any other choice; the window stays open while Glint is used, so every change shows behind it.
 //!
 //! How it looks is the person's choice too (Appearance > Settings window, `settings.rs`):
@@ -12,7 +12,7 @@
 //!   choice spelled out with round buttons under it and no boxes.
 //! - **Show**: everything, or the everyday settings with "More settings" for the rest.
 //! - **Skins as**: a drop-down, or little tiles in each skin's colours.
-//! - The search box, a dot by each setting that isn't at its default, RESET PAGE, and reopening on
+//! - The search box, a dot by each setting that isn't at its default, RESET THIS PAGE, and reopening on
 //!   the page used last can each be switched off.
 //!
 //! Settings that aren't in this version yet are hidden until they work.
@@ -116,7 +116,7 @@ const FLOAT_LIST_W: f32 = 540.0;
 /// The search box, and the space round it.
 const SEARCH_H: f32 = 26.0;
 const SEARCH_PAD: f32 = 8.0;
-/// The line at the bottom (version, Report a bug, RESET PAGE).
+/// The line at the bottom (version, Report a bug, RESET THIS PAGE).
 const FOOT_H: f32 = 36.0;
 /// The page's margins round the groups.
 const PAD_X: f32 = 14.0;
@@ -250,7 +250,7 @@ const TITLE_FONT: f32 = 12.0;
 const WM_APP_BG: u32 = WM_APP + 50;
 /// Tab pressed in the text box (its own subclass tells the window; see `tab_proc`).
 const WM_APP_TAB: u32 = WM_APP + 51;
-/// CLEAR and RESET PAGE must be pressed a second time within this many seconds.
+/// CLEAR and RESET THIS PAGE must be pressed a second time within this many seconds.
 const CLEAR_CONFIRM_SECONDS: f64 = 8.0;
 /// Trying to draw again after the graphics card refused a frame.
 const RETRY_TIMER: usize = 1;
@@ -345,7 +345,7 @@ enum Spot {
     Ctl(usize, Part),
     /// "More settings" / "Fewer settings" at the end of a page.
     More,
-    /// RESET PAGE at the bottom.
+    /// RESET THIS PAGE at the bottom.
     Reset,
 }
 
@@ -522,7 +522,7 @@ pub struct SettingsWindow {
     page: usize,
     /// The window's own choices, as of the last layout.
     style: Style,
-    /// Every setting at its default (for the dots, and RESET PAGE).
+    /// Every setting at its default (for the dots, and RESET THIS PAGE).
     defaults: Map<String, Value>,
     blocks: Vec<Block>,
     rows: Vec<Placed>,
@@ -550,13 +550,13 @@ pub struct SettingsWindow {
     query: String,
     /// "More settings" was pressed: the whole of every page shows, while Settings shows the basics.
     show_more: bool,
-    /// RESET PAGE was pressed once at this time and waits for a second press.
+    /// RESET THIS PAGE was pressed once at this time and waits for a second press.
     reset_asked_at: Option<f64>,
     /// The shortcut whose button was pressed: it waits for the new keys (its name in keymap.rs).
     waiting: Option<&'static str>,
     /// Why the last keys pressed for that shortcut weren't taken: shown under it.
     shortcut_said: Option<(&'static str, String)>,
-    /// The line at the bottom: Report a bug, and RESET PAGE (window coordinates).
+    /// The line at the bottom: Report a bug, and RESET THIS PAGE (window coordinates).
     bug_at: Option<Rect>,
     reset_at: Option<Rect>,
     /// Each skin's colours for its tile (background, panel, accent, text), by id, as of the
@@ -590,7 +590,7 @@ pub struct SettingsWindow {
     /// otherwise reach the menu and close it again).
     act_on_char: Option<(usize, Part)>,
     /// The skins for the Skin drop-down (id, name, its line about itself), as of the library's
-    /// generation (skin.rs): a skin added or renamed in the customiser shows at once.
+    /// generation (skin.rs): a skin added or renamed in the Skins window shows at once.
     skins: Vec<(String, String, String)>,
     skins_generation: u64,
     /// Where the window opens and stays ("Settings opens").
@@ -934,8 +934,8 @@ unsafe extern "system" fn tab_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 /// The window procedure. Messages that need no state are answered here; the rest go to the state,
 /// which the main window keeps, through its guard (window::settings_message).
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // The skin's own menus (oldmenu.rs).
-    if let Some(r) = crate::oldmenu::handle(hwnd, msg, wparam, lparam) {
+    // The skin's own menus (skinmenu.rs).
+    if let Some(r) = crate::skinmenu::handle(hwnd, msg, wparam, lparam) {
         return r;
     }
     match msg {
@@ -1534,9 +1534,7 @@ impl SettingsWindow {
             let (left, w) = if boxed {
                 y += GROUP_PAD + 2.0;
                 (x0 + GROUP_PAD, card_w - 2.0 * GROUP_PAD)
-            } else if boxes {
-                (x0, card_w)
-            } else if title.is_empty() {
+            } else if boxes || title.is_empty() {
                 (x0, card_w)
             } else {
                 blocks.push(Block::Heading(Rect::new(x0, y, card_w, HEADING_H), title.clone()));
@@ -1616,7 +1614,7 @@ impl SettingsWindow {
         }
     }
 
-    /// The line at the bottom: Report a bug after the version, RESET PAGE on the right (not while
+    /// The line at the bottom: Report a bug after the version, RESET THIS PAGE on the right (not while
     /// searching: there's no one page then).
     fn layout_foot(&mut self) {
         let foot = self.foot_rect();
@@ -1666,7 +1664,7 @@ impl SettingsWindow {
             self.no_twin = no_twin;
             self.layout_dirty = true;
         }
-        // RESET PAGE goes back to its own words once the time to press it again is up.
+        // RESET THIS PAGE goes back to its own words once the time to press it again is up.
         if self.reset_asked_at.is_some_and(|t| self.now() - t >= CLEAR_CONFIRM_SECONDS) {
             self.reset_asked_at = None;
             self.layout_dirty = true;
@@ -1810,7 +1808,7 @@ impl SettingsWindow {
     }
 
     /// The line at the bottom: the version, Report a bug, Discord (coming soon) where there's room,
-    /// and RESET PAGE.
+    /// and RESET THIS PAGE.
     fn paint_foot(&mut self, theme: &Theme) {
         let foot = self.foot_rect();
         let r = &mut self.renderer;
@@ -2643,7 +2641,7 @@ impl SettingsWindow {
         Vec::new()
     }
 
-    /// RESET PAGE: every setting on the page back to its default - once it's pressed a second
+    /// RESET THIS PAGE: every setting on the page back to its default - once it's pressed a second
     /// time (the first press asks for that). What Windows keeps ("@" names) stays as it is.
     fn reset_page(&mut self, app: &mut AppState) -> Vec<Ask> {
         let now = self.now();
@@ -2729,7 +2727,7 @@ impl SettingsWindow {
                 }
                 self.layout_dirty = true;
             }
-            // The skin customiser (skinwin.rs), a window of its own.
+            // The Skins window (skinwin.rs), a window of its own.
             Act::SkinEditor => return vec![Ask::Command(Command::OpenSkinEditor)],
             // Look for a new version now (the main window does it; the row says how it went).
             Act::Update => {
@@ -3135,8 +3133,6 @@ const WAITING: &str = "Press the new shortcut\u{2026}";
 const RESET_ONE: &str = "RESET";
 /// The keys a shortcut's button is at least as wide as.
 const KEYS_SPAN: &str = "Ctrl+Shift+Tab";
-/// At the bottom: there's no OK or Apply.
-
 /// Whether a row is something searched for (`query`, in small letters): its title, its note, its
 /// choices, what a shortcut does, or its group's heading.
 fn row_matches(row: &Row, heading: &str, query: &str) -> bool {

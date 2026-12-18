@@ -1089,7 +1089,7 @@ mod tests {
         let mut settings = crate::settings::Settings::default();
         settings.shortcuts = saved(&[("NewTab", "Ctrl+K"), ("Refresh", "Ctrl+F9")]);
         let app = crate::app::AppState::for_tests(settings);
-        let items = crate::palette::actions(&app);
+        let items = crate::commandbox::actions(&app);
         let keys_of = |name: &str| items.iter().find(|i| i.name == name).map(|i| i.keys);
         assert_eq!(keys_of("New tab"), Some("Ctrl+K"));
         assert_eq!(keys_of("Close tab"), Some("Ctrl+W"), "unchanged");

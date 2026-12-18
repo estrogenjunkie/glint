@@ -101,7 +101,7 @@ pub struct Tab {
     pub anchor: Option<usize>,
     pub sort: SortKey,
     pub descending: bool,
-    /// What the filter box holds: only names it matches are shown (folder.rs `NameFilter`: several
+    /// What the search bar holds: only names it matches are shown (folder.rs `NameFilter`: several
     /// words, or a pattern like `*.pdf`).
     pub filter: String,
     /// Show hidden items / protected operating-system files too, and keep folders above files (the
@@ -659,7 +659,7 @@ pub struct AppState {
     /// temporary folder they were taken out to): dropped in the same archive, they're moved within
     /// it (dropping.rs).
     pub drag_from_archive: Option<(String, Vec<String>, String)>,
-    /// The "Subfolders" switch next to the filter (Ctrl+Shift+F): the filter searches the
+    /// The "Subfolders" switch next to the search bar (Ctrl+Shift+F): the filter searches the
     /// subfolders too (search.rs). Not remembered.
     pub subfolders: bool,
     hwnd: Arc<AtomicIsize>,
@@ -2272,7 +2272,7 @@ impl AppState {
 
     // ------------------------------------------------------------ the filter and searching subfolders
 
-    /// The filter box changed: the list shows only what matches, the first match selected (if
+    /// The search bar changed: the list shows only what matches, the first match selected (if
     /// nothing else is). With Subfolders on, the subfolders are searched too
     /// (after a short pause, so each key typed doesn't start a new search).
     pub fn set_filter(&mut self, text: String) {
@@ -2308,7 +2308,7 @@ impl AppState {
             // (Duplicates stay on screen until Esc, or until the tab goes elsewhere.)
             let dupes = t.search.as_ref().is_some_and(|s| s.is_dupes());
             // This PC: every drive is searched (search.rs). Not inside a .zip or .7z.
-            // In This PC, typing in the filter searches every drive straight away (its own list is
+            // In This PC, typing in the search bar searches every drive straight away (its own list is
             // just the drives).
             let typed = !t.filter.trim().is_empty();
             // Words in quotes look inside files: a search of the folder itself, Subfolders or not.
@@ -2318,7 +2318,7 @@ impl AppState {
         })
     }
 
-    /// The Subfolders switch (Ctrl+Shift+F, or its button next to the filter).
+    /// The Subfolders switch (Ctrl+Shift+F, or its button next to the search bar).
     fn toggle_subfolders(&mut self) {
         if recycle::is_bin(&self.tab().path) {
             self.say("Can't search subfolders in the Recycle Bin.");
@@ -3057,7 +3057,7 @@ mod tests {
     #[test]
     fn a_pattern_selects_matching_items_and_hides_nothing() {
         let mut t = tab_with(&["report.pdf", "setup.exe", "Invoice.PDF", "photo.jpg"]);
-        assert_eq!(crate::palette::select_matching(&mut t, "*.pdf"), 2);
+        assert_eq!(crate::commandbox::select_matching(&mut t, "*.pdf"), 2);
         let mut got = selected(&t);
         got.sort();
         assert_eq!(got, vec!["Invoice.PDF", "report.pdf"]);
@@ -3065,7 +3065,7 @@ mod tests {
         assert_eq!(focused(&t), selected(&t).first().copied(), "the cursor is on the first one");
         assert!(t.reveal_focus);
         // A pattern nothing matches leaves nothing selected.
-        assert_eq!(crate::palette::select_matching(&mut t, "IMG_*"), 0);
+        assert_eq!(crate::commandbox::select_matching(&mut t, "IMG_*"), 0);
         assert!(selected(&t).is_empty());
     }
 
@@ -3604,7 +3604,7 @@ mod tests {
         assert_eq!(a.tab().view_mode, ViewMode::Medium);
     }
 
-    // ---- tabs, pinned tabs, tab sets, split view, wheel views (new in 1.0.19)
+    // ---- tabs, pinned tabs, tab sets, split view, wheel views
 
     /// A state with tabs at these folders after the first one (C:\, made for tests).
     fn with_tabs(more: &[&str]) -> AppState {

@@ -932,7 +932,7 @@ fn windows_time(t: &SYSTEMTIME) -> String {
 
 // ---------------------------------------------------------------- the filter
 
-/// What the filter box keeps: with `*` or `?` in it, a wildcard
+/// What the search bar keeps: with `*` or `?` in it, a wildcard
 /// pattern for the whole name ("*.pdf", "report-??.txt"); otherwise every word must be somewhere
 /// in the name, in any order ("tax 2024" finds "2024 Tax return.pdf"). Capitals don't matter.
 /// `tag:red` keeps only the items with that colour tag, `tag:` alone every tagged item (tags.rs),
@@ -1280,6 +1280,13 @@ fn local_midnight(day: i64) -> Option<u64> {
     unsafe { TzSpecificLocalTimeToSystemTime(None, &local, &mut utc).ok()? };
     unsafe { SystemTimeToFileTime(&utc, &mut ft).ok()? };
     Some(((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64)
+}
+
+/// The time now, as a FILETIME.
+pub fn now_filetime() -> u64 {
+    // SAFETY: no arguments; returns the time now.
+    let ft = unsafe { GetSystemTimeAsFileTime() };
+    ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64
 }
 
 /// Today's `day_number`, in local time.

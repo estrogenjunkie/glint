@@ -1,6 +1,6 @@
 //! Build step: bakes res/glint.rc (the app icon, manifest, version info) into glint.exe. The manifest is what
 //! makes Glint sharp on high-DPI screens (per-monitor v2) and gives it the modern (v6) common
-//! controls, which the "Filter" hint in the filter box needs.
+//! controls, which the grey hint in the search bar needs.
 //!
 //! Two toolchains are supported:
 //! - MSVC (what rustup installs on Windows by default): Microsoft's rc.exe from the Windows SDK,

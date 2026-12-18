@@ -239,7 +239,7 @@ fn same_content(paths: Vec<String>, size: u64, buf: &mut Buffers, cancel: &Atomi
         let want = HEAD.min(size as usize);
         match fill(&mut f, &mut buf.a[..want], cancel)? {
             n if n == want => heads.push((hash(&buf.a[..want]), id, path)),
-            _ => continue, // shorter than it was a moment ago
+            _ => {} // shorter than it was a moment ago
         }
     }
     heads.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then_with(|| a.2.to_lowercase().cmp(&b.2.to_lowercase())));

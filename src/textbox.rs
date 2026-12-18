@@ -1,4 +1,4 @@
-//! A text box for typing (the path box, the filter box): a real Win32 EDIT control placed over
+//! A text box for typing (the path box, the search bar): a real Win32 EDIT control placed over
 //! our own drawing, so typing, the caret, selection, copy/paste and input methods all work exactly
 //! like everywhere else in Windows.
 //!
@@ -48,7 +48,7 @@ pub enum TextEventKind {
     Escape,
     /// Focus went elsewhere (a click outside, Alt+Tab).
     LostFocus,
-    /// The down arrow (the filter box sends the keyboard on to the list). The box still handles the
+    /// The down arrow (the search bar sends the keyboard on to the list). The box still handles the
     /// key as usual (Windows' path suggestions use it).
     Down,
     /// Tab (Shift+Tab sends it too): a box in a form of several hands the keyboard on (form.rs).
@@ -359,7 +359,7 @@ impl TextBox {
     /// Window shortcuts typed while this box has the keyboard (Ctrl+Shift+F, Ctrl+T, Ctrl+W, Ctrl+1,
     /// F5... - Ctrl with a key a text box has no use for) go to the window, as if the list had the
     /// keyboard. Editing keys (Ctrl+A, C, V, X, Y,
-    /// Z, the arrows, Delete, Backspace) stay the box's. For the path and filter boxes; not for the
+    /// Z, the arrows, Delete, Backspace) stay the box's. For the path box and the search bar; not for the
     /// name box, where a tab opening would end the renaming.
     pub fn pass_shortcuts(&self) {
         self.add_flag(PASS_SHORTCUTS);
@@ -447,7 +447,7 @@ impl TextBox {
         self.font_scale = scale;
     }
 
-    /// Grey hint text shown while the box is empty ("Filter").
+    /// Grey hint text shown while the box is empty ("Search Home" and the like).
     pub fn set_hint(&self, hint: &str) {
         use windows::Win32::Graphics::Gdi::InvalidateRect;
         let w: Vec<u16> = hint.encode_utf16().chain(std::iter::once(0)).collect();
@@ -725,7 +725,7 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             unsafe { SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))) };
             return LRESULT(0);
         }
-        // The down arrow: told (the filter hands the keyboard to the list), and handled as usual.
+        // The down arrow: told (the search bar hands the keyboard to the list), and handled as usual.
         WM_KEYDOWN if wparam.0 == VK_DOWN.0 as usize => post(TextEventKind::Down),
         // Tab: told (a form moves to its next box). (Ctrl+Tab is a window shortcut, above.)
         WM_KEYDOWN if wparam.0 == VK_TAB.0 as usize => {

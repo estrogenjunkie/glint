@@ -20,12 +20,11 @@ use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, HWND};
 use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::Graphics::Imaging::{
-    GUID_WICPixelFormat32bppPBGRA, IWICBitmapDecoder, IWICBitmapSource, IWICImagingFactory, IWICMetadataQueryReader,
+    GUID_WICPixelFormat32bppPBGRA, IWICBitmapDecoder, IWICBitmapSource, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
 };
-use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToUInt32, PROPVARIANT};
 
-use crate::anim::{delay_ms, disposal_of, Composer, Patch};
+use crate::anim::{delay_ms, disposal_of, number, Composer, Patch};
 use crate::folder::wide_path;
 use crate::shell::{self, ComGuard};
 use crate::thumbs::{self, Picture};
@@ -321,18 +320,6 @@ fn make(wic: &IWICImagingFactory, canvas: &[u8], (sw, sh): (u32, u32), size: (u3
     }
     thumbs::blur_pixels(&mut pixels, tw as usize, th as usize, blur, wrap);
     Picture::new(tw, th, pixels, false)
-}
-
-/// Reads a whole number from a WIC metadata reader (None when it isn't there).
-fn number(reader: &IWICMetadataQueryReader, name: PCWSTR) -> Option<u32> {
-    let mut v = PROPVARIANT::default();
-    // SAFETY: `v` is a valid PROPVARIANT, cleared after use; the name is a static string.
-    unsafe {
-        reader.GetMetadataByName(name, &mut v).ok()?;
-        let n = PropVariantToUInt32(&v).ok();
-        let _ = PropVariantClear(&mut v);
-        n
-    }
 }
 
 #[cfg(test)]

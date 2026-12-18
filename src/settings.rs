@@ -955,16 +955,6 @@ pub enum LogoStyle {
     None,
 }
 
-/// The sidebar group Glint Minimal's icon rail shows: quick | pinned | pc.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RailGroup {
-    #[default]
-    Quick,
-    Pinned,
-    Pc,
-}
-
 /// Where updates come from unless settings.json says otherwise ("UpdateRepo"): Glint's repository
 /// on GitHub, as owner/name.
 pub const UPDATE_REPO: &str = "estrogenjunkie/glint";
@@ -1274,14 +1264,8 @@ pub struct Settings {
     /// 2 Type, 3 Size. Each saved tab has its own.
     pub sort_column: u32,
     pub sort_descending: bool,
-    /// The sidebar's width in DIPs; 0 = the standard width.
-    pub sidebar_width: i32,
-    /// Column widths by position (Name, Date, Type, Size), from older files. Only read, never
-    /// written (ColumnWidthMap took its place).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub column_widths: Option<Vec<f32>>,
-    /// The last one-time settings upgrade step done.
-    pub upgraded: i32,
+    // (Older versions also wrote "SidebarWidth", "ColumnWidths", "Upgraded", "ThemeGuideHidden"
+    // and "RailGroup": nothing read them, so they're left out. A file that has them still reads.)
     /// The sort order editor's guide is shown (GUIDE; hidden at first). (Older versions wrote
     /// "SortGuideHidden", shown at first: it's left out, so everyone starts with it hidden.)
     pub sort_guide_shown: bool,
@@ -1291,16 +1275,12 @@ pub struct Settings {
     pub sort_docked: bool,
     /// Where the sort order editor was last on its own: left, top, width, height in screen pixels.
     pub sort_bounds: Option<[i32; 4]>,
-    /// The skin editor's guide is hidden.
-    pub theme_guide_hidden: bool,
-    /// The group Glint Minimal's icon rail shows: quick | pinned | pc.
-    pub rail_group: RailGroup,
     /// "Logo": box | chrome | caps | none.
     pub logo: LogoStyle,
     /// Where the floating Settings window was left (screen pixels: x, y, width, height). (Before
     /// 1.0.23: SettingsSize and SettingsBounds, for the old ways it opened; they're not read now.)
     pub settings_place: Option<[i32; 4]>,
-    /// The details panel's width in DIPs (dragged at its left edge); 0 = the standard width (side.rs).
+    /// The details panel's width in DIPs (dragged at its left edge); 0 = the standard width (rightpane.rs).
     pub details_width: f32,
     /// The Space preview's width in DIPs; 0 = half of the room next to the sidebar.
     pub preview_width: f32,
@@ -1400,14 +1380,9 @@ impl Default for Settings {
             folder_groups: BTreeMap::new(),
             sort_column: 0,
             sort_descending: false,
-            sidebar_width: 0,
-            column_widths: None,
-            upgraded: 0,
             sort_guide_shown: false,
             sort_docked: false,
             sort_bounds: None,
-            theme_guide_hidden: false,
-            rail_group: RailGroup::Quick,
             logo: LogoStyle::Box,
             settings_place: None,
             details_width: 0.0,
@@ -1689,9 +1664,6 @@ impl Settings {
         }
         if self.skipped_update.as_deref().is_some_and(|v| v.trim().is_empty()) {
             self.skipped_update = None;
-        }
-        if self.sidebar_width < 0 {
-            self.sidebar_width = 0;
         }
         if self.settings_place.is_some_and(|[_, _, w, h]| !((200..=20000).contains(&w) && (150..=20000).contains(&h))) {
             self.settings_place = None;
@@ -2380,7 +2352,6 @@ mod tests {
             ("Tabs", serde_json::json!([])),
             ("ActiveTab", serde_json::json!(0)),
             ("Maximized", serde_json::json!(false)),
-            ("SidebarWidth", serde_json::json!(0)),
             ("ColumnWidthMap", serde_json::json!({})),
             ("SortColumn", serde_json::json!(0)),
             ("SortDescending", serde_json::json!(false)),
@@ -2406,16 +2377,13 @@ mod tests {
             ("ShellItemsInMenu", serde_json::json!(true)),
             ("ShowStatusBar", serde_json::json!(true)),
             ("Skin", serde_json::json!("lilac")),
-            ("Upgraded", serde_json::json!(0)),
             ("CustomSort", serde_json::json!(false)),
             ("CustomViews", serde_json::json!(true)),
             ("SortRecipe", Value::Null),
             ("SortGuideShown", serde_json::json!(false)),
-            ("ThemeGuideHidden", serde_json::json!(false)),
             ("StayRunning", serde_json::json!(true)),
             ("TrayIcon", serde_json::json!(true)),
             ("StartWithWindows", serde_json::json!(false)),
-            ("RailGroup", serde_json::json!("quick")),
             ("Logo", serde_json::json!("box")),
             // New in 0.3.0 (update.rs).
             ("CheckForUpdates", serde_json::json!(true)),
@@ -2426,10 +2394,14 @@ mod tests {
         for (name, value) in old {
             assert_eq!(file.get(name), Some(&value), "{name}");
         }
-        // Bounds and the older ColumnWidths are read, and written only when there is something.
+        // Bounds is read, and written only when there is something.
         let Parsed::Good(s) = parse("{\"ColumnWidths\": [200, 120, 100, 80], \"Bounds\": [1, 2, 300, 400]}") else { panic!() };
-        assert_eq!(s.column_widths.as_deref(), Some(&[200.0, 120.0, 100.0, 80.0][..]));
-        assert!(!Settings::default().to_json().contains("ColumnWidths"));
+        assert_eq!(s.bounds, Some([1, 2, 300, 400]));
+        // Words older versions wrote that nothing read are not written any more.
+        let json = Settings::default().to_json();
+        for gone in ["ColumnWidths", "SidebarWidth", "Upgraded", "ThemeGuideHidden", "RailGroup"] {
+            assert!(!json.contains(gone), "{gone}");
+        }
     }
 
     /// The four old ways Settings opened all open it floating now; the new ones are read back.
@@ -2444,7 +2416,7 @@ mod tests {
         assert!(text.contains("\"SettingsOpens\":\"panel\"") && text.contains("\"SettingsStyle\":\"sentences\""));
         let Parsed::Good(back) = parse(&text) else { panic!() };
         assert_eq!((back.settings_opens, back.settings_pages, back.settings_style, back.settings_skins), (SettingsOpens::Panel, SettingsPages::List, SettingsStyle::Sentences, SettingsSkins::Tiles));
-        // By default: floating, tabs, ticks, everything, a drop-down; search, dots and RESET PAGE on.
+        // By default: floating, tabs, ticks, everything, a drop-down; search, dots and RESET THIS PAGE on.
         let d = Settings::default();
         assert_eq!((d.settings_opens, d.settings_pages, d.settings_style, d.settings_show, d.settings_skins), (SettingsOpens::Floating, SettingsPages::Tabs, SettingsStyle::Ticks, SettingsShow::All, SettingsSkins::List));
         assert!(d.settings_search && d.settings_dots && d.settings_reset && !d.settings_last_page);
@@ -2479,13 +2451,27 @@ mod tests {
         assert!(odd.shortcuts.is_empty());
     }
 
+    /// The five words older versions wrote and nothing read, with any value (even junk), take
+    /// nothing else away from a file.
+    #[test]
+    fn the_dropped_words_take_nothing_away() {
+        for junk in ["0", "-5", "99", "true", "\"pc\"", "\"abc\"", "null", "[200, 120]", "{}"] {
+            let text = format!(
+                "{{\"SidebarWidth\": {junk}, \"Upgraded\": {junk}, \"ThemeGuideHidden\": {junk}, \"RailGroup\": {junk}, \"ColumnWidths\": {junk}, \
+                 \"Skin\": \"chrome\", \"ShowHidden\": true, \"Pinned\": [\"C:\\\\Work\"]}}"
+            );
+            let Parsed::Good(s) = parse(&text) else { panic!("{junk}: not read") };
+            assert_eq!((s.skin.as_str(), s.show_hidden, s.pinned.clone()), ("chrome", true, vec!["C:\\Work".to_string()]), "{junk}");
+        }
+    }
+
     #[test]
     fn the_old_values_are_read() {
         let text = "{\"Size\": \"large\", \"DateFormat\": \"iso\", \"SizeFormat\": \"kb\", \"Backspace\": \"back\", \"RailGroup\": \"pc\", \
                     \"Columns\": [\"Size\", \"created\", \"nonsense\", \"size\"], \"Pinned\": [\"C:\\\\Work\"], \"PinNames\": {\"C:\\\\Work\": \"Work\"}, \
                     \"StayRunning\": false, \"Skin\": \" lilac-light \", \"SettingsPlace\": [10, 20, 440, 520]}";
         let Parsed::Good(s) = parse(text) else { panic!() };
-        assert_eq!((s.size, s.date_format, s.size_format, s.backspace, s.rail_group), (ListSize::Large, DateFormat::Iso, SizeFormat::Kb, Backspace::Back, RailGroup::Pc));
+        assert_eq!((s.size, s.date_format, s.size_format, s.backspace), (ListSize::Large, DateFormat::Iso, SizeFormat::Kb, Backspace::Back));
         assert_eq!(s.columns, vec!["created", "size"], "known columns only, once each, in their order");
         assert_eq!(s.pinned, vec!["C:\\Work"]);
         assert_eq!(s.pin_names.get("C:\\Work").map(String::as_str), Some("Work"));

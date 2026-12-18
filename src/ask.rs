@@ -9,7 +9,7 @@
 //!
 //! It dims the part of the window below the toolbar (the files the question is about) and sits in
 //! the middle of it. In a skin with glass buttons (kit.rs `glass`) it is a rounded panel with
-//! glass buttons. The toolbar is left as it is, because its filter box is a real Windows text box
+//! glass buttons. The toolbar is left as it is, because its search bar is a real Windows text box
 //! that Glint's drawing can't cover.
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB};
@@ -123,7 +123,7 @@ impl AskBox {
     }
 
     /// Draws a question over `area`: `id` tells questions apart, `yes` is the yes button's label
-    /// ("DELETE"). The skin customiser asks this way too.
+    /// ("DELETE"). The Skins window asks this way too.
     #[allow(clippy::too_many_arguments)]
     pub fn paint_question(&mut self, r: &mut Renderer, theme: &Theme, id: u64, title: &str, text: &str, yes: &str, area: Rect) {
         if id != self.seen {

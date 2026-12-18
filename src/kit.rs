@@ -1,5 +1,5 @@
 //! A small kit of controls drawn by Glint, for Glint's own windows: the Settings window, the skin
-//! customiser, the sort order editor, the update window and the question box. Everything is in the
+//! Skins window, the sort order editor, the update window and the question box. Everything is in the
 //! skin's look (theme.rs): buttons have the shape of SORT and SETTINGS (in AMD Radeon slanted on a
 //! side with another button beside it and straight on a side with nothing beside it, square in
 //! NVIDIA, or rounded), switches and checkboxes are straight (or rounded), and there is one accent
@@ -1409,8 +1409,9 @@ pub fn caption_face(r: &mut Renderer, theme: &Theme, b: Rect, sign: Sign, hot: b
     false
 }
 
-/// An "×" centred on `c`.
-fn cross(r: &mut Renderer, c: Point, half: f32, width: f32, color: Color) {
+/// An "×" centred on `c`, `half` DIPs from the middle to each end (the title bar and toolbar
+/// draw theirs with it too).
+pub(crate) fn cross(r: &mut Renderer, c: Point, half: f32, width: f32, color: Color) {
     r.line(Point::new(c.x - half, c.y - half), Point::new(c.x + half, c.y + half), width, color);
     r.line(Point::new(c.x + half, c.y - half), Point::new(c.x - half, c.y + half), width, color);
 }

@@ -309,7 +309,7 @@ impl PreviewPane {
 
     pub fn layout(&mut self, rect: Rect) {
         self.rect = rect;
-        // No room for the pane next to the list (side.rs), or it isn't showing: a video stops, and
+        // No room for the pane next to the list (rightpane.rs), or it isn't showing: a video stops, and
         // nothing repaints the window for it or a GIF meanwhile (the GIF goes on once it shows).
         if rect.is_empty() {
             self.stop_video();

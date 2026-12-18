@@ -1,5 +1,5 @@
-//! Searching subfolders: the "Subfolders" switch next to the filter (Ctrl+Shift+F). With it on,
-//! what is typed in the filter is looked for in the folder on screen and everything below it:
+//! Searching subfolders: the "Subfolders" switch next to the search bar (Ctrl+Shift+F). With it on,
+//! what is typed in the search bar is looked for in the folder on screen and everything below it:
 //! - the same rules as the filter (several words, or a pattern like `*.pdf`; folder.rs `NameFilter`);
 //! - hidden items only when hidden files are shown, and nothing inside hidden folders then either;
 //! - junctions and symbolic links are never followed (they can loop, or lead to the same files

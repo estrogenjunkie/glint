@@ -67,7 +67,7 @@ fn keep_in(cache: &std::path::Path, f: &Folder) {
         return;
     }
     let mut text = String::with_capacity(64 + f.entries.len() * 48);
-    text.push_str(&format!("{HEADER}\t{}\t{}\n", now(), f.path));
+    text.push_str(&format!("{HEADER}\t{}\t{}\n", crate::folder::now_filetime(), f.path));
     for e in &f.entries {
         let kind = if e.kind == EntryKind::Folder { 'd' } else { 'f' };
         text.push_str(&format!("{kind}\t{}\t{}\t{}\t{}\t{}\n", e.size, e.modified, e.created, e.attributes, e.name));
@@ -179,13 +179,6 @@ fn prune(cache: &std::path::Path) {
     for (_, f) in &files[..files.len() - KEPT] {
         let _ = std::fs::remove_file(f);
     }
-}
-
-/// Now, as a FILETIME.
-fn now() -> u64 {
-    // SAFETY: a plain call that fills in the returned value.
-    let ft = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
-    ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64
 }
 
 #[cfg(test)]

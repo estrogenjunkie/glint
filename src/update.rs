@@ -2560,8 +2560,9 @@ mod tests {
         let start = Instant::now();
         let mut sch = Schedule { due: Some(start + FIRST_CHECK), peek_due: Some(start + PEEK_EVERY) };
         let (mut now, mut checks, mut peeks) = (start, Vec::new(), Vec::new());
-        // A day, going only by the timer.
-        while now < start + Duration::from_secs(24 * 3600) {
+        // A day, going only by the timer, up to the third check (a peek can come in the last 30
+        // seconds of the day, just before it).
+        while checks.len() < 3 && now < start + Duration::from_secs(25 * 3600) {
             now += sch.wait(now).unwrap();
             match sch.take_due(now, true) {
                 Look::Check => checks.push((now - start).as_secs()),

@@ -411,7 +411,7 @@ impl TitleBar {
                 } else {
                     theme.tab_text
                 };
-                cross(r, c, 3.5, 1.2, ink);
+                crate::kit::cross(r, c, 3.5, 1.2, ink);
             }
         }
         r.pop_clip();
@@ -528,7 +528,7 @@ impl TitleBar {
             let g = Rect::new(r.snap(g.x), r.snap(g.y), size::CAPTION_GLYPH, size::CAPTION_GLYPH);
             match part {
                 // Ends on pixel centres: a crisper diagonal at 100 %.
-                Part::Close => cross(r, Point::new(g.x + g.w / 2.0, g.y + g.h / 2.0), g.w / 2.0 - 0.5, 1.0, glyph),
+                Part::Close => crate::kit::cross(r, Point::new(g.x + g.w / 2.0, g.y + g.h / 2.0), g.w / 2.0 - 0.5, 1.0, glyph),
                 Part::Maximize if ctx.maximized => {
                     // Restore: a square with another peeking out behind it, up and to the right.
                     r.stroke_rect(Rect::new(g.x, g.y + 2.0, 8.0, 8.0), 1.0, glyph);
@@ -842,12 +842,6 @@ fn paint_pill(r: &mut Renderer, theme: &Theme, rect: Rect, active: bool, hot: bo
     } else {
         r.stroke_round_rect(rect.inset(0.5, 0.5), (radius - 0.5).max(0.0), 1.0, theme.tab_border);
     }
-}
-
-/// An "×" centred on `c`, `half` DIPs from the middle to each end.
-fn cross(r: &mut Renderer, c: Point, half: f32, width: f32, color: Color) {
-    r.line(Point::new(c.x - half, c.y - half), Point::new(c.x + half, c.y + half), width, color);
-    r.line(Point::new(c.x + half, c.y - half), Point::new(c.x - half, c.y + half), width, color);
 }
 
 impl Component for TitleBar {

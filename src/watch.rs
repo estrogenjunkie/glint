@@ -1136,12 +1136,18 @@ mod tests {
         let e = wait_for(&mut w, |e| matches!(e, Event::Changed { renamed } if !renamed.is_empty()));
         assert_eq!(e, Some(Event::Changed { renamed: vec![("a.txt".into(), "b.txt".into())] }), "a rename is followed");
 
-        // Many changes at once come as a few reports (at most one per MAX_WAIT), not one each.
+        // Many changes at once come as a few reports (at most one per MAX_WAIT), not one each. A
+        // pause in the writing longer than QUIET ends a report early, as it should: when the disk
+        // stalls now and then (another program busy with it), each pause may add one. Pauses are
+        // counted from half of QUIET, as Windows' notes can come a little later than the writes.
         let writing = Instant::now();
+        let (mut last, mut pauses) = (writing, 0);
         for i in 0..300 {
             std::fs::write(inner.join(format!("f{i}.txt")), "x").unwrap();
+            pauses += usize::from(last.elapsed() > QUIET / 2);
+            last = Instant::now();
         }
-        let most = writing.elapsed().as_millis() as usize / MAX_WAIT.as_millis() as usize + 2;
+        let most = writing.elapsed().as_millis() as usize / MAX_WAIT.as_millis() as usize + pauses + 2;
         std::thread::sleep(Duration::from_millis(600));
         let reports = w.take().len();
         assert!((1..=most).contains(&reports), "300 new files gave {reports} reports (expected 1 to {most})");

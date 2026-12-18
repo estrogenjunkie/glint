@@ -99,9 +99,9 @@ use crate::skinwin::{self, SkinWindow};
 // Updates (update.rs) and their prompt (updatewin.rs).
 use crate::update::{self, Release, WM_APP_UPDATE};
 use crate::updatewin;
-// The details panel (Alt+P) and the Space preview, on the right of the list (side.rs), and the
+// The details panel (Alt+P) and the Space preview, on the right of the list (rightpane.rs), and the
 // thumbnails they show (thumbs.rs).
-use crate::side::Side;
+use crate::rightpane::Side;
 use crate::thumbs;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SPACE;
 
@@ -179,7 +179,7 @@ enum Part {
     /// Split view's other half (`list2`).
     List2,
     Status,
-    /// The details panel or the Space preview, right of the list (side.rs).
+    /// The details panel or the Space preview, right of the list (rightpane.rs).
     Side,
 }
 
@@ -204,9 +204,9 @@ enum Deferred {
     /// Something the Settings window asked for that runs its own message loop or moves it
     /// (settingswin::run_job).
     Settings(settingswin::Job),
-    /// Make the skin customiser (or bring it to the front).
+    /// Make the Skins window (or bring it to the front).
     OpenSkins,
-    /// Something the customiser asked for that runs its own message loop (skinwin::run_job).
+    /// Something the Skins window asked for that runs its own message loop (skinwin::run_job).
     Skins(skinwin::Job),
     /// Make the sort order's editor (or bring it to the front); window/sorting.rs.
     OpenSort,
@@ -242,8 +242,8 @@ pub struct Window {
     form: crate::form::FormBox,
     /// The copy queue's list, bottom right (queuebox.rs).
     queue: crate::queuebox::QueueBox,
-    /// The command box (Ctrl+U, palette.rs); while it's open it gets the mouse and the keys.
-    palette: crate::palette::CommandBox,
+    /// The command box (Ctrl+U, commandbox.rs); while it's open it gets the mouse and the keys.
+    palette: crate::commandbox::CommandBox,
     dpi: u32,
     /// Client size in DIPs.
     size: (f32, f32),
@@ -293,7 +293,7 @@ pub struct Window {
     quitting: bool,
     /// The Settings window, while it's open (settingswin.rs).
     settings_win: Option<SettingsWindow>,
-    /// The skin customiser, while it's open (skinwin.rs).
+    /// The Skins window, while it's open (skinwin.rs).
     skin_win: Option<SkinWindow>,
     /// The custom sort order's editor, while it's open (sortwin.rs, window/sorting.rs).
     sort_win: Option<crate::sortwin::SortWindow>,
@@ -305,7 +305,7 @@ pub struct Window {
     prompted: Option<Release>,
     /// The install under way is "Update automatically"'s (no update window; Glint keeps running).
     quiet_install: bool,
-    /// The details panel or the Space preview on the right of the list (side.rs).
+    /// The details panel or the Space preview on the right of the list (rightpane.rs).
     side: Side,
 }
 
@@ -627,8 +627,8 @@ fn backslash_key(typed_by: i16) -> Option<(u16, bool)> {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // While a menu with Windows' items is open, the messages those items need go to their maker
     // (popup.rs). They come from inside the menu's own loop, so no state is touched here.
-    // The skin's own menus (oldmenu.rs) first: those items are Glint's.
-    if let Some(r) = crate::oldmenu::handle(hwnd, msg, wparam, lparam) {
+    // The skin's own menus (skinmenu.rs) first: those items are Glint's.
+    if let Some(r) = crate::skinmenu::handle(hwnd, msg, wparam, lparam) {
         return r;
     }
     if let Some(r) = popup::forward(msg, wparam, lparam) {
@@ -814,7 +814,7 @@ fn run_deferred(hwnd: HWND, ptr: *mut Window) {
                 Deferred::OpenSort => sorting::open_sort(hwnd, ptr),
                 Deferred::Sort(job) => sorting::run_sort_job(hwnd, ptr, job),
                 Deferred::Skins(job) => {
-                    // SAFETY: as above, a short borrow to read where the customiser is.
+                    // SAFETY: as above, a short borrow to read where the Skins window is.
                     let Some((swin, scale)) = (unsafe { (*ptr).skin_win.as_ref().map(|s| (s.hwnd(), s.scale())) }) else { continue };
                     let done = skinwin::run_job(swin, scale, job, show_menu);
                     if done != skinwin::JobDone::Nothing && still_alive(hwnd, ptr) {
@@ -928,7 +928,7 @@ fn open_settings(hwnd: HWND, ptr: *mut Window, page: Option<usize>) {
         let (opens, place) = ((*ptr).app.settings.settings_opens, (*ptr).app.settings.settings_place);
         // Opened without a page: the last one it showed, when it should reopen there.
         let page = page.unwrap_or(if (*ptr).app.settings.settings_last_page { (*ptr).app.settings.settings_page } else { 0 });
-        // Glued to the side, Settings takes the sort editor's and the customiser's place.
+        // Glued to the side, Settings takes the sort editor's and the Skins window's place.
         if opens == settings::SettingsOpens::Side {
             if let Some(s) = (*ptr).sort_win.as_ref() {
                 let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(s.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -956,12 +956,12 @@ fn open_settings(hwnd: HWND, ptr: *mut Window, page: Option<usize>) {
     }
 }
 
-/// Makes the skin customiser, or brings it to the front if it's open (run outside message handling,
+/// Makes the Skins window, or brings it to the front if it's open (run outside message handling,
 /// like `open_settings`).
 fn open_skins(hwnd: HWND, ptr: *mut Window) {
     // SAFETY: as in open_settings.
     unsafe {
-        // The skins folder is listed again (in the background) whenever the customiser opens, so
+        // The skins folder is listed again (in the background) whenever the Skins window opens, so
         // the names it gives new and renamed skins know every file there - also files put there by
         // hand while the folder wasn't watched yet.
         BUSY.with(|b| b.set(true));
@@ -982,7 +982,7 @@ fn open_skins(hwnd: HWND, ptr: *mut Window) {
             BUSY.with(|b| b.set(false));
             return;
         }
-        // The customiser takes over from Settings and the sort editor (one docked window at a time).
+        // The Skins window takes over from Settings and the sort editor (one docked window at a time).
         if let Some(s) = (*ptr).settings_win.as_ref() {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(s.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
@@ -1008,7 +1008,7 @@ fn open_skins(hwnd: HWND, ptr: *mut Window) {
     }
 }
 
-/// A message of the skin customiser: handled by its state (skinwin.rs), which this window keeps,
+/// A message of the Skins window: handled by its state (skinwin.rs), which this window keeps,
 /// under the same guard as this window's own messages (see `settings_message`).
 pub fn skin_message(owner: HWND, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     if owner.is_invalid() {
@@ -1291,7 +1291,7 @@ impl Window {
         // Ctrl+B hides the sidebar ("ShowSidebar"): the list then takes its room.
         let sidebar_w = if self.app.settings.show_sidebar { self.app.theme.sidebar_w() } else { 0.0 };
         // The details panel or the Space preview takes its width from the list's room, with the
-        // same gap before it as between the other panels (side.rs; 0 when neither shows).
+        // same gap before it as between the other panels (rightpane.rs; 0 when neither shows).
         let room = (w - sidebar_w - 2.0 * gap).max(0.0);
         let pane = self.side.pane_width(&self.app, room);
         let list_w = if pane > 0.0 { room - pane - gap } else { room };
@@ -1443,8 +1443,8 @@ impl Window {
     }
 
     /// What the command box said: close it, or close it and do what was picked.
-    fn palette_chose(&mut self, c: crate::palette::Choice) {
-        use crate::palette::{Action, Choice};
+    fn palette_chose(&mut self, c: crate::commandbox::Choice) {
+        use crate::commandbox::{Action, Choice};
         let action = match c {
             Choice::Nothing => return,
             Choice::Redraw => return self.invalidate(),
@@ -1465,7 +1465,7 @@ impl Window {
             }
             Action::SelectAll => self.app.tab_mut().select_all(),
             Action::SelectPattern(pattern) => {
-                if crate::palette::select_matching(self.app.tab_mut(), &pattern) == 0 {
+                if crate::commandbox::select_matching(self.app.tab_mut(), &pattern) == 0 {
                     self.app.say(format!("Nothing here matches {pattern}."));
                 }
             }
@@ -1475,7 +1475,7 @@ impl Window {
             Action::RenameMany if self.app.tab().selected_entries().len() < 2 => self.app.say("Select two or more items to rename them all at once."),
             Action::RenameMany => self.apply(Part::List, Effect::Command(Command::RenameMany)),
             Action::Search(text) => {
-                // As Ctrl+F and typing: the text in the filter box, and the cursor there.
+                // As Ctrl+F and typing: the text in the search bar, and the cursor there.
                 self.apply(Part::List, Effect::Command(Command::SetFilter(text)));
                 let now = self.now();
                 self.toolbar.tick(now, &mut self.app);
@@ -1518,7 +1518,7 @@ impl Window {
             // The preview is in its place; the panel comes back when the preview closes.
             self.app.say(if show { "The details panel comes back when the preview closes." } else { "Details panel hidden." });
         } else if show && self.side.rect().is_empty() {
-            // No room for it next to the list (side.rs): it shows once the window is wider.
+            // No room for it next to the list (rightpane.rs): it shows once the window is wider.
             self.app.say("Make the window wider to show the details panel.");
         } else {
             let keys = KeyMap::of_settings(&self.app.settings).text(Action::DetailsPanel);
@@ -1613,7 +1613,7 @@ impl Window {
             }
             Command::ShowStatusBar(show) => self.show_status_bar(show, ctx.now),
             Command::ToggleSubfolders => {
-                // The switch, then the cursor in the filter, ready to type what to look for.
+                // The switch, then the cursor in the search bar, ready to type what to look for.
                 self.app.run(Command::ToggleSubfolders);
                 if !self.app.tab().path.is_empty() {
                     let e = self.toolbar.focus_filter(&ctx, &mut self.app);
@@ -1710,8 +1710,8 @@ impl Window {
             self.app.answer(false);
         }
         self.drop_pending_menu();
-        // The Settings window and the skin customiser go too (they're owned by this one, which
-        // hides); the customiser's last changes are saved as it goes.
+        // The Settings window and the Skins window go too (they're owned by this one, which
+        // hides); the Skins window's last changes are saved as it goes.
         if self.settings_win.is_some() {
             self.deferred.push(Deferred::Settings(settingswin::Job::Close));
         }
@@ -2015,7 +2015,7 @@ impl Window {
     /// After a message: if something worth remembering changed, save a moment later (SAVE_TIMER),
     /// so a burst of changes - dragging a column, clicking through folders - is one write.
     fn note_changes(&mut self) {
-        // A skin picked or changed (here, in the Settings window or the customiser): follow it.
+        // A skin picked or changed (here, in the Settings window or the Skins window): follow it.
         self.sync_theme();
         // The Settings window shows a choice changed here (Ctrl+H, say).
         if let Some(s) = self.settings_win.as_mut() {
@@ -2047,7 +2047,7 @@ impl Window {
             let _ = KillTimer(Some(self.hwnd), SAVE_TIMER);
         }
         self.save_pending = false;
-        // Skin changes the customiser hasn't saved yet go to the skin file worker now (main.rs
+        // Skin changes the Skins window hasn't saved yet go to the skin file worker now (main.rs
         // waits for it before the process ends).
         if let Some(s) = self.skin_win.as_mut() {
             s.save_now(&mut self.app);
@@ -2684,7 +2684,7 @@ impl Window {
             if m.alt && !closes {
                 return false;
             }
-            let c = if closes { crate::palette::Choice::Close } else { self.palette.key(vk, m) };
+            let c = if closes { crate::commandbox::Choice::Close } else { self.palette.key(vk, m) };
             self.palette_chose(c);
             return true;
         }
@@ -2704,7 +2704,7 @@ impl Window {
         let pressed = pressed_chord(vk, m, &map);
         let found = map.find(pressed);
         if found == Some(Action::CommandBox) {
-            // The command box (palette.rs).
+            // The command box (commandbox.rs).
             self.palette.open(self.hwnd, &self.app);
             self.invalidate();
             return true;
@@ -2740,7 +2740,7 @@ impl Window {
             Some(Action::Settings) => Some(Command::OpenSettings(None)),
             // A terminal in the folder on screen.
             Some(Action::OpenInTerminal) => Some(Command::OpenTerminal(path())),
-            // The details panel on the right of the list (side.rs).
+            // The details panel on the right of the list (rightpane.rs).
             Some(Action::DetailsPanel) => Some(Command::ToggleDetails),
             // The preview, unless its key is Space and Space is part of a name being typed to jump to it.
             Some(Action::Preview) if !(key(VK_SPACE) && !m.ctrl && !m.alt && self.list.typing(self.now())) => Some(Command::TogglePreview),
@@ -3002,7 +3002,7 @@ impl Window {
                 // SAFETY: focus queries and changes on our own windows.
                 unsafe {
                     if !self.active {
-                        // Remember a text box that has the keyboard (the filter, say)...
+                        // Remember a text box that has the keyboard (the search bar, say)...
                         let f = GetFocus();
                         self.focus_on_return = (!f.is_invalid() && IsChild(self.hwnd, f).as_bool()).then_some(f);
                         return None;
@@ -3303,7 +3303,7 @@ impl Window {
     }
 
     fn text_event(&mut self, ev: TextEvent) {
-        // The command box's (palette.rs).
+        // The command box's (commandbox.rs).
         if let Some(c) = self.palette.text_event(&ev) {
             self.palette_chose(c);
             return;
@@ -3346,7 +3346,7 @@ impl Window {
         self.settings_asks(asks);
     }
 
-    /// One of the skin customiser's messages (see `skin_message`).
+    /// One of the skin Skins window's messages (see `skin_message`).
     fn skin_handle(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         let Window { skin_win, app, .. } = self;
         let s = skin_win.as_mut()?;
@@ -3362,7 +3362,7 @@ impl Window {
         result
     }
 
-    /// What a job for the customiser brought back (a drop-down's pick, a colour, a file).
+    /// What a job for the Skins window brought back (a drop-down's pick, a colour, a file).
     fn skin_job_done(&mut self, done: skinwin::JobDone) {
         let Window { skin_win, app, .. } = self;
         let Some(s) = skin_win.as_mut() else { return };
@@ -3370,7 +3370,7 @@ impl Window {
         self.skin_asks(asks);
     }
 
-    /// Carries out what the customiser asked for.
+    /// Carries out what the Skins window asked for.
     fn skin_asks(&mut self, asks: Vec<skinwin::Ask>) {
         for ask in asks {
             match ask {
@@ -3487,6 +3487,18 @@ impl Drop for Window {
     }
 }
 
+/// What went wrong, as the end of "Failed to update Glint: ...": lowercase after the colon (unless
+/// it starts with Glint's name), and exactly one full stop at the end.
+fn sentence(why: &str) -> String {
+    let why = why.trim().trim_end_matches('.');
+    let mut out = match why.chars().next() {
+        Some(c) if !why.starts_with("Glint") => c.to_lowercase().chain(why.chars().skip(1)).collect(),
+        _ => why.to_string(),
+    };
+    out.push('.');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -3549,16 +3561,4 @@ mod tests {
         assert_eq!((r.right - r.left, r.bottom - r.top), (size::MIN_W as i32, size::MIN_H as i32));
         assert!(fit_rect([0, 0, 800, 600], 96, 96, RECT::default()).is_none(), "no work area");
     }
-}
-
-/// What went wrong, as the end of "Failed to update Glint: ...": lowercase after the colon (unless
-/// it starts with Glint's name), and exactly one full stop at the end.
-fn sentence(why: &str) -> String {
-    let why = why.trim().trim_end_matches('.');
-    let mut out = match why.chars().next() {
-        Some(c) if !why.starts_with("Glint") => c.to_lowercase().chain(why.chars().skip(1)).collect(),
-        _ => why.to_string(),
-    };
-    out.push('.');
-    out
 }

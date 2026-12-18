@@ -168,8 +168,8 @@ pub fn frame_size(w: u32, h: u32, count: usize, max_side: u32) -> (u32, u32) {
     thumbs::fit_size(w, h, max_side, per_frame.max(64 * 64))
 }
 
-/// Reads a whole number from a WIC metadata reader (None when it isn't there).
-fn number(reader: &IWICMetadataQueryReader, name: PCWSTR) -> Option<u32> {
+/// Reads a whole number from a WIC metadata reader (None when it isn't there). wallgif.rs uses it too.
+pub(crate) fn number(reader: &IWICMetadataQueryReader, name: PCWSTR) -> Option<u32> {
     let mut v = PROPVARIANT::default();
     // SAFETY: `v` is a valid PROPVARIANT, cleared after use; the name is a static string.
     unsafe {

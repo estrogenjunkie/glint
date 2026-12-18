@@ -2,7 +2,7 @@
 //! change how things behave, put on the clipboard to paste into a bug report. Never a file or
 //! folder name, a pinned place or a person's own skin's name: only Glint's own words and numbers.
 //!
-//! Glint 1.0.24-beta.5
+//! Glint 26.12.7
 //! Windows 11 24H2 (build 26100.2314)
 //! Skin: Lilac, dark
 //! ...

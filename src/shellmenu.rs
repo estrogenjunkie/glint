@@ -486,8 +486,8 @@ impl Drop for Session {
     }
 }
 
-/// An item id list from SHParseDisplayName, freed when dropped.
-struct Pidl(*mut ITEMIDLIST);
+/// An item id list from SHParseDisplayName, freed when dropped (drag and drop uses it too).
+pub(crate) struct Pidl(pub(crate) *mut ITEMIDLIST);
 
 impl Drop for Pidl {
     fn drop(&mut self) {
@@ -496,7 +496,8 @@ impl Drop for Pidl {
     }
 }
 
-fn parse(path: &str) -> Option<Pidl> {
+/// A path (or a shell place such as This PC) as the shell's item id list.
+pub(crate) fn parse(path: &str) -> Option<Pidl> {
     let w = wide(path);
     let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
     // SAFETY: `w` is NUL-terminated and outlives the call; `pidl` is a valid out-pointer.

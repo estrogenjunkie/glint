@@ -1,7 +1,7 @@
 //! Drag and drop, as in File Explorer: dragging files out of Glint (into Explorer, the desktop, an
 //! email, Discord, an editor, another Glint window) and dropping files onto Glint (from any of those).
 //! This file is Windows' side of it; the window's side - where a drop would go, the highlight, the
-//! list scrolling near its edges - is window/drag.rs, and the work is a file job (app/drop.rs,
+//! list scrolling near its edges - is window/drag.rs, and the work is a file job (app/dropping.rs,
 //! fileops.rs), so copies and moves show Windows' own progress and "Replace or Skip" windows.
 //!
 //! **Dropping onto Glint.** The main window is registered with Windows as a drop target
@@ -46,7 +46,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoTaskMemFree, CreateBindCtx, IBindCtx, IDataObject, CLSCTX_INPROC_SERVER, DVASPECT_CONTENT, FORMATETC, STGMEDIUM, STGMEDIUM_0,
+    CoCreateInstance, CreateBindCtx, IBindCtx, IDataObject, CLSCTX_INPROC_SERVER, DVASPECT_CONTENT, FORMATETC, STGMEDIUM, STGMEDIUM_0,
     TYMED_HGLOBAL,
 };
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
@@ -61,7 +61,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON, VK_RB
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     IDataObjectAsyncCapability, IDragSourceHelper, IDropTargetHelper, IFileSystemBindData, IFileSystemBindData_Impl, IShellFolder, SHBindToObject,
-    SHCreateDataObject, SHDoDragDrop, SHParseDisplayName, CLSID_DragDropHelper, DROPDESCRIPTION, DROPIMAGETYPE, DROPIMAGE_COPY, DROPIMAGE_INVALID,
+    SHCreateDataObject, SHDoDragDrop, CLSID_DragDropHelper, DROPDESCRIPTION, DROPIMAGETYPE, DROPIMAGE_COPY, DROPIMAGE_INVALID,
     DROPIMAGE_LINK, DROPIMAGE_MOVE, DROPIMAGE_NONE, STR_FILE_SYS_BIND_DATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -837,7 +837,7 @@ fn button_down(right: bool) -> bool {
 /// file list, shell ids and whatever else other programs ask for). `listed`: what the list read
 /// about them, in the same order (or nothing). None if Windows can't make one.
 fn data_object(hwnd: HWND, folder: &str, names: &[String], listed: &[Listed]) -> Option<IDataObject> {
-    let parent_id = parse(folder)?;
+    let parent_id = crate::shellmenu::parse(folder)?;
     // SAFETY: COM calls on this thread; every id list outlives the calls that use it and is freed
     // once (Pidl). The data object keeps its own copies. The bind context keeps its own reference
     // to `found`, and the find data passed lives across the call.
@@ -855,7 +855,7 @@ fn data_object(hwnd: HWND, folder: &str, names: &[String], listed: &[Listed]) ->
             let bind = bind.as_ref().filter(|_| known.is_some_and(|l| found.SetFindData(&find_data(l)).is_ok()));
             let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
             if shell_folder.ParseDisplayName(hwnd, bind, PCWSTR(w.as_ptr()), None, &mut child, std::ptr::null_mut()).is_ok() && !child.is_null() {
-                children.push(Pidl(child));
+                children.push(crate::shellmenu::Pidl(child));
             }
         }
         if children.len() != names.len() {
@@ -869,24 +869,6 @@ fn data_object(hwnd: HWND, folder: &str, names: &[String], listed: &[Listed]) ->
             Err(_) => SHCreateDataObject::<_, IDataObject>(Some(parent_id.0 as *const _), Some(&ids), None::<&IDataObject>).ok(),
         }
     }
-}
-
-/// An item id list from the shell, freed when dropped.
-struct Pidl(*mut ITEMIDLIST);
-
-impl Drop for Pidl {
-    fn drop(&mut self) {
-        // SAFETY: allocated by the shell with the COM allocator, freed once.
-        unsafe { CoTaskMemFree(Some(self.0 as *const _)) };
-    }
-}
-
-fn parse(path: &str) -> Option<Pidl> {
-    let w = wide(path);
-    let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-    // SAFETY: `w` is NUL-terminated and outlives the call; `pidl` is a valid out-pointer.
-    unsafe { SHParseDisplayName(PCWSTR(w.as_ptr()), None::<&IBindCtx>, &mut pidl, 0, None) }.ok()?;
-    (!pidl.is_null()).then_some(Pidl(pidl))
 }
 
 /// An item's find data for the shell's ParseDisplayName (STR_FILE_SYS_BIND_DATA).
@@ -953,6 +935,26 @@ mod tests {
     use super::*;
 
     const ALL: u32 = 7; // copy | move | link
+
+    /// Dragging out starts from the shell's ids for the items (shellmenu.rs `parse` for the folder):
+    /// real items give a data object, a missing one or a missing folder give none.
+    #[test]
+    fn a_drag_out_gets_its_items_from_the_shell() {
+        // SAFETY: COM for this test thread; a second call on a thread that has it is harmless.
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        let dir = std::env::temp_dir().join(format!("glint-drag-out-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["a.txt", "b.txt"] {
+            std::fs::write(dir.join(n), n).unwrap();
+        }
+        let folder = dir.to_string_lossy().to_string();
+        let hwnd = HWND::default();
+        assert!(data_object(hwnd, &folder, &paths(&["a.txt", "b.txt"]), &[]).is_some());
+        assert!(data_object(hwnd, &folder, &paths(&["a.txt", "gone.txt"]), &[]).is_none(), "part of it: nothing");
+        assert!(data_object(hwnd, &format!("{folder}\\no such folder"), &paths(&["a.txt"]), &[]).is_none());
+        assert!(crate::shellmenu::parse(&folder).is_some_and(|p| !p.0.is_null()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn paths(p: &[&str]) -> Vec<String> {
         p.iter().map(|s| s.to_string()).collect()
