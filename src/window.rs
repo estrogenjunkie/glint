@@ -448,7 +448,8 @@ pub fn create(app: AppState, options: Options) -> Result<HWND> {
             side: Side::new(),
         });
         if options.main && !options.bench {
-            // About 30 seconds from now (or once the window is first shown), then every 12 hours.
+            // About 30 seconds from now (or once the window is first shown), then every 12 hours, with a
+            // peek every 10 minutes in between.
             window.updates.start(hwnd, !options.hidden);
         }
         window.app.attach_window(hwnd);
@@ -1819,8 +1820,9 @@ impl Window {
                         return;
                     }
                 }
-                // (Not while the update window is open from before: that one waits for its answer.)
-                if !asked && self.app.settings.update_automatically && !updatewin::is_open() {
+                // (Not while the update window is open from before: that one waits for its answer;
+                // and not on a metered connection: there the prompt below asks first.)
+                if update::install_quietly(asked, self.app.settings.update_automatically, update::status().metered, updatewin::is_open()) {
                     if let update::Found::Newer(release) = found {
                         {
                             log::line(&format!("update: putting {} in place automatically", release.version));
@@ -1841,6 +1843,14 @@ impl Window {
                     let (said, _) = update::about(true, self.app.settings.check_for_updates);
                     self.app.say(said.replace('\n', " "));
                     self.invalidate();
+                }
+            }
+            update::PEEKED => {
+                // (An open update window already asks; a hidden Glint looks again once it's back.)
+                if self.app.in_background() {
+                    self.updates.ask_again_when_shown();
+                } else if !updatewin::is_open() && self.app.settings.check_for_updates && update::start_check(shell::Owner::new(self.hwnd), &self.app.settings, false) {
+                    self.refresh_settings();
                 }
             }
             update::ANSWERED => {
@@ -3261,8 +3271,16 @@ impl Window {
                 if self.app.in_background() {
                     // (Can't happen - hiding stops the timer - but never look while hidden.)
                     self.updates.hidden(self.hwnd);
-                } else if self.updates.due_now(self.hwnd, &self.app.settings) && update::start_check(shell::Owner::new(self.hwnd), &self.app.settings, false) {
-                    self.refresh_settings();
+                } else {
+                    match self.updates.due_now(self.hwnd, &self.app.settings) {
+                        update::Look::Check => {
+                            if update::start_check(shell::Owner::new(self.hwnd), &self.app.settings, false) {
+                                self.refresh_settings();
+                            }
+                        }
+                        update::Look::Peek if !updatewin::is_open() => update::start_peek(shell::Owner::new(self.hwnd), &self.app.settings),
+                        update::Look::Peek | update::Look::Nothing => {}
+                    }
                 }
                 Some(LRESULT(0))
             }

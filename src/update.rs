@@ -15,6 +15,9 @@
 //! - A newer release without its Glint.exe yet (still being built) isn't offered.
 //! - No release yet, or GitHub's limit on checks reached: About says Glint couldn't check right
 //!   now, and nothing else nags.
+//! - GitHub answers "too many requests" (403/429) to any question: Glint waits as long as GitHub
+//!   says (Retry-After, x-ratelimit-reset), or else an hour, doubling up to a day (`RateGate`) - no
+//!   peek, check or download before then.
 //!
 //! **When** (`Schedule`, the main window's UPDATE_TIMER): about 30 seconds after start and then every
 //! 12 hours while Glint runs (after a failed check sooner: 30 minutes, then 1, 2, 4, 8 hours) ("CheckForUpdates", on) - never while it's hidden in the background
@@ -22,10 +25,19 @@
 //! About > CHECK FOR UPDATES checks at once and shows the result there. Only the main Glint checks
 //! (an extra window says so in About).
 //!
+//! **Peeking** (`start_peek`): between those checks Glint looks every 8 to 12 minutes (10, give or
+//! take a random 2, so many Glints started together don't keep asking together) at where
+//! github.com/<owner>/<name>/releases/latest points - one small request, no page read, and not
+//! counted in the API's 60 an hour. Only when that names a version worth asking about
+//! (`worth_a_check`) does a whole check follow. A peek that fails says nothing; the next one tries
+//! again. Pre-releases aren't on that page: a beta hears of the next beta from the whole checks.
+//!
 //! **Asking**: LATER asks again at the first check after 12 hours ("RemindUpdateAfter"); SKIP THIS
 //! VERSION remembers the version ("SkippedUpdate"): a newer one asks again; "Stop checking for
 //! updates" turns "CheckForUpdates"
-//! off. A check from About always shows what it found, automatic checks on or off.
+//! off. A check from About always shows what it found, automatic checks on or off. "Update
+//! automatically" puts a new version in place without asking - but not on a metered connection (a
+//! phone's hotspot, roaming, over a data limit): there it asks as usual.
 //!
 //! **Installing** (`start_install`, on a thread of its own; one check or install at a time),
 //! never leaving the person without a working glint.exe:
@@ -53,7 +65,10 @@
 //!
 //! `glint.exe --version` prints the version and ends (no window). `GLINT_TEST_VERSION=0.2.9` makes Glint
 //! take itself for that version, and `GLINT_TEST_FINGERPRINT=sha256:<hex>` (or `none`) takes GitHub's
-//! fingerprint for that one (for testing; neither is passed on to the exe it starts).
+//! fingerprint for that one, `GLINT_TEST_METERED=1` (or `0`) takes the connection for metered (or
+//! not), and `GLINT_TEST_UPDATE_SERVER=<port>` sends every question to a fake GitHub on this PC
+//! instead (`http://127.0.0.1:<port>/<host><path>`, nowhere else) (for testing; none is passed on to
+//! the exe it starts).
 
 use std::ffi::{c_void, OsStr, OsString};
 use std::io::{Read, Write};
@@ -74,8 +89,8 @@ use windows::Win32::Networking::WinHttp::{
     ERROR_WINHTTP_NAME_NOT_RESOLVED, ERROR_WINHTTP_SECURE_CERT_CN_INVALID, ERROR_WINHTTP_SECURE_CERT_DATE_INVALID,
     ERROR_WINHTTP_SECURE_CERT_REVOKED, ERROR_WINHTTP_SECURE_FAILURE, ERROR_WINHTTP_SECURE_INVALID_CA, ERROR_WINHTTP_TIMEOUT,
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
-    WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_DISABLE_REDIRECTS, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
+    WINHTTP_QUERY_CUSTOM, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE,
 };
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO};
 use windows::Win32::System::Console::{AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE};
@@ -98,6 +113,8 @@ pub const WM_APP_UPDATE: u32 = WM_APP + 70;
 pub const CHECKED: usize = 1;
 /// Installing is done (`take_installed`).
 pub const INSTALLED: usize = 2;
+/// A peek saw a version worth a whole check (`start_peek`).
+pub const PEEKED: usize = 4;
 /// The prompt was answered (lparam: one of the ANSWER_ values).
 pub const ANSWERED: usize = 3;
 pub const ANSWER_UPDATE: isize = 1;
@@ -114,6 +131,10 @@ pub const UPDATE_TIMER: usize = 70;
 const FIRST_CHECK: Duration = Duration::from_secs(30);
 /// Then every so long, and LATER waits as long.
 pub const EVERY: Duration = Duration::from_secs(12 * 60 * 60);
+/// Between those checks: a peek at which release is the newest, this often - give or take PEEK_JITTER
+/// at random each time (`peek_gap`), so Glints started at the same moment don't keep asking together.
+const PEEK_EVERY: Duration = Duration::from_secs(10 * 60);
+const PEEK_JITTER: Duration = Duration::from_secs(2 * 60);
 /// How long one question to GitHub may take, all in all (the newest release; the changelog).
 const CHECK_LIMIT: Duration = Duration::from_secs(60);
 /// How long downloading the new Glint.exe may take, all in all.
@@ -325,11 +346,14 @@ pub struct Status {
     /// "Update automatically" failed: the version, and why (About shows it; the status bar only points
     /// there, the reason being too long for it). Cleared when the next install starts.
     pub failed_by_itself: Option<(String, String)>,
+    /// The connection was metered at the last check (`metered`): "Update automatically" asks instead.
+    pub metered: bool,
     /// What the last install brought (taken by the window).
     installed: Option<Result<PathBuf, String>>,
 }
 
-static STATUS: Mutex<Status> = Mutex::new(Status { checking: false, installing: false, last: None, failed_in_row: 0, downloading: None, put_in_place: None, failed_by_itself: None, installed: None });
+static STATUS: Mutex<Status> =
+    Mutex::new(Status { checking: false, installing: false, last: None, failed_in_row: 0, downloading: None, put_in_place: None, failed_by_itself: None, metered: false, installed: None });
 
 fn status_lock() -> std::sync::MutexGuard<'static, Status> {
     STATUS.lock().unwrap_or_else(PoisonError::into_inner)
@@ -409,24 +433,43 @@ pub fn about(main: bool, _auto: bool) -> (String, bool) {
 pub struct Schedule {
     /// When the next check is due (None: never - not the main Glint, or --bench).
     due: Option<Instant>,
+    /// When the next peek is due (None as above).
+    peek_due: Option<Instant>,
+}
+
+/// What UPDATE_TIMER going off calls for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Nothing,
+    /// Only which release is the newest (`start_peek`).
+    Peek,
+    /// A whole check (`start_check`).
+    Check,
 }
 
 impl Schedule {
     /// At start (the main Glint): the first check is due in about 30 seconds; the timer starts
     /// unless the window starts hidden.
     pub fn start(&mut self, hwnd: HWND, shown: bool) {
-        self.due = Some(Instant::now() + FIRST_CHECK);
+        let now = Instant::now();
+        self.due = Some(now + FIRST_CHECK);
+        self.peek_due = Some(now + peek_gap());
         if shown {
             self.arm(hwnd);
         }
     }
 
-    /// Sets the timer for when the next check is due (at least FIRST_CHECK from now when it's
+    /// How long the timer waits from `now`: until the next check or peek, whichever comes first (at least FIRST_CHECK from now when it's
     /// overdue: the window just came back from the background).
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        let due = self.due?;
+        let next = self.peek_due.map_or(due, |p| p.min(due));
+        Some(if next > now { next - now } else { FIRST_CHECK })
+    }
+
+    /// Sets the timer for the next check or peek (`wait`).
     fn arm(&self, hwnd: HWND) {
-        let Some(due) = self.due else { return };
-        let now = Instant::now();
-        let wait = if due > now { due - now } else { FIRST_CHECK };
+        let Some(wait) = self.wait(Instant::now()) else { return };
         // SAFETY: a timer on our own window (setting it again just moves it).
         unsafe {
             SetTimer(Some(hwnd), UPDATE_TIMER, wait.as_millis().min(u32::MAX as u128 / 2) as u32, None);
@@ -455,26 +498,40 @@ impl Schedule {
         }
     }
 
-    /// UPDATE_TIMER went off: whether a check is wanted now. The next one is due in 12 hours either
-    /// way (the timer is set again when the check is done, or now when none is made).
-    pub fn due_now(&mut self, hwnd: HWND, s: &Settings) -> bool {
+    /// UPDATE_TIMER went off: what is wanted now. The timer is set again at once, so a peek needs no
+    /// word back; a check sets it once more when it's done (`checked`).
+    pub fn due_now(&mut self, hwnd: HWND, s: &Settings) -> Look {
         // SAFETY: stops our own one-off timer.
         unsafe {
             let _ = KillTimer(Some(hwnd), UPDATE_TIMER);
         }
-        if self.due.is_none() {
-            return false;
-        }
-        self.due = Some(Instant::now() + EVERY);
         let busy = {
             let st = status_lock();
             st.checking || st.installing
         };
-        if !s.check_for_updates || busy {
-            self.arm(hwnd);
-            return false;
+        let look = self.take_due(Instant::now(), s.check_for_updates && !busy);
+        self.arm(hwnd);
+        look
+    }
+
+    /// What is due at `now`, and when the next ones are: the next check in 12 hours, the next peek in
+    /// 8 to 12 minutes (a check is a peek too). `wanted`: automatic checks are on and nothing is under way.
+    fn take_due(&mut self, now: Instant, wanted: bool) -> Look {
+        let Some(due) = self.due else { return Look::Nothing };
+        let look = if now >= due {
+            self.due = Some(now + EVERY);
+            Look::Check
+        } else if self.peek_due.is_some_and(|p| now >= p) {
+            Look::Peek
+        } else {
+            return Look::Nothing;
+        };
+        self.peek_due = Some(now + peek_gap());
+        if wanted {
+            look
+        } else {
+            Look::Nothing
         }
-        true
     }
 
     /// A check is done (automatic or asked for): the next one is due in 12 hours - sooner when it
@@ -492,6 +549,15 @@ impl Schedule {
             self.arm(hwnd);
         }
     }
+}
+
+/// How long until the next peek: PEEK_EVERY, give or take up to PEEK_JITTER at random.
+fn peek_gap() -> Duration {
+    use std::hash::{BuildHasher, Hasher};
+    // (RandomState is seeded from the system's random numbers: plenty for spreading peeks out.)
+    let random = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    let spread = 2 * PEEK_JITTER.as_secs() + 1;
+    PEEK_EVERY - PEEK_JITTER + Duration::from_secs(random % spread)
 }
 
 /// After a failed check (offline, most likely), the next one comes this soon...
@@ -523,6 +589,69 @@ pub fn should_prompt(found: &Found, s: &Settings, asked: bool, now: u64) -> bool
     newer_than_skipped && now >= s.remind_update_after
 }
 
+/// Whether the version a peek saw calls for a whole check: newer than `ours`, and one the check
+/// would ask about or put in place. Not one skipped, put off until later, in place already, or that
+/// "Update automatically" failed to install (the 12-hour check tries that one again) - otherwise
+/// every peek would end in a whole check, or a whole download.
+fn worth_a_check(theirs: &Version, ours: &Version, s: &Settings, st: &Status, now: u64) -> bool {
+    let same = |v: Option<&str>| v.and_then(Version::parse).is_some_and(|v| v == *theirs);
+    if theirs <= ours || same(st.put_in_place.as_deref()) || same(st.failed_by_itself.as_ref().map(|(v, _)| v.as_str())) {
+        return false;
+    }
+    let seen = Found::Newer(Release { version: theirs.to_string(), required: ours.hotfixed_by(theirs), ..Default::default() });
+    // ("Update automatically" asks nothing, so LATER and SKIP don't hold it back - unless the
+    // connection is metered: then it asks like any check.)
+    (s.update_automatically && !st.metered) || should_prompt(&seen, s, false, now)
+}
+
+/// Whether a new version a check found is put in place without asking ("Update automatically"): only
+/// for an automatic check (one asked for shows the prompt), not while the update window is open, and
+/// never on a metered connection - there the normal prompt asks first.
+pub fn install_quietly(asked: bool, automatically: bool, metered: bool, prompt_open: bool) -> bool {
+    !asked && automatically && !metered && !prompt_open
+}
+
+/// Whether Windows says the connection costs by the byte or is limited (a phone's hotspot, a data
+/// plan, roaming, over or near its limit): "metered". `GLINT_TEST_METERED=1` or `0` says it instead
+/// (testing). Unknown counts as not metered.
+pub fn metered() -> bool {
+    match std::env::var("GLINT_TEST_METERED").as_deref() {
+        Ok("1") => return true,
+        Ok("0") => return false,
+        _ => {}
+    }
+    connection_cost().is_some_and(cost_is_metered)
+}
+
+/// Whether Windows' connection cost flags (NLM_CONNECTION_COST) mean metered.
+fn cost_is_metered(cost: u32) -> bool {
+    use windows::Win32::Networking::NetworkListManager::{NLM_CONNECTION_COST_FIXED, NLM_CONNECTION_COST_OVERDATALIMIT, NLM_CONNECTION_COST_ROAMING, NLM_CONNECTION_COST_VARIABLE};
+    let costly = [NLM_CONNECTION_COST_FIXED, NLM_CONNECTION_COST_VARIABLE, NLM_CONNECTION_COST_OVERDATALIMIT, NLM_CONNECTION_COST_ROAMING];
+    costly.iter().any(|c| cost & c.0 as u32 != 0)
+}
+
+/// The machine's connection cost (INetworkCostManager::GetCost), on any thread. None when Windows
+/// can't say.
+fn connection_cost() -> Option<u32> {
+    use windows::Win32::Networking::NetworkListManager::{INetworkCostManager, NetworkListManager};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
+    // SAFETY: COM is set up on this thread for the call (and undone if this set it up), the manager
+    // is a plain COM object, and GetCost writes one u32 (a null address: the machine's own cost).
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let cost = (|| {
+            let manager: INetworkCostManager = CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL).ok()?;
+            let mut cost = 0u32;
+            manager.GetCost(&mut cost, std::ptr::null()).ok()?;
+            Some(cost)
+        })();
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        cost
+    }
+}
+
 // ---------------------------------------------------------------- GitHub
 
 /// Whether `repo` names a GitHub repository as "owner/name" ("UpdateRepo"): two parts of letters,
@@ -538,6 +667,19 @@ pub fn valid_repo(repo: &str) -> bool {
 /// there itself (`read_releases`): the release GitHub marks "latest" can be an older one.
 fn releases_url(repo: &str) -> String {
     format!("https://api.github.com/repos/{repo}/releases?per_page={RELEASES_LISTED}")
+}
+
+/// The address GitHub always points on to `repo`'s newest release ("latest").
+fn latest_url(repo: &str) -> String {
+    format!("https://github.com/{repo}/releases/latest")
+}
+
+/// The version in the address of a release's page
+/// ("https://github.com/<owner>/<name>/releases/tag/v0.8.0"). None for any other address.
+fn version_in_release_url(url: &str) -> Option<Version> {
+    let (host, path) = split_https(url)?;
+    let (_, tag) = path.split_once("/releases/tag/")?;
+    (host.eq_ignore_ascii_case("github.com") && valid_tag(tag)).then(|| Version::parse(tag))?
 }
 
 /// How many recent releases `releases_url` asks for.
@@ -578,8 +720,131 @@ fn download_allowed(url: &str) -> bool {
 enum NetError {
     /// It answered with this HTTP status instead of 200.
     Status(u32),
+    /// It answered 403 or 429, too many requests: no more questions until the time `RATE` holds.
+    Limited(u32),
     /// What went wrong, in a few words.
     Failed(String),
+}
+
+// ---------------------------------------------------------------- GitHub's limit
+
+/// When GitHub said "too many requests" (403 or 429): no peek, check or download until then.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct RateGate {
+    /// Seconds since 1970 until which Glint asks nothing (0: no wait).
+    until: u64,
+    /// Limits in a row without a header that says how long: each waits twice as long.
+    times: u32,
+}
+
+static RATE: Mutex<RateGate> = Mutex::new(RateGate { until: 0, times: 0 });
+
+/// Without a word from GitHub on how long, the first wait (doubling up to LIMIT_LONGEST).
+const LIMIT_FIRST: u64 = 60 * 60;
+const LIMIT_LONGEST: u64 = 24 * 60 * 60;
+/// A wait GitHub names is kept to at least this (and at most LIMIT_LONGEST).
+const LIMIT_SHORTEST: u64 = 60;
+
+impl RateGate {
+    /// Whether a question may be asked at `now` (seconds since 1970); otherwise until when not.
+    fn wait_until(&self, now: u64) -> Option<u64> {
+        (now < self.until).then_some(self.until)
+    }
+
+    /// GitHub said "too many requests" at `now`, with these headers (as they came, if at all):
+    /// Retry-After (seconds, or an HTTP date) or x-ratelimit-reset (seconds since 1970). Returns how
+    /// long Glint waits now.
+    fn limited(&mut self, retry_after: Option<&str>, reset: Option<&str>, now: u64) -> u64 {
+        let said = retry_after.and_then(|r| retry_after_seconds(r, now)).or_else(|| reset.and_then(|r| r.trim().parse::<u64>().ok()).map(|at| at.saturating_sub(now)));
+        let wait = match said {
+            Some(secs) => secs.clamp(LIMIT_SHORTEST, LIMIT_LONGEST),
+            None => {
+                self.times = self.times.saturating_add(1);
+                LIMIT_FIRST.saturating_mul(1 << (self.times - 1).min(10)).min(LIMIT_LONGEST)
+            }
+        };
+        self.until = self.until.max(now + wait);
+        wait
+    }
+
+    /// A question was answered normally: the next limit without a header waits an hour again.
+    fn answered(&mut self) {
+        self.times = 0;
+    }
+}
+
+/// Retry-After's wait in seconds: a number of seconds, or an HTTP date ("Wed, 21 Oct 2026 07:28:00
+/// GMT") taken from `now`. None when it's neither.
+fn retry_after_seconds(text: &str, now: u64) -> Option<u64> {
+    let t = text.trim();
+    if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) {
+        return t.parse().ok();
+    }
+    http_date(t).map(|at| at.saturating_sub(now))
+}
+
+/// An HTTP date (IMF-fixdate, "Wed, 21 Oct 2026 07:28:00 GMT") as seconds since 1970.
+fn http_date(text: &str) -> Option<u64> {
+    let parts: Vec<&str> = text.split_whitespace().collect();
+    let [_, day, month, year, time, "GMT"] = parts[..] else { return None };
+    let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].iter().position(|m| m.eq_ignore_ascii_case(month))? as i64 + 1;
+    let (day, year): (i64, i64) = (day.parse().ok()?, year.parse().ok()?);
+    let hms: Vec<i64> = time.split(':').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+    let [h, m, sec] = hms[..] else { return None };
+    if !(1..=31).contains(&day) || !(1970..=9999).contains(&year) || h > 23 || m > 59 || sec > 60 {
+        return None;
+    }
+    // Days since 1970 (Howard Hinnant's days_from_civil).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400 + h * 3600 + m * 60 + sec).ok()
+}
+
+/// Until when GitHub asked Glint to wait (seconds since 1970), if that's still ahead.
+fn limited_until() -> Option<u64> {
+    RATE.lock().unwrap_or_else(PoisonError::into_inner).wait_until(now_seconds())
+}
+
+/// "14:02" for a time in seconds since 1970, in local time (for the log and About).
+fn local_clock(at: u64) -> String {
+    let ahead = at.saturating_sub(now_seconds());
+    // (The local time now, moved on: no time zone sums of our own.)
+    let now = clock_text();
+    let (h, m) = now.split_once(':').and_then(|(h, m)| Some((h.parse::<u64>().ok()?, m.parse::<u64>().ok()?))).unwrap_or((0, 0));
+    let total = (h * 60 + m + ahead.div_ceil(60)) % (24 * 60);
+    format!("{}:{:02}", total / 60, total % 60)
+}
+
+/// GitHub answered `status` (403 or 429) to `request`: Glint waits as its headers say (`RateGate`).
+///
+/// SAFETY: `request` is an open WinHTTP request whose answer has been received.
+unsafe fn note_limit(request: *mut c_void, status: u32) -> NetError {
+    let retry_after = unsafe { header(request, WINHTTP_QUERY_RETRY_AFTER, None) };
+    let reset = unsafe { header(request, WINHTTP_QUERY_CUSTOM, Some(w!("x-ratelimit-reset"))) };
+    let wait = RATE.lock().unwrap_or_else(PoisonError::into_inner).limited(retry_after.as_deref(), reset.as_deref(), now_seconds());
+    log::line(&format!(
+        "update: GitHub answered {status} (too many requests; Retry-After {}, x-ratelimit-reset {}): nothing asked for {} minutes",
+        retry_after.as_deref().unwrap_or("none"),
+        reset.as_deref().unwrap_or("none"),
+        wait.div_ceil(60)
+    ));
+    NetError::Limited(status)
+}
+
+/// One header of a received answer, as text (`name` for WINHTTP_QUERY_CUSTOM). None when it isn't there.
+///
+/// SAFETY: `request` is an open WinHTTP request whose answer has been received.
+unsafe fn header(request: *mut c_void, what: u32, name: Option<PCWSTR>) -> Option<String> {
+    let mut buffer = vec![0u16; 512];
+    let mut len = (buffer.len() * 2) as u32;
+    // SAFETY: the buffer is as big as said (in bytes); the name is a NUL-terminated literal.
+    unsafe { WinHttpQueryHeaders(request, what, name.unwrap_or(PCWSTR::null()), Some(buffer.as_mut_ptr() as *mut c_void), &mut len, std::ptr::null_mut()) }.ok()?;
+    let text = String::from_utf16_lossy(&buffer[..(len as usize / 2).min(buffer.len())]);
+    Some(text.trim().to_string())
 }
 
 /// A WinHTTP handle, closed when dropped.
@@ -627,6 +892,16 @@ fn net_failed(e: windows::core::Error) -> NetError {
     NetError::Failed(net_problem(e.code().0 as u32 & 0xFFFF))
 }
 
+/// Where a question for `host` and `path` really goes: GitHub over HTTPS (host, path, port, secure) -
+/// or, testing, a fake GitHub on this PC (`GLINT_TEST_UPDATE_SERVER=<port>`): 127.0.0.1 only, plain
+/// HTTP, the host put in front of the path. Never anywhere else.
+fn target(host: &str, path: &str) -> (Vec<u16>, Vec<u16>, u16, bool) {
+    match std::env::var("GLINT_TEST_UPDATE_SERVER").ok().and_then(|p| p.trim().parse::<u16>().ok()).filter(|p| *p > 0) {
+        Some(port) => (wide("127.0.0.1"), wide(&format!("/{host}{path}")), port, false),
+        None => (wide(host), wide(path), INTERNET_DEFAULT_HTTPS_PORT, true),
+    }
+}
+
 /// Asks for `url` (https:// only) and hands the answer's body to `take`, piece by piece. `headers`:
 /// more request headers ("Name: value" lines), besides "User-Agent: Glint/<version>". All of it
 /// may take at most `limit`. Redirects are followed (never from HTTPS to plain HTTP); an answer
@@ -635,7 +910,7 @@ fn get(url: &str, headers: &str, limit: Duration, mut take: impl FnMut(&[u8]) ->
     let (host, path) = split_https(url).ok_or_else(|| NetError::Failed(format!("\"{url}\" isn't an https:// address")))?;
     let started = Instant::now();
     let agent = wide(&format!("Glint/{}", log::VERSION));
-    let (host, path) = (wide(host), wide(path));
+    let (host, path, port, secure) = target(host, path);
     let headers: Vec<u16> = headers.encode_utf16().collect();
     // SAFETY: the strings are NUL-terminated (the headers go with their length) and outlive the
     // calls; each handle is used only while it's open (they close in reverse order: the request,
@@ -652,18 +927,22 @@ fn get(url: &str, headers: &str, limit: Duration, mut take: impl FnMut(&[u8]) ->
         // Redirects never go from HTTPS to plain HTTP (WinHTTP's own default, made sure of).
         let policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP.to_ne_bytes();
         let _ = WinHttpSetOption(Some(session.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&policy));
-        let connection = Internet::new(WinHttpConnect(session.0, PCWSTR(host.as_ptr()), INTERNET_DEFAULT_HTTPS_PORT, 0))?;
+        let connection = Internet::new(WinHttpConnect(session.0, PCWSTR(host.as_ptr()), port, 0))?;
         // HTTPS, with the server's certificate checked (nothing here ever turns that off).
-        let request = Internet::new(WinHttpOpenRequest(connection.0, w!("GET"), PCWSTR(path.as_ptr()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE))?;
+        let request = Internet::new(WinHttpOpenRequest(connection.0, w!("GET"), PCWSTR(path.as_ptr()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), if secure { WINHTTP_FLAG_SECURE } else { Default::default() }))?;
         WinHttpSendRequest(request.0, (!headers.is_empty()).then_some(&headers[..]), None, 0, 0, 0).map_err(net_failed)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(net_failed)?;
         let mut status = 0u32;
         let mut len = std::mem::size_of::<u32>() as u32;
         WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut u32 as *mut c_void), &mut len, std::ptr::null_mut())
             .map_err(net_failed)?;
+        if status == 403 || status == 429 {
+            return Err(note_limit(request.0, status));
+        }
         if status != 200 {
             return Err(NetError::Status(status));
         }
+        RATE.lock().unwrap_or_else(PoisonError::into_inner).answered();
         let mut buffer = vec![0u8; 64 * 1024];
         loop {
             if started.elapsed() > limit {
@@ -677,6 +956,65 @@ fn get(url: &str, headers: &str, limit: Duration, mut take: impl FnMut(&[u8]) ->
             take(&buffer[..read as usize]).map_err(NetError::Failed)?;
         }
     }
+}
+
+/// Where `url` points on to (its answer's Location), without going there or reading a page. None
+/// when it doesn't point anywhere.
+fn points_to(url: &str) -> Result<Option<String>, NetError> {
+    let (host, path) = split_https(url).ok_or_else(|| NetError::Failed(format!("\"{url}\" isn't an https:// address")))?;
+    let agent = wide(&format!("Glint/{}", log::VERSION));
+    let (host, path, port, secure) = target(host, path);
+    // SAFETY: as in `get`: NUL-terminated strings that outlive the calls, handles used only while
+    // open, and a buffer as big as said (in bytes).
+    unsafe {
+        let mut session = WinHttpOpen(PCWSTR(agent.as_ptr()), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
+        if session.is_null() {
+            session = WinHttpOpen(PCWSTR(agent.as_ptr()), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
+        }
+        let session = Internet::new(session)?;
+        let [resolve, connect, send, receive] = STEP_LIMITS;
+        let _ = WinHttpSetTimeouts(session.0, resolve, connect, send, receive);
+        let connection = Internet::new(WinHttpConnect(session.0, PCWSTR(host.as_ptr()), port, 0))?;
+        let request = Internet::new(WinHttpOpenRequest(connection.0, w!("HEAD"), PCWSTR(path.as_ptr()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), if secure { WINHTTP_FLAG_SECURE } else { Default::default() }))?;
+        WinHttpSetOption(Some(request.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes())).map_err(net_failed)?;
+        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(net_failed)?;
+        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(net_failed)?;
+        let mut status = 0u32;
+        let mut len = std::mem::size_of::<u32>() as u32;
+        WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut u32 as *mut c_void), &mut len, std::ptr::null_mut())
+            .map_err(net_failed)?;
+        if status == 403 || status == 429 {
+            return Err(note_limit(request.0, status));
+        }
+        if !(300..400).contains(&status) {
+            return if status == 200 { Ok(None) } else { Err(NetError::Status(status)) };
+        }
+        RATE.lock().unwrap_or_else(PoisonError::into_inner).answered();
+        let mut buffer = vec![0u16; 2048];
+        let mut len = (buffer.len() * 2) as u32;
+        if WinHttpQueryHeaders(request.0, WINHTTP_QUERY_LOCATION, PCWSTR::null(), Some(buffer.as_mut_ptr() as *mut c_void), &mut len, std::ptr::null_mut()).is_err() {
+            return Ok(None);
+        }
+        Ok(Some(String::from_utf16_lossy(&buffer[..(len as usize / 2).min(buffer.len())])))
+    }
+}
+
+/// The version of `repo`'s newest release, from where `latest_url` points. A renamed repository
+/// points to its new name first: followed, on github.com only.
+fn newest_version(repo: &str) -> Result<Option<Version>, NetError> {
+    let mut url = latest_url(repo);
+    for _ in 0..3 {
+        let Some(next) = points_to(&url)? else { return Ok(None) };
+        if let Some(v) = version_in_release_url(&next) {
+            return Ok(Some(v));
+        }
+        let renamed = split_https(&next).is_some_and(|(host, path)| host.eq_ignore_ascii_case("github.com") && path.ends_with("/releases/latest"));
+        if !renamed {
+            return Ok(None);
+        }
+        url = next;
+    }
+    Ok(None)
 }
 
 /// The body of the answer to `url` (see `get`), at most MAX_ANSWER bytes.
@@ -821,10 +1159,12 @@ pub fn start_check(owner: shell::Owner, s: &Settings, asked: bool) -> bool {
     let started = shell::background("update: check", move || {
         let t0 = Instant::now();
         let found = check(&repo);
-        log::line(&format!("update check ({}): {} in {:.1} s", if asked { "asked" } else { "automatic" }, describe(&found), t0.elapsed().as_secs_f64()));
+        let metered = metered();
+        log::line(&format!("update check ({}): {} in {:.1} s{}", if asked { "asked" } else { "automatic" }, describe(&found), t0.elapsed().as_secs_f64(), if metered { " (metered connection)" } else { "" }));
         {
             let mut st = status_lock();
             st.checking = false;
+            st.metered = metered;
             st.failed_in_row = if matches!(found, Found::Failed(_)) { st.failed_in_row.saturating_add(1) } else { 0 };
             st.last = Some((found, clock_text()));
         }
@@ -837,6 +1177,51 @@ pub fn start_check(owner: shell::Owner, s: &Settings, asked: bool) -> bool {
         status_lock().checking = false;
     }
     started
+}
+
+/// Set while a peek is under way.
+static PEEKING: AtomicBool = AtomicBool::new(false);
+/// Set once the log said peeks are held for GitHub's limit (said once, not at every peek).
+static PEEK_HELD: AtomicBool = AtomicBool::new(false);
+
+/// Starts a peek on a thread of its own (unless one is under way): which version is the newest?
+/// `owner` (the main window) gets WM_APP_UPDATE / PEEKED only when it's worth a whole check.
+/// About shows nothing of it, and a peek that fails only goes in the log.
+pub fn start_peek(owner: shell::Owner, s: &Settings) {
+    if PEEKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // GitHub asked Glint to wait: no peek (so no check either) before then.
+    if let Some(until) = limited_until() {
+        if !PEEK_HELD.swap(true, Ordering::SeqCst) {
+            log::line(&format!("update peek: held until {} (GitHub's limit)", local_clock(until)));
+        }
+        PEEKING.store(false, Ordering::SeqCst);
+        return;
+    }
+    PEEK_HELD.store(false, Ordering::SeqCst);
+    let s = s.clone();
+    let started = shell::background("update: peek", move || {
+        let repo = if valid_repo(&s.update_repo) { s.update_repo.as_str() } else { settings::UPDATE_REPO };
+        match newest_version(repo) {
+            Ok(Some(v)) if worth_a_check(&v, &ours(), &s, &status(), now_seconds()) => {
+                log::line(&format!("update peek: {v} is out"));
+                // SAFETY: posting to a window handle is safe even if the window is gone.
+                unsafe {
+                    let _ = PostMessageW(Some(owner.hwnd()), WM_APP_UPDATE, WPARAM(PEEKED), LPARAM(0));
+                }
+            }
+            Ok(_) => {}
+            Err(NetError::Status(code)) => log::line(&format!("update peek: GitHub answered with error {code}")),
+            // (note_limit logged it.)
+            Err(NetError::Limited(_)) => {}
+            Err(NetError::Failed(why)) => log::line(&format!("update peek: failed ({why})")),
+        }
+        PEEKING.store(false, Ordering::SeqCst);
+    });
+    if !started {
+        PEEKING.store(false, Ordering::SeqCst);
+    }
 }
 
 /// For the log: what a check found, in a few words.
@@ -853,13 +1238,18 @@ fn describe(f: &Found) -> String {
 /// Looks for a new version (on a background thread): asks GitHub for `repo`'s newest release and,
 /// when it's newer, what's new in it.
 fn check(repo: &str) -> Found {
+    // GitHub asked Glint to wait: nothing is asked before then.
+    if let Some(until) = limited_until() {
+        return Found::Unavailable(format!("GitHub asked Glint to wait until {}", local_clock(until)));
+    }
     let repo = if valid_repo(repo) { repo } else { settings::UPDATE_REPO };
     let json = match fetch(&releases_url(repo), API_HEADERS) {
         Ok(json) => json,
         // No release yet (or a repository GitHub doesn't show).
         Err(NetError::Status(404)) => return Found::Unavailable("no release yet".into()),
-        // Too many checks from this network for now: GitHub's limit (60 an hour) was reached.
-        Err(NetError::Status(403 | 429)) => return Found::Unavailable("GitHub's limit on checks was reached".into()),
+        // Too many checks from this network for now: GitHub's limit (60 an hour) was reached
+        // (note_limit set the wait).
+        Err(NetError::Limited(_)) => return Found::Unavailable("GitHub's limit on checks was reached".into()),
         Err(NetError::Status(code)) => return Found::Failed(format!("GitHub answered with error {code}")),
         Err(NetError::Failed(why)) => return Found::Failed(why),
     };
@@ -1081,6 +1471,7 @@ fn download(release: &Release, cache: &Path) -> Result<PathBuf, String> {
     let size = std::fs::metadata(&file).map_or(0, |m| m.len());
     let problem = match got {
         Err(NetError::Status(code)) => Some(format!("GitHub answered with error {code}")),
+        Err(NetError::Limited(code)) => Some(format!("GitHub answered with error {code} (too many requests; Glint waits before it asks again)")),
         Err(NetError::Failed(why)) => Some(why),
         Ok(()) if saved.is_err() || size != release.size => Some(format!("only {size} of its {} bytes arrived", release.size)),
         Ok(()) => None,
@@ -1380,7 +1771,7 @@ impl Drop for Job {
 /// it wrote on its standard output, or why it failed.
 fn run(exe: &Path, args: &[&OsStr], limit: Duration) -> Result<String, String> {
     let mut cmd = Command::new(exe);
-    cmd.args(args).creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).env_remove("GLINT_TEST_VERSION").env_remove("GLINT_TEST_FINGERPRINT");
+    cmd.args(args).creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).env_remove("GLINT_TEST_VERSION").env_remove("GLINT_TEST_FINGERPRINT").env_remove("GLINT_TEST_METERED").env_remove("GLINT_TEST_UPDATE_SERVER");
     if let Some(dir) = exe.parent() {
         cmd.current_dir(dir);
     }
@@ -1451,7 +1842,7 @@ pub fn restart_after_quit(exe: PathBuf, hidden: bool) {
 pub fn restart_if_installed() {
     let Some((exe, hidden)) = RESTART.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
     let mut cmd = Command::new(&exe);
-    cmd.arg(AFTER_UPDATE).env_remove("GLINT_TEST_VERSION").env_remove("GLINT_TEST_FINGERPRINT");
+    cmd.arg(AFTER_UPDATE).env_remove("GLINT_TEST_VERSION").env_remove("GLINT_TEST_FINGERPRINT").env_remove("GLINT_TEST_METERED").env_remove("GLINT_TEST_UPDATE_SERVER");
     if hidden {
         cmd.arg(crate::registry::BACKGROUND_SWITCH);
     }
@@ -2162,6 +2553,169 @@ mod tests {
         assert_eq!(next_check_in(Some(&Found::UpToDate("1.0.0".into())), 0), EVERY);
         assert_eq!(next_check_in(Some(&Found::Unavailable("GitHub's limit on checks was reached".into())), 0), EVERY);
         assert_eq!(next_check_in(None, 0), EVERY);
+    }
+
+    #[test]
+    fn a_peek_comes_every_eight_to_twelve_minutes_and_a_check_every_twelve_hours() {
+        let start = Instant::now();
+        let mut sch = Schedule { due: Some(start + FIRST_CHECK), peek_due: Some(start + PEEK_EVERY) };
+        let (mut now, mut checks, mut peeks) = (start, Vec::new(), Vec::new());
+        // A day, going only by the timer.
+        while now < start + Duration::from_secs(24 * 3600) {
+            now += sch.wait(now).unwrap();
+            match sch.take_due(now, true) {
+                Look::Check => checks.push((now - start).as_secs()),
+                Look::Peek => peeks.push((now - start).as_secs()),
+                Look::Nothing => panic!("the timer went off for nothing"),
+            }
+        }
+        assert_eq!(checks, [30, 30 + 12 * 3600, 30 + 24 * 3600]);
+        // 8 to 12 minutes after the first check, and then no gap between looks over 12 minutes;
+        // peeks follow each other 8 to 12 minutes apart, not all equally (random, so many Glints
+        // don't ask together).
+        assert!((30 + 480..=30 + 720).contains(&peeks[0]), "{}", peeks[0]);
+        let mut all: Vec<u64> = checks.iter().chain(&peeks).copied().collect();
+        all.sort();
+        assert!(all.windows(2).all(|w| w[1] - w[0] <= 720), "{all:?}");
+        let gaps: Vec<u64> = peeks.windows(2).map(|w| w[1] - w[0]).filter(|g| (480..=720).contains(g)).collect();
+        assert!(gaps.len() > 100 && gaps.iter().any(|g| *g != gaps[0]), "{gaps:?}");
+        for _ in 0..1000 {
+            assert!((PEEK_EVERY - PEEK_JITTER..=PEEK_EVERY + PEEK_JITTER).contains(&peek_gap()));
+        }
+        // Automatic checks off: the timer goes on, nothing is looked at.
+        let mut off = Schedule { due: Some(start), peek_due: Some(start) };
+        assert_eq!(off.take_due(start, false), Look::Nothing);
+        assert!(off.wait(start).is_some_and(|w| (PEEK_EVERY - PEEK_JITTER..=PEEK_EVERY + PEEK_JITTER).contains(&w)));
+        // Back from the background after hours: a look 30 seconds later, not 10 minutes.
+        let late = Schedule { due: Some(start + EVERY), peek_due: Some(start) };
+        assert_eq!(late.wait(start + Duration::from_secs(3600)), Some(FIRST_CHECK));
+        // Not the main Glint: never.
+        assert_eq!((Schedule::default().wait(start), Schedule::default().take_due(start, true)), (None, Look::Nothing));
+    }
+
+    #[test]
+    fn a_peek_reads_the_version_from_the_address() {
+        let read = |u: &str| version_in_release_url(u).map(|v| v.to_string());
+        assert_eq!(read("https://github.com/estrogenjunkie/glint/releases/tag/v26.12.7").as_deref(), Some("26.12.7"));
+        assert_eq!(read("https://github.com/a/b/releases/tag/1.0.25-beta.1").as_deref(), Some("1.0.25-beta.1"));
+        for bad in ["https://github.com/a/b/releases", "https://github.com/a/b/releases/tag/nightly", "https://evil.com/a/b/releases/tag/v99.0.0", "http://github.com/a/b/releases/tag/v99.0.0", ""] {
+            assert_eq!(read(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_peek_leads_to_a_check_only_for_something_new() {
+        let (ours, mut s, mut st) = (v("26.12.6"), Settings::default(), Status::default());
+        let new = v("26.12.7");
+        assert!(worth_a_check(&new, &ours, &s, &st, 100));
+        assert!(!worth_a_check(&ours, &ours, &s, &st, 100));
+        assert!(!worth_a_check(&v("26.12.5"), &ours, &s, &st, 100));
+        // LATER and SKIP THIS VERSION hold.
+        s.remind_update_after = 1000;
+        assert!(!worth_a_check(&new, &ours, &s, &st, 999) && worth_a_check(&new, &ours, &s, &st, 1000));
+        s.skipped_update = Some("26.12.7".into());
+        assert!(!worth_a_check(&new, &ours, &s, &st, 1000) && worth_a_check(&v("26.12.8"), &ours, &s, &st, 1000));
+        // "Update automatically": neither holds it back, but one in place or that failed isn't fetched
+        // again every ten minutes.
+        s.update_automatically = true;
+        assert!(worth_a_check(&new, &ours, &s, &st, 100));
+        st.put_in_place = Some("26.12.7".into());
+        assert!(!worth_a_check(&new, &ours, &s, &st, 100));
+        st.put_in_place = None;
+        st.failed_by_itself = Some(("26.12.7".into(), "no room".into()));
+        assert!(!worth_a_check(&new, &ours, &s, &st, 100) && worth_a_check(&v("26.12.8"), &ours, &s, &st, 100));
+    }
+
+    #[test]
+    fn a_metered_connection_asks_instead_of_downloading() {
+        use windows::Win32::Networking::NetworkListManager::*;
+        // "Update automatically": put in place quietly only when automatic, not metered, no prompt open.
+        assert!(install_quietly(false, true, false, false));
+        assert!(!install_quietly(false, true, true, false), "metered: the prompt asks instead");
+        assert!(!install_quietly(true, true, false, false) && !install_quietly(false, false, false, false) && !install_quietly(false, true, false, true));
+        // What counts as metered.
+        for (cost, want) in [
+            (NLM_CONNECTION_COST_UNRESTRICTED.0, false),
+            (NLM_CONNECTION_COST_UNKNOWN.0, false),
+            (NLM_CONNECTION_COST_FIXED.0, true),
+            (NLM_CONNECTION_COST_VARIABLE.0, true),
+            (NLM_CONNECTION_COST_UNRESTRICTED.0 | NLM_CONNECTION_COST_ROAMING.0, true),
+            (NLM_CONNECTION_COST_FIXED.0 | NLM_CONNECTION_COST_OVERDATALIMIT.0, true),
+            (NLM_CONNECTION_COST_UNRESTRICTED.0 | NLM_CONNECTION_COST_CONGESTED.0, false),
+        ] {
+            assert_eq!(cost_is_metered(cost as u32), want, "{cost:#x}");
+        }
+        // This PC's answer comes without failing (whatever it is).
+        println!("this PC's connection cost: {:?}", connection_cost());
+        // A peek on a metered connection: "Update automatically" no longer skips LATER and SKIP.
+        let (ours, mut s, mut st) = (v("26.12.7"), Settings::default(), Status::default());
+        s.update_automatically = true;
+        s.remind_update_after = 1000;
+        assert!(worth_a_check(&v("26.12.8"), &ours, &s, &st, 100));
+        st.metered = true;
+        assert!(!worth_a_check(&v("26.12.8"), &ours, &s, &st, 100) && worth_a_check(&v("26.12.8"), &ours, &s, &st, 1000));
+    }
+
+    #[test]
+    fn too_many_requests_waits_as_github_says() {
+        let now = 1_800_000_000;
+        // 429 with Retry-After in seconds: that long.
+        let mut gate = RateGate::default();
+        assert_eq!(gate.limited(Some("120"), None, now), 120);
+        assert_eq!(gate.wait_until(now + 119), Some(now + 120));
+        assert_eq!(gate.wait_until(now + 120), None);
+        // Retry-After as a date.
+        assert_eq!(http_date("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(http_date("Wed, 21 Oct 2015 07:28:00 GMT"), Some(1_445_412_480));
+        let mut gate = RateGate::default();
+        let at = 1_445_412_480;
+        assert_eq!(gate.limited(Some("Wed, 21 Oct 2015 07:28:00 GMT"), None, at - 600), 600);
+        // x-ratelimit-reset (seconds since 1970), when there's no Retry-After.
+        let mut gate = RateGate::default();
+        assert_eq!(gate.limited(None, Some(&(now + 1800).to_string()), now), 1800);
+        // Nothing said: an hour, then two, four... at most a day; an answer starts over.
+        let mut gate = RateGate::default();
+        let waits: Vec<u64> = (0..7).map(|_| gate.limited(None, None, now)).collect();
+        assert_eq!(waits, [3600, 7200, 14400, 28800, 57600, 86400, 86400]);
+        gate.answered();
+        assert_eq!(gate.limited(Some("nonsense"), Some(""), now), 3600);
+        // A wait GitHub names is kept sensible: at least a minute, at most a day.
+        let mut gate = RateGate::default();
+        assert_eq!(gate.limited(Some("0"), None, now), 60);
+        assert_eq!(gate.limited(Some("9999999"), None, now), 86400);
+        // A shorter wait never shortens one already running.
+        let mut gate = RateGate::default();
+        gate.limited(Some("3000"), None, now);
+        gate.limited(Some("60"), None, now);
+        assert_eq!(gate.wait_until(now + 2999), Some(now + 3000));
+        for bad in ["", "Wed, 21 Oct 2015 07:28:00", "Wed, 32 Oct 2015 07:28:00 GMT", "Wed, 21 Foo 2015 07:28:00 GMT", "21 Oct 2015 07:28:00 GMT"] {
+            assert_eq!(http_date(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn while_github_says_wait_a_check_asks_nothing() {
+        // (The shared gate: set, checked, and put back.) An unreachable repository name: were it
+        // asked, the answer would be a 404 ("no release yet"), not the wait.
+        let before = *RATE.lock().unwrap();
+        RATE.lock().unwrap().limited(Some("600"), None, now_seconds());
+        let found = check("estrogenjunkie/no-such-repo-here");
+        assert!(matches!(&found, Found::Unavailable(why) if why.starts_with("GitHub asked Glint to wait until")), "{found:?}");
+        assert!(limited_until().is_some());
+        *RATE.lock().unwrap() = before;
+    }
+
+    /// Asks the real GitHub, also by the repository's old name. Run by hand: cargo test -- --ignored.
+    #[test]
+    #[ignore]
+    fn a_peek_at_the_real_github() {
+        for repo in [settings::UPDATE_REPO, "npr-tami/glint"] {
+            let t = Instant::now();
+            let seen = newest_version(repo).unwrap().expect("a version");
+            println!("{repo}: {seen} in {} ms", t.elapsed().as_millis());
+            assert!(seen >= v("26.12.7"));
+        }
+        assert_eq!(newest_version("estrogenjunkie/no-such-repo-here"), Err(NetError::Status(404)));
     }
 
     #[test]

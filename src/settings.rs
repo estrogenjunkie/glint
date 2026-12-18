@@ -1226,7 +1226,8 @@ pub struct Settings {
     // ----- updates (update.rs)
     /// "Check for updates automatically": about 30 seconds after Glint starts, and then every 12
     /// hours while it's on screen (never while it's hidden in the background), Glint looks for a new
-    /// version and says so when there is one. The update window's "Turn off automatic updates"
+    /// version and says so when there is one; in between it peeks every 10 minutes at which release
+    /// is the newest. The update window's "Turn off automatic updates"
     /// turns it off.
     pub check_for_updates: bool,
     /// "Update automatically": a new version an automatic check finds is downloaded and put in place
