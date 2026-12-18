@@ -1434,6 +1434,15 @@ static RESTART: Mutex<Option<(PathBuf, bool)>> = Mutex::new(None);
 /// After a successful install: once the window is gone, main.rs starts `exe --after-update`
 /// (`hidden`: Glint was hidden in the background by then, so the new one starts hidden too).
 pub fn restart_after_quit(exe: PathBuf, hidden: bool) {
+    if !hidden {
+        // Glint is still in front now (UPDATE was just pressed), but the new one starts only once
+        // this window is gone, and Windows may then refuse it the front: it would open unfocused,
+        // behind what the person is using. Passed on while we may: any process may come to the front.
+        // SAFETY: a plain request with no pointers.
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY);
+        }
+    }
     *RESTART.lock().unwrap_or_else(PoisonError::into_inner) = Some((exe, hidden));
 }
 

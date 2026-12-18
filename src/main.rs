@@ -303,6 +303,11 @@ fn main() {
         // case the new one doesn't work out.
         update::remove_old_exes(after_update);
     }
+    if after_update && !hidden {
+        // Just updated: the window comes back in front and focused, as the old one was when UPDATE
+        // was pressed (the old Glint let any process come to the front just before it quit).
+        window::to_front_after_update(hwnd);
+    }
     if std::env::var_os("GLINT_TEST_CRASH").is_some_and(|v| !v.is_empty()) {
         panic!("GLINT_TEST_CRASH is set: this is a test of the crash report, not a real problem");
     }

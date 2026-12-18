@@ -867,6 +867,19 @@ fn bring_to_front(hwnd: HWND, ptr: *mut Window) {
     }
 }
 
+/// Just after an update (main.rs, `--after-update`): the new window, shown already, is restored if
+/// minimised and brought to the front with the focus.
+pub fn to_front_after_update(hwnd: HWND) {
+    // SAFETY: window calls on our own, live window.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, crate::testhide::show(SW_RESTORE));
+        }
+        let front = crate::testhide::front(hwnd).as_bool();
+        log::line(&format!("after the update: brought to the front (in front: {front})"));
+    }
+}
+
 /// A window hidden in the background may have been left on a screen that is gone since (a laptop
 /// taken away from its second monitor): it's moved onto the nearest screen there is, as at start.
 fn onto_a_screen(hwnd: HWND) {
