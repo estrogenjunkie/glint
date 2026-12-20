@@ -1,5 +1,11 @@
 # Changelog
 
+## 26.12.8 · 20/12/2026 21:27
+
+- Improved update checks
+- Tidied up source
+- Bring focus back after an update
+
 ## 26.12.7 · 17/12/2026 15:57
 
 - Added more rows to the Skins window, like Corner roundness and Made by
