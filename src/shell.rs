@@ -77,23 +77,64 @@ pub fn quiet_thread() {
     }
 }
 
+/// Whether the main window is hidden in the background (see [`efficiency_mode`]).
+static HIDDEN: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+
 /// Windows' efficiency mode for the whole of Glint (the green leaf in Task Manager) while it's
 /// hidden in the background, and back to normal when its window shows again. Needs no admin.
+/// Not while a copy, move, compress or extract runs in the copy queue, though: efficiency mode
+/// makes those crawl when the PC is busy (a 3 GB zip took 506 s instead of 20 s). It starts once
+/// the queue is empty ([`work_changed`]).
 pub fn efficiency_mode(on: bool) {
+    let mut hidden = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
+    *hidden = on;
+    set_mode(on);
+}
+
+/// The copy queue got a job or lost one: Glint's mode follows (see [`efficiency_mode`]).
+pub fn work_changed() {
+    let hidden = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
+    set_mode(*hidden);
+}
+
+/// While the copy queue works, Glint asks Windows for full speed, wherever its window is: left to
+/// itself, Windows slows an app whose window is behind others when the PC is busy (a 3 GB zip took
+/// 31-43 s instead of 11 s). Otherwise efficiency mode when hidden, or Windows decides.
+fn set_mode(hidden: bool) {
+    if crate::copyqueue::busy() {
+        set_power(Power::Full);
+    } else if hidden {
+        set_power(Power::Efficiency);
+    } else {
+        set_power(Power::Windows);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Power {
+    /// Never slowed by Windows' power throttling (EcoQoS), normal priority.
+    Full,
+    /// Windows decides, as for any app; normal priority.
+    Windows,
+    /// Efficiency mode: EcoQoS and idle priority.
+    Efficiency,
+}
+
+fn set_power(power: Power) {
     use windows::Win32::System::Threading::{
         GetCurrentProcess, SetPriorityClass, SetProcessInformation, ProcessPowerThrottling, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
         PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
     };
     let state = PROCESS_POWER_THROTTLING_STATE {
         Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        // Off: Windows decides again (ControlMask 0), as for any app.
-        ControlMask: if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
-        StateMask: if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+        // Windows decides: ControlMask 0. Full: controlled, and not throttled (StateMask 0).
+        ControlMask: if power == Power::Windows { 0 } else { PROCESS_POWER_THROTTLING_EXECUTION_SPEED },
+        StateMask: if power == Power::Efficiency { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
     };
     // SAFETY: the pseudo-handle of this process; `state` lives through the call.
     unsafe {
         let _ = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state as *const _ as *const core::ffi::c_void, std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32);
-        let _ = SetPriorityClass(GetCurrentProcess(), if on { IDLE_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS });
+        let _ = SetPriorityClass(GetCurrentProcess(), if power == Power::Efficiency { IDLE_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS });
     }
 }
 

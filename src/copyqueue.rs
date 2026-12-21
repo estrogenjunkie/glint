@@ -89,6 +89,8 @@ impl Ticket {
         });
         q.tasks.push(task.clone());
         drop(q);
+        // (Hidden in the background, Glint leaves efficiency mode while it works.)
+        crate::shell::work_changed();
         wake();
         Ticket(task)
     }
@@ -132,6 +134,7 @@ impl Drop for Ticket {
         });
         lock().tasks.retain(|t| t.id != self.0.id);
         TURN.notify_all();
+        crate::shell::work_changed();
         wake();
     }
 }
