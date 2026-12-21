@@ -71,6 +71,8 @@ mod frame;
 mod icons;
 mod inuse;
 mod life;
+// "Show in folder" from a browser: the file gets selected.
+mod showinfolder;
 mod keymap;
 mod kit;
 mod home;
@@ -216,15 +218,29 @@ fn main() {
     let target = start.map(|s| life::resolve_target(&s, &cwd));
     // One main Glint: when one runs already (maybe hidden in the background), it gets the folder and
     // this one ends. An extra window (Ctrl+N) and --bench are windows of their own.
+    // A browser's "Show in folder" starts Glint with the folder only, then asks which file to
+    // select: a stand-in waits for that question (showinfolder.rs), without holding the folder up.
+    let stand_in = if bench || switches.new_window || switches.background { None } else { target.as_ref().and_then(showinfolder::start) };
     let main = if bench || switches.new_window {
         false
     } else {
         match life::start(target.clone(), switches.background) {
             life::Start::Main => true,
-            life::Start::HandedOver => return,
+            life::Start::HandedOver => {
+                // (This glint.exe ending would take the stand-in with it.)
+                if let Some(s) = stand_in {
+                    s.wait();
+                }
+                return;
+            }
             life::Start::Extra => false,
         }
     };
+    // The main Glint now: the stand-in carries on by itself and hands the file to this window
+    // through the door. An extra window has no door: it goes.
+    if let Some(s) = stand_in.filter(|_| !main) {
+        s.cancel();
+    }
     if !main {
         settings::set_extra_window();
     }
