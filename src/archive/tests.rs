@@ -2169,3 +2169,109 @@ fn packing_with_a_password() {
     pack_with(&plan, &out, Format::SevenZ, Some("")).expect("pack");
     assert!(read(&out, "", &out).error.is_none());
 }
+
+/// "Use all cores": a zip packed several files at once is the same as one packed one by one -
+/// every file, folder, date and password - with big files going through hidden pieces next to the
+/// new zip, which are all gone after. A 7z packs either way too.
+#[test]
+fn zip_packed_on_all_cores_is_the_same_as_on_one() {
+    let dir = scratch("all-cores");
+    let top = dir.join("Many");
+    std::fs::create_dir_all(top.join("deep").join("deeper")).expect("mkdir");
+    std::fs::create_dir_all(top.join("empty")).expect("mkdir");
+    for i in 0..60u32 {
+        let at = if i % 3 == 0 { top.join("deep") } else { top.clone() };
+        std::fs::write(at.join(format!("file {i:02}.txt")), format!("{i} ").repeat(i as usize * 50)).expect("write");
+    }
+    std::fs::write(top.join("deep").join("deeper").join("zero.txt"), b"").expect("write");
+    // Bigger than a piece kept in memory: packed into a hidden file first.
+    let big: Vec<u8> = (0..(9u32 << 20)).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    std::fs::write(top.join("big one.bin"), &big).expect("write");
+    std::fs::write(top.join("deep").join("big two.bin"), &big[..(9 << 20) - 7]).expect("write");
+    let never = AtomicBool::new(false);
+    let plan = plan_pack(&[s(&top)], &never).expect("plan").expect("not stopped");
+    for all in [true, false] {
+        set_pack_all_cores(all);
+        for format in [Format::Zip, Format::SevenZ] {
+            let out = dir.join(format!("Many {all}{}", format.ext()));
+            pack(&plan, &s(&out), format).unwrap_or_else(|e| panic!("{all} {format:?}: {e}"));
+            let back = dir.join(format!("back {all} {}", format.ext().replace('.', "")));
+            std::fs::create_dir_all(&back).expect("mkdir");
+            extract_all(&s(&out), &s(&back), &mut Vec::new()).expect("extract");
+            assert_eq!(tree(&back.join("Many")), tree(&top), "{all} {format:?}");
+        }
+        // Locked: every file opens with the password, in the plan's order.
+        let out = dir.join(format!("Locked {all}.zip"));
+        pack_with(&plan, &s(&out), Format::Zip, Some("pässword")).expect("pack");
+        let mut z = zip::ZipArchive::new(File::open(&out).expect("open")).expect("zip");
+        let names: Vec<String> = z.file_names().map(|n| n.expect("name").into_owned()).collect();
+        let wanted: Vec<String> = plan.items.iter().map(|p| if p.is_dir { format!("{}/", p.name) } else { p.name.clone() }).collect();
+        assert_eq!(names.len(), wanted.len());
+        for i in 0..z.len() {
+            let mut f = z.by_index_decrypt(i, "pässword".as_bytes()).expect("opens");
+            let mut got = Vec::new();
+            f.read_to_end(&mut got).expect("read");
+            let name = f.name().expect("name").to_string();
+            assert_eq!(name, wanted[i], "same order");
+            if !f.is_dir() {
+                let on_disk = dir.join(name.replace('/', "\\"));
+                assert_eq!(got, std::fs::read(&on_disk).expect("read"), "{name}");
+            }
+        }
+    }
+    set_pack_all_cores(true);
+    let left: Vec<String> = std::fs::read_dir(&dir).expect("list").filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".part")).collect();
+    assert!(left.is_empty(), "pieces left behind: {left:?}");
+}
+
+/// CANCEL while a zip is being packed on several cores, with big files in hidden pieces next to
+/// it: the zip and every piece are gone after.
+#[test]
+fn zip_cancelled_while_packing_on_all_cores_leaves_nothing() {
+    let dir = scratch("all-cores-cancel");
+    let top = dir.join("Big");
+    std::fs::create_dir_all(&top).expect("mkdir");
+    let mut seed = 7u32;
+    let big: Vec<u8> = (0..(24u32 << 20))
+        .map(|_| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 24) as u8
+        })
+        .collect();
+    for i in 0..8 {
+        std::fs::write(top.join(format!("big {i}.bin")), &big).expect("write");
+    }
+    for i in 0..40 {
+        std::fs::write(top.join(format!("small {i}.txt")), format!("{i} ").repeat(2000)).expect("write");
+    }
+    let never = AtomicBool::new(false);
+    let plan = plan_pack(&[s(&top)], &never).expect("plan").expect("not stopped");
+    set_pack_all_cores(true);
+    let label = format!("archive test: cancelled on all cores {}", std::process::id());
+    let ticket = crate::copyqueue::Ticket::join(label.clone());
+    assert!(ticket.wait_turn());
+    let id = crate::copyqueue::shown().into_iter().find(|t| t.label == label).expect("listed").id;
+    let out = dir.join("Big.zip");
+    let parts = |dir: &Path| -> Vec<String> {
+        std::fs::read_dir(dir).expect("list").filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".part")).collect()
+    };
+    let watch = dir.clone();
+    let canceller = std::thread::spawn(move || {
+        let start = Instant::now();
+        // CANCEL once a piece is being packed next to the zip.
+        while parts(&watch).is_empty() && start.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let seen = !parts(&watch).is_empty();
+        crate::copyqueue::cancel(id);
+        seen
+    });
+    let result = pack(&plan, &s(&out), Format::Zip);
+    let seen = canceller.join().expect("canceller");
+    drop(ticket);
+    assert!(seen, "a piece was being packed when CANCEL came");
+    assert_eq!(result.expect_err("cancelled"), CANCELLED);
+    assert!(!out.exists(), "the half-made zip is removed");
+    let left = parts(&dir);
+    assert!(left.is_empty(), "pieces left behind: {left:?}");
+}

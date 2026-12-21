@@ -255,6 +255,7 @@ fn main() {
     let unsettled = if main { settings::settle() } else { Vec::new() };
     let loaded = settings::load();
     log::set_error_log(loaded.error_log);
+    archive::set_pack_all_cores(loaded.pack_all_cores);
     for problem in unsettled {
         log::error(&problem);
     }

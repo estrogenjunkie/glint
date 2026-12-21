@@ -139,6 +139,23 @@ impl Drop for Ticket {
     }
 }
 
+/// The task this thread works on, for threads that help it (archive.rs packs a zip's files on
+/// several cores): they report to it and hold while it's paused.
+#[derive(Clone)]
+pub struct Share(Option<Arc<Task>>);
+
+/// This thread's task, to hand to helper threads ([`Share::enter`]).
+pub fn share() -> Share {
+    Share(CURRENT.with(|c| c.borrow().clone()))
+}
+
+impl Share {
+    /// The calling (helper) thread works on this task from now on.
+    pub fn enter(&self) {
+        CURRENT.with(|c| *c.borrow_mut() = self.0.clone());
+    }
+}
+
 /// The copy engine's (or archive.rs's) report on this thread's task: `so_far` of `total` work
 /// done. Holds the copy while it's paused. False: it was cancelled (the engine is told to stop).
 pub fn progress(total: u32, so_far: u32) -> bool {

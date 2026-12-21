@@ -1293,6 +1293,9 @@ pub struct Settings {
     /// How many times a second the Space preview shows a playing video's newest frame: 30, 60,
     /// 120 or 240 (Settings > Files > Video preview).
     pub video_fps: f32,
+    /// Compress packs on every core of the processor: zip files several at once, 7z with several
+    /// packers (archive.rs). Off: one core, which leaves the PC calmer while it works.
+    pub pack_all_cores: bool,
 }
 
 impl Default for Settings {
@@ -1391,6 +1394,7 @@ impl Default for Settings {
             preview_wrap: true,
             preview_volume: 0.5,
             video_fps: 30.0,
+            pack_all_cores: true,
         }
     }
 }
@@ -1474,6 +1478,8 @@ const CHOICES: &[&str] = &[
     "PreviewWrap",
     "PreviewVolume",
     "VideoFps",
+    // Compress (archive.rs).
+    "PackAllCores",
 ];
 
 /// The frame rates Settings offers for playing videos; anything else in the file becomes the

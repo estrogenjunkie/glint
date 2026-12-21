@@ -23,13 +23,13 @@
 //! Unpacking and packing report how far they are to the copy queue (copyqueue.rs) when they run in
 //! it: its list then shows them with Pause and Cancel.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
@@ -1541,12 +1541,12 @@ struct RarOut {
 impl Write for RarOut {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if let Err(e) = self.file.write_all(buf) {
-            self.meter.problem.replace(Some(write_error(&self.path, &e)));
+            self.meter.fail(write_error(&self.path, &e));
             return Err(io::Error::other("stopped"));
         }
         self.written += buf.len() as u64;
         if !self.meter.add(buf.len() as u64) {
-            self.meter.problem.replace(Some(CANCELLED.to_string()));
+            self.meter.fail(CANCELLED.to_string());
             return Err(io::Error::other("stopped"));
         }
         Ok(buf.len())
@@ -1575,7 +1575,7 @@ fn extract_rar(archive: &str, a: &RarSet, files: &[(&Item, &Path)], password: Op
     if let Some(why) = files.iter().find_map(|(item, _)| a.cut_off(item)) {
         return Err(why);
     }
-    let local = std::rc::Rc::new(Meter { total: meter.total, done: Cell::new(meter.done.get()), problem: RefCell::new(None) });
+    let local = std::rc::Rc::new(Meter { total: meter.total, done: AtomicU64::new(meter.done()), problem: Mutex::new(None) });
     let whole: std::rc::Rc<RefCell<HashSet<PathBuf>>> = std::rc::Rc::default();
     let mut made: Vec<(usize, PathBuf)> = Vec::new();
     let mut failed: Option<String> = None;
@@ -1597,7 +1597,7 @@ fn extract_rar(archive: &str, a: &RarSet, files: &[(&Item, &Path)], password: Op
             None => RarStep::Skip,
         }
     });
-    meter.done.set(local.done.get());
+    meter.set_done(local.done());
     // A file begun but not finished (an error, CANCEL) goes again; after an error, so does the last
     // one begun, even when it's all there (a rar4 file checks its data only once it's all out).
     let whole = whole.borrow();
@@ -1608,7 +1608,7 @@ fn extract_rar(archive: &str, a: &RarSet, files: &[(&Item, &Path)], password: Op
         half_locked |= wanted.get(index).is_some_and(|(item, _)| item.locked);
         let _ = std::fs::remove_file(path);
     }
-    if let Some(why) = local.problem.take().or(failed) {
+    if let Some(why) = local.take_problem().or(failed) {
         return Err(why);
     }
     if let Err(e) = result {
@@ -2074,46 +2074,253 @@ fn cut(path: &str, size: u64) -> Result<Vec<String>, String> {
     Ok(names.into_iter().take(n as usize).collect())
 }
 
-fn pack_zip(plan: &Packing, file: File, out: &Path, password: Option<&str>, meter: &Meter) -> Result<(), String> {
-    use zip::write::SimpleFileOptions;
-    let zip_error = |e: zip::result::ZipError| match e {
-        zip::result::ZipError::Io(e) => write_error(out, &e),
-        e => format!("Failed to write \u{201c}{}\u{201d} ({e}).", out.display()),
-    };
-    let mut zip = zip::ZipWriter::new(BufWriter::new(file));
-    let mut buf = vec![0u8; 256 * 1024];
-    for p in &plan.items {
-        let mut opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).compression_level(Some(6));
-        if let Some(t) = p.modified.and_then(dos_time) {
-            opts = opts.last_modified_time(t);
-        }
-        if p.is_dir {
-            zip.add_directory(p.name.as_str(), opts).map_err(zip_error)?;
-            continue;
-        }
-        let opts = opts.large_file(p.size >= ZIP64_FROM);
-        let opts = match password {
-            Some(pw) => opts.with_aes_encryption(zip::AesMode::Aes256, pw),
-            None => opts,
-        };
-        zip.start_file(p.name.as_str(), opts).map_err(zip_error)?;
-        let mut feed = Feed::new(&p.path, meter);
-        loop {
-            let n = match feed.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(_) => return Err(meter.problem.take().unwrap_or_else(|| read_error(&p.path, &io::Error::other("read failed")))),
-            };
-            zip.write_all(&buf[..n]).map_err(|e| write_error(out, &e))?;
+/// Whether Compress packs on every core ("Use multiple cores" under More settings, on by default).
+static ALL_CORES: AtomicBool = AtomicBool::new(true);
+
+/// Settings' "Use multiple cores" (main.rs at start, the Settings window on a change).
+pub fn set_pack_all_cores(on: bool) {
+    ALL_CORES.store(on, Ordering::Relaxed);
+}
+
+/// How many cores Compress may keep busy: all of them, or one.
+fn pack_cores() -> usize {
+    if ALL_CORES.load(Ordering::Relaxed) {
+        std::thread::available_parallelism().map_or(1, |n| n.get())
+    } else {
+        1
+    }
+}
+
+/// A file packed on its own, waiting to go into the zip at its place: a zip of just that file, in
+/// memory or (when big) in a hidden file next to the new zip.
+enum Piece {
+    Memory(Vec<u8>),
+    Disk(PathBuf),
+}
+
+impl Piece {
+    fn discard(self) {
+        if let Piece::Disk(path) = self {
+            let _ = std::fs::remove_file(path);
         }
     }
-    let mut w = zip.finish().map_err(zip_error)?;
+}
+
+/// Files up to this size are packed in memory when several are packed at once; bigger ones into a
+/// hidden file next to the new zip (so memory stays low: at most two pieces per core wait).
+const PIECE_IN_MEMORY: u64 = 8 << 20;
+
+fn zip_problem(out: &Path) -> impl Fn(zip::result::ZipError) -> String + '_ {
+    move |e| match e {
+        zip::result::ZipError::Io(e) => write_error(out, &e),
+        e => format!("Failed to write \u{201c}{}\u{201d} ({e}).", out.display()),
+    }
+}
+
+/// How a file or folder goes into the zip: Deflate at zlib's usual level, its date, AES-256 with a
+/// password.
+fn zip_options<'k>(p: &Packed, password: Option<&'k str>) -> zip::write::FileOptions<'k, 'static, ()> {
+    let mut opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).compression_level(Some(6));
+    if let Some(t) = p.modified.and_then(dos_time) {
+        opts = opts.last_modified_time(t);
+    }
+    if p.is_dir {
+        return opts;
+    }
+    let opts = opts.large_file(p.size >= ZIP64_FROM);
+    match password {
+        Some(pw) => opts.with_aes_encryption(zip::AesMode::Aes256, pw),
+        None => opts,
+    }
+}
+
+/// Packs the file `p` into `zip` as its next entry.
+fn zip_file<W: Write + io::Seek>(zip: &mut zip::ZipWriter<W>, p: &Packed, password: Option<&str>, out: &Path, meter: &Meter, buf: &mut [u8]) -> Result<(), String> {
+    zip.start_file(p.name.as_str(), zip_options(p, password)).map_err(zip_problem(out))?;
+    let mut feed = Feed::new(&p.path, meter);
+    loop {
+        let n = match feed.read(buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(_) => return Err(meter.problem().unwrap_or_else(|| read_error(&p.path, &io::Error::other("read failed")))),
+        };
+        zip.write_all(&buf[..n]).map_err(|e| write_error(out, &e))?;
+    }
+}
+
+fn pack_zip(plan: &Packing, file: File, out: &Path, password: Option<&str>, meter: &Meter) -> Result<(), String> {
+    let mut zip = zip::ZipWriter::new(BufWriter::new(file));
+    let files = plan.items.iter().filter(|p| !p.is_dir).count();
+    let workers = pack_cores().min(MOST_THREADS).min(files);
+    if workers > 1 {
+        pack_zip_at_once(plan, &mut zip, out, password, meter, workers)?;
+    } else {
+        let mut buf = vec![0u8; 256 * 1024];
+        for p in &plan.items {
+            if p.is_dir {
+                zip.add_directory(p.name.as_str(), zip_options(p, password)).map_err(zip_problem(out))?;
+            } else {
+                zip_file(&mut zip, p, password, out, meter, &mut buf)?;
+            }
+        }
+    }
+    let mut w = zip.finish().map_err(zip_problem(out))?;
     w.flush().map_err(|e| write_error(out, &e))
+}
+
+/// Packs `workers` files at once, each on a core of its own, and puts them into `zip` in the
+/// plan's order as they're done (Deflate packs one file on one core, so this is what makes a zip
+/// of many files faster; one big file still takes as long as before). The zip comes out the same
+/// as packed one by one.
+fn pack_zip_at_once<W: Write + io::Seek>(plan: &Packing, zip: &mut zip::ZipWriter<W>, out: &Path, password: Option<&str>, meter: &Meter, workers: usize) -> Result<(), String> {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{mpsc, Condvar};
+    let order: Vec<&Packed> = plan.items.iter().filter(|p| !p.is_dir).collect();
+    // How far ahead of the writer the packers may get: two pieces a core.
+    let ahead = workers * 2;
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    // (How many pieces are in the zip; the packers wait on it when far enough ahead.)
+    let written = (Mutex::new(0usize), Condvar::new());
+    let task = crate::copyqueue::share();
+    let (tx, rx) = mpsc::channel::<(usize, Result<Piece, String>)>();
+    let tag = format!("{}.{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    let result = std::thread::scope(|s| {
+        for _ in 0..workers {
+            let tx = tx.clone();
+            let (order, next, stop, written, task, tag) = (&order, &next, &stop, &written, &task, &tag);
+            s.spawn(move || {
+                task.enter();
+                let mut buf = vec![0u8; 256 * 1024];
+                loop {
+                    let k = next.fetch_add(1, Ordering::SeqCst);
+                    if k >= order.len() || stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    {
+                        let (lock, turn) = written;
+                        let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while k >= *done + ahead && !stop.load(Ordering::SeqCst) {
+                            done = turn.wait(done).unwrap_or_else(|e| e.into_inner());
+                        }
+                    }
+                    if stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let piece = pack_piece(order[k], k, tag, out, password, meter, &mut buf);
+                    if piece.is_err() {
+                        stop.store(true, Ordering::SeqCst);
+                    }
+                    if let Err(e) = tx.send((k, piece)) {
+                        if let (_, Ok(p)) = e.0 {
+                            p.discard();
+                        }
+                        return;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        let mut waiting: BTreeMap<usize, Result<Piece, String>> = BTreeMap::new();
+        let mut k = 0;
+        let mut outcome = Ok(());
+        for p in &plan.items {
+            if p.is_dir {
+                if let Err(e) = zip.add_directory(p.name.as_str(), zip_options(p, password)) {
+                    outcome = Err(zip_problem(out)(e));
+                    break;
+                }
+                continue;
+            }
+            let piece = loop {
+                if let Some(r) = waiting.remove(&k) {
+                    break r;
+                }
+                match rx.recv() {
+                    Ok((i, r)) => {
+                        waiting.insert(i, r);
+                    }
+                    Err(_) => break Err(meter.take_problem().unwrap_or_else(|| format!("Failed to write \u{201c}{}\u{201d}.", out.display()))),
+                }
+            };
+            let put = piece.and_then(|piece| {
+                let r = put_piece(zip, &piece, out);
+                piece.discard();
+                r
+            });
+            if let Err(why) = put {
+                outcome = Err(why);
+                break;
+            }
+            k += 1;
+            let (lock, turn) = &written;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = k;
+            turn.notify_all();
+        }
+        if outcome.is_err() {
+            stop.store(true, Ordering::SeqCst);
+            written.1.notify_all();
+        }
+        // Whatever was packed and not used goes (the packers end once they see `stop`).
+        for (_, r) in std::mem::take(&mut waiting) {
+            if let Ok(p) = r {
+                p.discard();
+            }
+        }
+        for (_, r) in rx.iter() {
+            if let Ok(p) = r {
+                p.discard();
+            }
+        }
+        outcome
+    });
+    result
+}
+
+/// Packs the file `p` (the `k`th) on its own: see [`Piece`].
+fn pack_piece(p: &Packed, k: usize, tag: &str, out: &Path, password: Option<&str>, meter: &Meter, buf: &mut [u8]) -> Result<Piece, String> {
+    if p.size <= PIECE_IN_MEMORY {
+        let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::with_capacity(p.size as usize / 2 + 1024)));
+        zip_file(&mut zip, p, password, out, meter, buf)?;
+        return Ok(Piece::Memory(zip.finish().map_err(zip_problem(out))?.into_inner()));
+    }
+    let name = format!(".{}.{tag}.{k}.part", out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let path = out.with_file_name(name);
+    let made = (|| {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Hidden, and kept in memory by Windows where it can (it is read back at once and deleted).
+        const HIDDEN_TEMPORARY: u32 = 0x2 | 0x100;
+        let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).attributes(HIDDEN_TEMPORARY).open(&path).map_err(|e| write_error(&path, &e))?;
+        let mut zip = zip::ZipWriter::new(BufWriter::new(file));
+        zip_file(&mut zip, p, password, out, meter, buf)?;
+        let mut w = zip.finish().map_err(zip_problem(out))?;
+        w.flush().map_err(|e| write_error(&path, &e))
+    })();
+    match made {
+        Ok(()) => Ok(Piece::Disk(path)),
+        Err(why) => {
+            let _ = std::fs::remove_file(&path);
+            Err(why)
+        }
+    }
+}
+
+/// Copies the packed file in `piece` into `zip` as it is (no packing again).
+fn put_piece<W: Write + io::Seek>(zip: &mut zip::ZipWriter<W>, piece: &Piece, out: &Path) -> Result<(), String> {
+    fn copy<W: Write + io::Seek, R: Read + io::Seek>(zip: &mut zip::ZipWriter<W>, from: R, out: &Path) -> Result<(), String> {
+        let mut one = zip::ZipArchive::new(from).map_err(zip_problem(out))?;
+        let entry = one.by_index_raw(0).map_err(zip_problem(out))?;
+        zip.raw_copy_file(entry).map_err(zip_problem(out))
+    }
+    match piece {
+        Piece::Memory(bytes) => copy(zip, io::Cursor::new(bytes.as_slice()), out),
+        Piece::Disk(path) => copy(zip, BufReader::new(File::open(path).map_err(|e| read_error(path, &e))?), out),
+    }
 }
 
 fn pack_7z(plan: &Packing, file: File, out: &Path, password: Option<&str>, meter: &Meter) -> Result<(), String> {
     use sevenz_rust2::ArchiveWriter;
-    let seven_error = |e: sevenz_rust2::Error| meter.problem.take().unwrap_or_else(|| format!("Failed to write \u{201c}{}\u{201d} ({e}).", out.display()));
+    let seven_error = |e: sevenz_rust2::Error| meter.take_problem().unwrap_or_else(|| format!("Failed to write \u{201c}{}\u{201d} ({e}).", out.display()));
     let mut w = ArchiveWriter::new(BufWriter::new(file)).map_err(seven_error)?;
     // Files go in solid blocks of up to SOLID_BLOCK bytes, packed together. Those already packed
     // (photos, videos, archives...), which LZMA2 would only spend its time on, are stored as they
@@ -2141,7 +2348,7 @@ fn pack_7z(plan: &Packing, file: File, out: &Path, password: Option<&str>, meter
         use sevenz_rust2::{encoder_options::AesEncoderOptions, EncoderConfiguration, EncoderMethod};
         w.set_content_methods(vec![AesEncoderOptions::new(sevenz_rust2::Password::new(pw)).into(), EncoderConfiguration::new(EncoderMethod::COPY)]);
     }
-    let mut f = w.finish().map_err(|e| meter.problem.take().unwrap_or_else(|| write_error(out, &e)))?;
+    let mut f = w.finish().map_err(|e| meter.take_problem().unwrap_or_else(|| write_error(out, &e)))?;
     f.flush().map_err(|e| write_error(out, &e))
 }
 
@@ -2244,8 +2451,7 @@ fn push_block<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, block
     if store {
         w.set_content_methods([lock, vec![EncoderConfiguration::new(EncoderMethod::COPY)]].concat());
     } else {
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let (dict, threads) = lzma2_setup(bytes, cores.min(packers_with_room()));
+        let (dict, threads) = lzma2_setup(bytes, pack_cores().min(packers_with_room()));
         let mut options = if threads > 1 {
             // (Chunk size 0: one dictionary's worth for each thread, the smallest allowed.)
             Lzma2Options::from_level_mt(PACK_LEVEL, threads, 0)
@@ -2302,24 +2508,46 @@ fn packers_with_room() -> usize {
 struct Meter {
     /// Bytes to go through in all (0: unknown).
     total: u64,
-    done: Cell<u64>,
+    done: AtomicU64,
     /// What went wrong reading a file, in plain words (the packers' own errors say less).
-    problem: RefCell<Option<String>>,
+    problem: Mutex<Option<String>>,
 }
 
 impl Meter {
     fn new(total: u64) -> Meter {
-        Meter { total, done: Cell::new(0), problem: RefCell::new(None) }
+        Meter { total, done: AtomicU64::new(0), problem: Mutex::new(None) }
     }
 
-    /// `n` more bytes are done. Holds here while paused. False: cancelled.
+    /// `n` more bytes are done. Holds here while paused. False: cancelled. (Zip files packed on
+    /// several cores report from several threads.)
     fn add(&self, n: u64) -> bool {
-        let done = self.done.get() + n;
-        self.done.set(done);
+        let done = self.done.fetch_add(n, Ordering::Relaxed) + n;
         if self.total == 0 {
             return crate::copyqueue::between_items();
         }
         crate::copyqueue::progress(1_000_000, (done.min(self.total) as u128 * 1_000_000 / self.total as u128) as u32)
+    }
+
+    fn done(&self) -> u64 {
+        self.done.load(Ordering::Relaxed)
+    }
+
+    fn set_done(&self, n: u64) {
+        self.done.store(n, Ordering::Relaxed);
+    }
+
+    /// Keeps what went wrong, in plain words.
+    fn fail(&self, why: String) {
+        self.problem.lock().unwrap_or_else(|e| e.into_inner()).replace(why);
+    }
+
+    fn take_problem(&self) -> Option<String> {
+        self.problem.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// What went wrong, left in place (several packers may stop over the same thing).
+    fn problem(&self) -> Option<String> {
+        self.problem.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
@@ -2338,7 +2566,7 @@ impl<'a> Feed<'a> {
     }
 
     fn fail(&self, why: String) -> io::Error {
-        self.meter.problem.replace(Some(why));
+        self.meter.fail(why);
         io::Error::other("stopped")
     }
 }

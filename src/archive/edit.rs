@@ -561,7 +561,7 @@ fn write_zip(archive: &str, zip: &mut zip::ZipArchive<BufReader<super::Source>>,
                     let n = match feed.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => n,
-                        Err(_) => return Err(meter.problem.take().unwrap_or_else(|| read_error(&p.path, &io::Error::other("read failed")))),
+                        Err(_) => return Err(meter.take_problem().unwrap_or_else(|| read_error(&p.path, &io::Error::other("read failed")))),
                     };
                     w.write_all(&buf[..n]).map_err(|e| write_error(out, &e))?;
                 }
