@@ -2719,10 +2719,13 @@ fn clear_results(t: &mut Tab) {
 /// Puts a freshly read folder into its tab, keeping selection and scroll on a refresh.
 pub(crate) fn apply_listing(t: &mut Tab, folder: Folder) {
     let refresh = folder.path == t.folder.path && !t.folder.entries.is_empty();
+    // A file to select (Show in folder, a file from outside) takes the place of what was selected:
+    // only that file is selected, not it and the ones before.
+    let keep_old = refresh && t.select_after_load.is_none();
     // Found again by their key (`Entry::key`): the name - or, in the Recycle Bin, where each item is
     // kept, since it can hold several items of the same name.
-    let keep: Vec<String> = if refresh { t.selected_entries().iter().map(|&i| t.folder.entries[i].key()).collect() } else { Vec::new() };
-    let focus_name = t.focus.filter(|_| refresh).and_then(|i| t.folder.entries.get(i)).map(|e| e.key());
+    let keep: Vec<String> = if keep_old { t.selected_entries().iter().map(|&i| t.folder.entries[i].key()).collect() } else { Vec::new() };
+    let focus_name = t.focus.filter(|_| keep_old).and_then(|i| t.folder.entries.get(i)).map(|e| e.key());
     if folder.path != t.folder.path {
         t.tree.clear(); // another folder: nothing in it is open in the tree yet
         t.column_now = false; // a column picked for now was for the folder it left
@@ -3034,6 +3037,23 @@ mod tests {
         assert_eq!(app.active, 0);
         assert_eq!(app.tabs[1].path, "C:\\x\\sub");
         assert_eq!(app.tabs[1].back, vec!["D:\\photos".to_string()]);
+    }
+
+    /// Show in folder twice into the folder a tab shows (a browser's downloads): the second file
+    /// takes the first one's place. Only it is selected, with the cursor on it.
+    #[test]
+    fn a_file_from_outside_replaces_the_selection() {
+        let mut t = tab_with(&["a.txt", "b.txt", "c.txt", "d.txt"]);
+        for name in ["b.txt", "d.txt", "a.txt"] {
+            t.select_after_load = Some(name.into());
+            apply_listing(&mut t, listing(&["a.txt", "b.txt", "c.txt", "d.txt"]));
+            assert_eq!(selected(&t), vec![name]);
+            assert_eq!(focused(&t), Some(name));
+        }
+        // An ordinary refresh still keeps what is selected.
+        t.select_only_row(2);
+        apply_listing(&mut t, listing(&["a.txt", "b.txt", "c.txt", "d.txt"]));
+        assert_eq!(selected(&t), vec!["c.txt"]);
     }
 
     fn tab_with(names: &[&str]) -> Tab {
