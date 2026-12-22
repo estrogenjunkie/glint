@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <!-- Tells Windows how to run Glint: sharp at every DPI (per-monitor v2), modern common controls (v6),
-     long paths and UTF-8 as the code page. -->
+     long paths and UTF-8 as the code page. The version comes from Cargo.toml: build.rs fills it
+     in. -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="Glint" version="26.12.9.0" processorArchitecture="amd64"/>
+  <assemblyIdentity type="win32" name="Glint" version="@VERSION_4@" processorArchitecture="amd64"/>
   <description>Glint</description>
   <dependency>
     <dependentAssembly>

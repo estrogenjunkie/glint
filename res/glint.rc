@@ -1,15 +1,17 @@
 // Resources baked into glint.exe: the app icon (the chrome star, logo/glint.ico), the
 // manifest and the version info Explorer shows. Plain numbers instead of #include <winver.h>, so it
-// compiles without any SDK headers - with MinGW's windres as well as Microsoft's rc.exe. File names
-// are relative to this file's folder (both run in it).
+// compiles without any SDK headers - with MinGW's windres as well as Microsoft's rc.exe.
+//
+// The version lives only in Cargo.toml. build.rs fills in every @...@ below (the version, and
+// where the icon and the filled-in manifest are) and compiles the copy it writes.
 
-1 ICON "logo/glint.ico"
-1 24 "glint.manifest"
+1 ICON "@ICON@"
+1 24 "@MANIFEST@"
 
 // 1 VERSIONINFO = VS_VERSION_INFO; FILEOS 0x40004 = VOS_NT_WINDOWS32; FILETYPE 1 = VFT_APP.
 1 VERSIONINFO
-FILEVERSION 26,12,9,0
-PRODUCTVERSION 26,12,9,0
+FILEVERSION @VERSION_RC@
+PRODUCTVERSION @VERSION_RC@
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -20,9 +22,9 @@ BEGIN
       VALUE "FileDescription", "Glint"
       VALUE "ProductName", "Glint"
       VALUE "CompanyName", "tamara"
-      VALUE "FileVersion", "26.12.9"
+      VALUE "FileVersion", "@VERSION@"
       VALUE "LegalCopyright", "Copyright (c) 2026 tamara. PolyForm Noncommercial 1.0.0."
-      VALUE "ProductVersion", "26.12.9"
+      VALUE "ProductVersion", "@VERSION@"
       VALUE "OriginalFilename", "glint.exe"
     END
   END

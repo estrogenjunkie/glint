@@ -9,6 +9,10 @@
 //! - GNU / MinGW (cross-building from Linux): windres.
 //!
 //! A missing resource compiler never stops the build: Glint runs without its icon too.
+//!
+//! The version lives only in Cargo.toml. res/glint.rc and res/glint.manifest are templates: this
+//! step fills in the version (and where the icon and manifest are) and compiles the filled-in copies
+//! it writes to OUT_DIR. The copies are written on every target, so the tests can read them.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -16,32 +20,69 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=res/glint.rc");
     println!("cargo:rerun-if-changed=res/glint.manifest");
     println!("cargo:rerun-if-changed=res/logo/glint.ico");
     println!("cargo:rerun-if-env-changed=RC");
     println!("cargo:rerun-if-env-changed=WINDRES");
 
+    let out = PathBuf::from(env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let res = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR")).join("res");
+    fill_templates(&res, &out);
+
     // Only Windows builds get resources.
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let out = PathBuf::from(env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
-    let res = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR")).join("res");
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        msvc(&res, &out);
+        msvc(&out);
     } else {
-        gnu(&res, &out);
+        gnu(&out);
     }
 }
 
+/// Writes OUT_DIR/glint.rc and OUT_DIR/glint.manifest: the templates in res/ with Cargo.toml's
+/// version filled in. Windows wants four plain numbers: MAJOR.MINOR.PATCH and the beta build
+/// ("1.0.12-beta.2" is 1,0,12,2), or 0 for a version without one.
+fn fill_templates(res: &Path, out: &Path) {
+    let version = env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
+    let part = |name: &str| env::var(name).expect("cargo sets the version parts");
+    let build = env::var("CARGO_PKG_VERSION_PRE")
+        .ok()
+        .and_then(|pre| pre.rsplit('.').next().and_then(|n| n.parse::<u16>().ok()))
+        .unwrap_or(0);
+    let numbers = [part("CARGO_PKG_VERSION_MAJOR"), part("CARGO_PKG_VERSION_MINOR"), part("CARGO_PKG_VERSION_PATCH"), build.to_string()];
+    // Forward slashes: both resource compilers take them, and they need no escaping in an .rc string.
+    let slashes = |p: PathBuf| p.display().to_string().replace('\\', "/");
+    let fill = |name: &str, pairs: &[(&str, String)]| {
+        let mut text = std::fs::read_to_string(res.join(name)).unwrap_or_else(|e| panic!("res/{name}: {e}"));
+        for (key, value) in pairs {
+            assert!(text.contains(key), "res/{name} has no {key}");
+            text = text.replace(key, value);
+        }
+        assert!(!text.contains("@VERSION") && !text.contains("@ICON@") && !text.contains("@MANIFEST@"), "res/{name}: a @...@ was left unfilled");
+        std::fs::write(out.join(name), text).unwrap_or_else(|e| panic!("writing {name} to OUT_DIR: {e}"));
+    };
+    fill("glint.manifest", &[("@VERSION_4@", numbers.join("."))]);
+    fill(
+        "glint.rc",
+        &[
+            ("@VERSION_RC@", numbers.join(",")),
+            ("@VERSION@", version),
+            ("@ICON@", slashes(res.join("logo").join("glint.ico"))),
+            ("@MANIFEST@", slashes(out.join("glint.manifest"))),
+        ],
+    );
+}
+
 /// MinGW: windres turns the .rc into an object file the linker takes like any other.
-fn gnu(res: &Path, out: &Path) {
+fn gnu(out: &Path) {
     let obj = out.join("glint_res.o");
     // On a Linux host the MinGW tool is prefixed; on Windows with MinGW it's plain `windres`.
     let windres = env::var("WINDRES").unwrap_or_else(|_| if cfg!(windows) { "windres".into() } else { "x86_64-w64-mingw32-windres".into() });
     let ok = Command::new(&windres)
-        .current_dir(res)
+        .current_dir(out)
         .args(["--input", "glint.rc", "--output-format=coff", "--output"])
         .arg(&obj)
         .status()
@@ -54,23 +95,23 @@ fn gnu(res: &Path, out: &Path) {
 }
 
 /// MSVC: rc.exe makes a .res file, which link.exe takes directly.
-fn msvc(res: &Path, out: &Path) {
+fn msvc(out: &Path) {
     let res_file = out.join("glint.res");
     for rc in rc_candidates() {
-        let ran = Command::new(&rc).current_dir(res).args(["/nologo", "/fo"]).arg(&res_file).arg("glint.rc").status();
+        let ran = Command::new(&rc).current_dir(out).args(["/nologo", "/fo"]).arg(&res_file).arg("glint.rc").status();
         match ran {
             Ok(s) if s.success() => {
                 println!("cargo:rustc-link-arg-bins={}", res_file.display());
                 return;
             }
-            Ok(_) => println!("cargo:warning={} could not compile res/glint.rc", rc.display()),
+            Ok(_) => println!("cargo:warning={} could not compile glint.rc (from res/glint.rc)", rc.display()),
             Err(_) => {} // not there; try the next one
         }
     }
     // No resource compiler: the linker can still embed the manifest, which matters most.
     println!("cargo:warning=rc.exe (Windows SDK) not found: glint.exe gets its manifest but no icon. Install the Windows SDK, or set RC to rc.exe's path.");
     println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
-    println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", res.join("glint.manifest").display());
+    println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", out.join("glint.manifest").display());
 }
 
 /// Where rc.exe may be: $RC, the PATH (a Developer Command Prompt), then the newest Windows 10/11
