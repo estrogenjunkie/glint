@@ -688,6 +688,7 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
             "Selection and hover",
             vec![
                 (Ctl::Part(P::SelectLook), "Selected row look", "Colours: File list and Sidebar"),
+                (Ctl::Part(P::SelectLines), "Show selection line", "Off: no line anywhere"),
                 (Ctl::Part(P::SelectLine), "Selection line side", "File list and sidebar together"),
                 part(P::SelectBold, "Selected name in bold"),
                 part(P::RowRadius, "Row corners"),

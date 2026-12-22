@@ -44,6 +44,7 @@ pub enum P {
     SidebarW,
     SelectLook,
     SelectLine,
+    SelectLines,
     HoverLook,
     SelectBold,
     ButtonRadius,
@@ -103,6 +104,7 @@ pub const ALL: [P; COUNT] = [
     P::SidebarW,
     P::SelectLook,
     P::SelectLine,
+    P::SelectLines,
     P::HoverLook,
     P::SelectBold,
     P::ButtonRadius,
@@ -177,6 +179,8 @@ pub const SPECS: [Spec; COUNT] = [
     num("sidebar-width", "how wide the sidebar is, 140 to 400", 140.0, 400.0, 210.0, &[160.0, 180.0, 200.0, 210.0, 240.0, 260.0, 280.0, 320.0]),
     words("selection-look", "how a selected row looks: band (straight across), rounded, or outline", &[("band", "Straight band"), ("rounded", "Rounded"), ("outline", "Outline")]),
     words("selection-line", "where a selected row's line is: left, right or under", &[("left", "Left"), ("right", "Right"), ("under", "Underneath")]),
+    // (Off unless a skin turns it on: no line beside selected rows, menus or lists anywhere.)
+    flag("selection-lines", "a coloured line beside selected rows (file list, sidebar, menus, lists): true or false (false if not set)", false),
     words("hover-look", "how the row under the mouse looks: fill, outline or none", &[("fill", "Filled"), ("outline", "Outline"), ("none", "Nothing")]),
     flag("selection-bold", "a selected row's name in bold: true or false", false),
     auto("button-radius", "the corners of SORT, VIEW and SETTINGS, 0 to 16 (the shape's if not set)", 0.0, 16.0, CORNER_OFFER),
@@ -552,6 +556,7 @@ mod tests {
         assert_eq!(p.select_line(), LineSide::Left);
         assert!(p.on(P::ButtonCaps));
         assert!(!p.on(P::SelectBold));
+        assert!(!p.on(P::SelectLines), "no selection lines unless a skin turns them on");
         assert_eq!(p.num(P::MenuRowH), 22.0);
         assert_eq!(p.filter_w(), None);
         assert_eq!(p.path_sep(), None);

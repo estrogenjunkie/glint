@@ -176,7 +176,7 @@ fn mistakes_are_noted_and_skipped() {
 #[test]
 fn the_selection_edges_have_their_own_width_and_the_sidebar_its_own_colour() {
     // Left out: 3 wide, and the sidebar's follows the rows' edge.
-    let t = parse("selection-edge: #112233\n", "x").theme;
+    let t = parse("selection-edge: #112233\nselection-lines: true\n", "x").theme;
     assert_eq!((t.select_edge_w, t.sidebar_select_edge_w), (3.0, 3.0));
     assert_eq!(t.sidebar_select_edge, t.select_edge);
     assert_eq!(t.thin_select_edge(), 2.0, "tiles and pop-ups keep their 2");
@@ -1509,4 +1509,22 @@ fn a_wallpaper_on_the_network_is_never_looked_for() {
     let gone = std::env::temp_dir().join(format!("glint-no-such-{}", std::process::id())).join("\u{1f338} bg.jpg");
     assert!(missing(&format!("wallpaper: {}\n", gone.display())), "a missing picture here is still noted");
     assert!(missing("wallpaper: Q:\\nope.jpg\n") || on_network("Q:\\"), "a drive that isn't there: noted");
+}
+
+#[test]
+fn no_skin_has_selection_lines_unless_it_says_so() {
+    // Every skin Glint has or ships: no line beside selected rows, menus or lists.
+    for (id, text) in BUILT_IN.into_iter().chain(MORE).chain([("base-dark", BASE_DARK), ("base-light", BASE_LIGHT)]) {
+        let t = parse(text, id).theme;
+        assert!(!t.select_lines(), "{id}");
+        assert_eq!(t.thin_select_edge(), 0.0, "{id}");
+    }
+    // A colour and a width alone don't bring it back.
+    let t = parse("selection-edge: #112233\nselection-edge-width: 4\nsidebar-selection-edge: #00ff00\n", "x").theme;
+    assert!(!t.select_lines());
+    assert_eq!((t.select_edge_w, t.thin_select_edge()), (4.0, 0.0), "the width is kept for when it's turned on");
+    // Turned on: as before.
+    let t = parse("selection-edge: #112233\nselection-lines: true\n", "x").theme;
+    assert!(t.select_lines());
+    assert_eq!(t.thin_select_edge(), 2.0);
 }

@@ -823,9 +823,18 @@ impl Theme {
         }
     }
 
+    /// Whether selected rows, menus and lists get their coloured line at all (the skin's
+    /// `selection-lines`, off unless it says true). Off: no line anywhere, whatever its width.
+    pub fn select_lines(&self) -> bool {
+        self.parts.on(crate::parts::P::SelectLines)
+    }
+
     /// The selected rows' edge as a thinner bar (under a tile, in pop-up lists): two thirds of
     /// selection-edge-width, so the standard 3 gives the 2 these always had.
     pub fn thin_select_edge(&self) -> f32 {
+        if !self.select_lines() {
+            return 0.0;
+        }
         self.select_edge_w * 2.0 / 3.0
     }
 

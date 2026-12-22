@@ -618,7 +618,7 @@ fn paint_row_now(r: &mut Renderer, theme: &Theme, rect: Rect, selected: bool, fi
         }
         _ => fill_solid(r, theme, b, round, fill),
     }
-    if edge_w <= 0.0 || edge.a <= 0.0 {
+    if !theme.select_lines() || edge_w <= 0.0 || edge.a <= 0.0 {
         return;
     }
     // The line: down the left or right side (clear of round corners), or along the bottom.

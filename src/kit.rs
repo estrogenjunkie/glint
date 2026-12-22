@@ -748,7 +748,9 @@ fn nav_entry(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, selected: 
     }
     if selected {
         crate::pathbar::fill_row(r, theme, rect, &theme.accent_tint_paint, false);
-        r.fill_rect(Rect::new(rect.x, rect.y, theme.sidebar_select_edge_w, rect.h), theme.sidebar_select_edge);
+        if theme.select_lines() {
+            r.fill_rect(Rect::new(rect.x, rect.y, theme.sidebar_select_edge_w, rect.h), theme.sidebar_select_edge);
+        }
     } else if look.hover {
         crate::pathbar::fill_row(r, theme, rect, &theme.hover_paint, true);
     }

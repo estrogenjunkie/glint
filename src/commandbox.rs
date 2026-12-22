@@ -627,7 +627,9 @@ impl CommandBox {
             let picked = i == self.pick;
             if picked {
                 r.fill_rect(row, theme.accent_tint);
-                r.fill_rect(Rect::new(row.x, row.y, theme.select_edge_w, row.h), theme.select_edge);
+                if theme.select_lines() {
+                    r.fill_rect(Rect::new(row.x, row.y, theme.select_edge_w, row.h), theme.select_edge);
+                }
             } else if self.hover == Some(i) {
                 r.fill_rect(row, theme.hover);
             }

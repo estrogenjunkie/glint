@@ -1587,7 +1587,7 @@ impl SortWindow {
         self.here = here(app, &self.recipe);
         let words = &self.here.text;
         let link_w = self.here.link.map_or(0.0, |k| self.renderer.measure(k.label(), &here_link_style(Color::hex(0), s.here_font)) + 12.0);
-        let bar_w = if self.here.marked.is_empty() { 0.0 } else { 9.0 };
+        let bar_w = if self.here.marked.is_empty() || !app.theme.select_lines() { 0.0 } else { 9.0 };
         let mut lines = kit::wrap(&mut self.renderer, words, &here_style(Color::hex(0), s.here_font), (w - 2.0 * pad - bar_w - link_w).max(60.0));
         if lines.len() > 2 {
             let rest = lines[1..].join(" ");
@@ -1785,7 +1785,7 @@ impl SortWindow {
         let link = self.here.link.map(HereLink::label);
         let link_w = link.map_or(0.0, |t| r.measure(t, &link_style) + 4.0);
         let mut x = l.x;
-        if !self.here.marked.is_empty() {
+        if !self.here.marked.is_empty() && theme.select_lines() {
             // It runs down past the line under the words too, which is about the same rules.
             let (bw, bh, gap) = (2.5, 12.0, 9.0);
             let inset = ((s.here_h - bh) / 2.0).max(0.0);
@@ -1848,9 +1848,11 @@ impl SortWindow {
         let r = &mut self.renderer;
         kit::field(r, theme, e, None, typing, Look::enabled());
         let inner = e.inset(BOX_PAD, BOX_PAD);
-        // The rules that sort the folder on screen: an accent bar beside them.
+        // The rules that sort the folder on screen: an accent bar beside them (when the skin has
+        // selection lines).
         r.push_clip(Rect::new(e.x, inner.y, e.w, inner.h));
-        for &(a, b) in &self.here.marked {
+        let marked: &[(usize, usize)] = if theme.select_lines() { &self.here.marked } else { &[] };
+        for &(a, b) in marked {
             let top = inner.y + (a.max(1) - 1) as f32 * self.s.line_h - self.scroll.1;
             let bottom = inner.y + b as f32 * self.s.line_h - self.scroll.1;
             r.fill_rect(Rect::new(e.x + 3.0, top + 2.0, 2.5, (bottom - top - 4.0).max(2.0)), theme.accent);

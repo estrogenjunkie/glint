@@ -53,7 +53,7 @@ fn every_skin_colour_is_offered_once() {
     }
     let rows: Vec<Ctl> = cards.iter().flat_map(|(_, r)| r.iter().map(|(c, ..)| *c)).collect();
     assert!(rows.iter().enumerate().all(|(n, c)| !rows[..n].contains(c)), "no row twice");
-    assert_eq!(rows.len(), 174, "96 settings and 78 colours");
+    assert_eq!(rows.len(), 175, "97 settings and 78 colours");
     // Each shows what the skin says, read back from its own line.
     let text: String = COLOURS.iter().enumerate().map(|(i, (k, _))| format!("{k}: #{:02x}0203\n", i + 1)).collect();
     for (i, c) in shown_colours(&text).iter().enumerate() {
