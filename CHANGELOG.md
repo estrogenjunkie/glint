@@ -1,5 +1,7 @@
 # Changelog
 
+## 26.12.9
+
 ## 26.12.8 · 20/12/2026 21:56
 
 - Improved update checks
