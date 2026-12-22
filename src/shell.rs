@@ -99,7 +99,9 @@ pub fn work_changed() {
 
 /// While the copy queue works, Glint asks Windows for full speed, wherever its window is: left to
 /// itself, Windows slows an app whose window is behind others when the PC is busy (a 3 GB zip took
-/// 31-43 s instead of 11 s). Otherwise efficiency mode when hidden, or Windows decides.
+/// 31-43 s instead of 11 s). Full speed is a step below normal priority, though: a game or anything
+/// else running at the same time always comes first, and Glint packs and copies on what's left.
+/// Otherwise efficiency mode when hidden, or Windows decides.
 fn set_mode(hidden: bool) {
     if crate::copyqueue::busy() {
         set_power(Power::Full);
@@ -112,7 +114,7 @@ fn set_mode(hidden: bool) {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Power {
-    /// Never slowed by Windows' power throttling (EcoQoS), normal priority.
+    /// Never slowed by Windows' power throttling (EcoQoS), below normal priority (other apps first).
     Full,
     /// Windows decides, as for any app; normal priority.
     Windows,
@@ -122,7 +124,7 @@ enum Power {
 
 fn set_power(power: Power) {
     use windows::Win32::System::Threading::{
-        GetCurrentProcess, SetPriorityClass, SetProcessInformation, ProcessPowerThrottling, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+        GetCurrentProcess, SetPriorityClass, SetProcessInformation, ProcessPowerThrottling, BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
         PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
     };
     let state = PROCESS_POWER_THROTTLING_STATE {
@@ -134,7 +136,12 @@ fn set_power(power: Power) {
     // SAFETY: the pseudo-handle of this process; `state` lives through the call.
     unsafe {
         let _ = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state as *const _ as *const core::ffi::c_void, std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32);
-        let _ = SetPriorityClass(GetCurrentProcess(), if power == Power::Efficiency { IDLE_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS });
+        let class = match power {
+            Power::Full => BELOW_NORMAL_PRIORITY_CLASS,
+            Power::Windows => NORMAL_PRIORITY_CLASS,
+            Power::Efficiency => IDLE_PRIORITY_CLASS,
+        };
+        let _ = SetPriorityClass(GetCurrentProcess(), class);
     }
 }
 
@@ -521,6 +528,20 @@ pub fn quote_arg(arg: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// While the queue works Glint never outranks other apps: a step below normal priority, so a
+    /// game running at the same time comes first. Back to normal when it's done.
+    #[test]
+    fn working_queue_runs_below_other_apps() {
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
+        super::set_power(super::Power::Full);
+        // SAFETY: a plain query on this process's pseudo-handle.
+        let working = unsafe { GetPriorityClass(GetCurrentProcess()) };
+        super::set_power(super::Power::Windows);
+        let after = unsafe { GetPriorityClass(GetCurrentProcess()) };
+        assert_eq!(working, BELOW_NORMAL_PRIORITY_CLASS.0);
+        assert_eq!(after, NORMAL_PRIORITY_CLASS.0);
+    }
+
     use super::quote_arg;
 
     #[test]

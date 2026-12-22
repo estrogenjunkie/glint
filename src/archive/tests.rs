@@ -2170,6 +2170,17 @@ fn packing_with_a_password() {
     assert!(read(&out, "", &out).error.is_none());
 }
 
+/// "Use multiple cores" follows the PC's real core count: one or two cores pack on one (the same
+/// as off, no hidden pieces), more keep one core free.
+#[test]
+fn multiple_cores_leaves_one_free_and_never_assumes_more() {
+    assert_eq!(cores_to_pack_on(0), 1);
+    assert_eq!(cores_to_pack_on(1), 1);
+    assert_eq!(cores_to_pack_on(2), 1);
+    assert_eq!(cores_to_pack_on(4), 3);
+    assert_eq!(cores_to_pack_on(16), 15);
+}
+
 /// "Use all cores": a zip packed several files at once is the same as one packed one by one -
 /// every file, folder, date and password - with big files going through hidden pieces next to the
 /// new zip, which are all gone after. A 7z packs either way too.
@@ -2219,7 +2230,7 @@ fn zip_packed_on_all_cores_is_the_same_as_on_one() {
             }
         }
     }
-    set_pack_all_cores(true);
+    set_pack_all_cores(false);
     let left: Vec<String> = std::fs::read_dir(&dir).expect("list").filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".part")).collect();
     assert!(left.is_empty(), "pieces left behind: {left:?}");
 }
@@ -2274,4 +2285,10 @@ fn zip_cancelled_while_packing_on_all_cores_leaves_nothing() {
     assert!(!out.exists(), "the half-made zip is removed");
     let left = parts(&dir);
     assert!(left.is_empty(), "pieces left behind: {left:?}");
+}
+
+/// "Use multiple cores" is off until the person turns it on: a new install packs on one core.
+#[test]
+fn multiple_cores_is_off_by_default() {
+    assert!(!crate::settings::Settings::default().pack_all_cores);
 }

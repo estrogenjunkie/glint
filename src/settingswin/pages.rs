@@ -49,7 +49,7 @@ pub const ROW_SIZE: &str = "Only changes spacing.";
 pub const DEFAULT_COLUMNS: &str = "The same columns show in every folder.";
 
 /// What "Frame rate" under Video preview changes, behind its (i).
-pub const ALL_CORES: &str = "Makes zip and 7z files faster by packing on several processor cores at once. Off, it uses one core and the PC stays calmer while it works.";
+pub const ALL_CORES: &str = "Makes zip and 7z files faster on a PC with several processor cores, by packing on several of them at once, always leaving one free. On a PC with one or two cores, or off, it uses one core and the PC stays calmer while it works.";
 pub const VIDEO_FPS: &str = "Increases the frame rate of video previews, at the cost of slightly more CPU and GPU use.";
 
 /// The file size the "Size format" choices show as their example.

@@ -1293,8 +1293,8 @@ pub struct Settings {
     /// How many times a second the Space preview shows a playing video's newest frame: 30, 60,
     /// 120 or 240 (Settings > Files > Video preview).
     pub video_fps: f32,
-    /// Compress packs on every core of the processor: zip files several at once, 7z with several
-    /// packers (archive.rs). Off: one core, which leaves the PC calmer while it works.
+    /// Compress packs on all but one core of the processor (one on a PC with one or two): zip files
+    /// several at once, 7z with several packers (archive.rs). Off: one core, calmer PC.
     pub pack_all_cores: bool,
 }
 
@@ -1394,7 +1394,7 @@ impl Default for Settings {
             preview_wrap: true,
             preview_volume: 0.5,
             video_fps: 30.0,
-            pack_all_cores: true,
+            pack_all_cores: false,
         }
     }
 }

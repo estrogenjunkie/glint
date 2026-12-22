@@ -1394,7 +1394,8 @@ fn extract_7z(archive: &str, a: &sevenz_rust2::Archive, source: &mut BufReader<S
             _ => copy_out(&mut io::empty(), out, item.modified, folder::file_name(&item.path), meter)?,
         }
     }
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4)) as u32;
+    // (Like packing, never every core: one stays free, and a PC with one or two unpacks on one.)
+    let threads = cores_to_pack_on(std::thread::available_parallelism().map_or(1, |n| n.get())).min(4) as u32;
     let password = password.map_or_else(sevenz_rust2::Password::empty, sevenz_rust2::Password::new);
     for (b, last_wanted) in blocks {
         // (In a locked block, a file that fails to unpack means a wrong password.)
@@ -2074,21 +2075,28 @@ fn cut(path: &str, size: u64) -> Result<Vec<String>, String> {
     Ok(names.into_iter().take(n as usize).collect())
 }
 
-/// Whether Compress packs on every core ("Use multiple cores" under More settings, on by default).
-static ALL_CORES: AtomicBool = AtomicBool::new(true);
+/// Whether Compress packs on several cores ("Use multiple cores" under More settings, off by default).
+static ALL_CORES: AtomicBool = AtomicBool::new(false);
 
 /// Settings' "Use multiple cores" (main.rs at start, the Settings window on a change).
 pub fn set_pack_all_cores(on: bool) {
     ALL_CORES.store(on, Ordering::Relaxed);
 }
 
-/// How many cores Compress may keep busy: all of them, or one.
+/// How many cores Compress may keep busy: one, or with "Use multiple cores" on, what this PC
+/// really has ([`cores_to_pack_on`]).
 fn pack_cores() -> usize {
     if ALL_CORES.load(Ordering::Relaxed) {
-        std::thread::available_parallelism().map_or(1, |n| n.get())
+        cores_to_pack_on(std::thread::available_parallelism().map_or(1, |n| n.get()))
     } else {
         1
     }
+}
+
+/// On a PC with `cores` cores: all but one, so the PC stays usable while it packs, and never
+/// fewer than one. A PC with one or two cores packs on one, the same as with the setting off.
+fn cores_to_pack_on(cores: usize) -> usize {
+    cores.saturating_sub(1).max(1)
 }
 
 /// A file packed on its own, waiting to go into the zip at its place: a zip of just that file, in
