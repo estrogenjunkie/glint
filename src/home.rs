@@ -248,12 +248,13 @@ pub fn short_folder(dir: &str, user: &str) -> String {
     dir.to_string()
 }
 
-/// The text under an item's name: the folder it's in, or for a standard folder "Stored locally".
+/// The text under an item's name: the folder it's in, or for a standard folder "Stored locally"
+/// (or, moved to a server, where it is there).
 fn under_name(e: &Entry, index: usize, parts: Parts, user: &str) -> String {
-    if index < parts.pinned {
-        return "Stored locally".into();
-    }
     let path = e.target.as_deref().unwrap_or(&e.name);
+    if index < parts.pinned {
+        return if crate::lastseen::is_network(path) { path.trim_end_matches('\\').to_string() } else { "Stored locally".into() };
+    }
     match folder::parent(path) {
         Some(dir) => short_folder(&dir, user),
         None => path.to_string(),
@@ -546,6 +547,16 @@ mod tests {
         assert_eq!(short_folder("C:\\Users\\me", user), "C:\\Users\\me");
         // The user folder's length falls inside a character here.
         assert_eq!(short_folder("D:\\文档\\报告", user), "D:\\文档\\报告");
+    }
+
+    /// A standard folder moved to a server says where it is, not "Stored locally".
+    #[test]
+    fn a_standard_folder_on_a_server_says_where_it_is() {
+        let parts = Parts { pinned: 6, recent: 6, favorites: 6 };
+        let mut docs = entry("Documents", true);
+        assert_eq!(under_name(&docs, 2, parts, "C:\\Users\\YourName"), "Stored locally");
+        docs.target = Some("\\\\testnas\\break\\docs".into());
+        assert_eq!(under_name(&docs, 2, parts, "C:\\Users\\YourName"), "\\\\testnas\\break\\docs");
     }
 
     fn entry(name: &str, folder: bool) -> Entry {
