@@ -1560,3 +1560,25 @@ fn renaming_one_half_of_a_pair_keeps_the_pair() {
     wait_for_writes(Duration::from_secs(10));
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// DUPLICATE of a skin kept in a folder of its own puts the copy in that folder, so the copy
+/// keeps the skin's own picture, not another folder's picture of the same name.
+#[test]
+fn a_copy_of_a_skin_in_its_own_folder_keeps_its_picture() {
+    let (base, skins, _) = import_test("copy-pack");
+    for (pack, bytes) in [("Aaa", b"AAAA"), ("Bbb", b"BBBB")] {
+        std::fs::create_dir_all(skins.join(pack)).unwrap();
+        std::fs::write(skins.join(pack).join(format!("{pack}.glint")), format!("name: {pack}\nwallpaper: background.png\n")).unwrap();
+        std::fs::write(skins.join(pack).join("background.png"), bytes).unwrap();
+    }
+    let mut lib = library_of(&skins);
+    let from = lib.find("file:Bbb\\Bbb").cloned().expect("Bbb");
+    let copy = lib.add_copy_of(&from.id, "Bbb copy", &copy_text(&from.text, "Bbb copy", &from.name));
+    assert_eq!(copy, "file:Bbb\\Bbb copy");
+    let wallpaper = lib.theme(&copy, true).wallpaper;
+    assert_eq!(std::fs::read(&wallpaper).unwrap(), b"BBBB", "{wallpaper}");
+    wait_for_writes(Duration::from_secs(10));
+    lib.take_written();
+    assert!(skins.join("Bbb").join("Bbb copy.glint").is_file());
+    let _ = std::fs::remove_dir_all(&base);
+}

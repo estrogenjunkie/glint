@@ -5335,7 +5335,7 @@ impl SkinWindow {
             Btn::Duplicate => {
                 let Some(from) = current else { return Vec::new() };
                 let name = app.skins.free_name(&format!("{} copy", from.name));
-                let id = app.skins.add(&name, &skin::copy_text(&from.text, &name, &from.name));
+                let id = app.skins.add_copy_of(&from.id, &name, &skin::copy_text(&from.text, &name, &from.name));
                 self.say(format!("Made {name}, a copy of {}.", from.name), false);
                 self.after_new(app, &id)
             }

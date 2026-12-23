@@ -1895,6 +1895,20 @@ impl Library {
         self.add_in(&folder(), None, name, text)
     }
 
+    /// A copy of skin `from` (DUPLICATE), called `name` (a free one): next to it, in its folder
+    /// when it has one of its own, so a picture it names by file name is still its picture (not
+    /// another folder's of the same name). Returns its id.
+    pub fn add_copy_of(&mut self, from: &str, name: &str, text: &str) -> String {
+        let place = self.find(from).filter(|e| !e.built_in()).and_then(|e| {
+            let pack = pack_of(&e.id)?.to_string();
+            Some((e.file.as_deref()?.parent()?.to_path_buf(), pack))
+        });
+        match place {
+            Some((dir, pack)) => self.add_in(&dir, Some(&pack), name, text),
+            None => self.add(name, text),
+        }
+    }
+
     /// [`Library::add`], its file in `dir`: the skins folder (`pack` None), or its folder `pack`.
     fn add_in(&mut self, dir: &Path, pack: Option<&str>, name: &str, text: &str) -> String {
         let id = id_in(pack, &file_stem(name));
