@@ -43,7 +43,7 @@ pub const STAY_RUNNING: &str = "When on, closing the window only hides Glint, so
 pub const UPDATE_AUTOMATICALLY: &str = "Installs a new version as soon as an automatic check finds one, without asking. Glint doesn't restart: the new version opens the next time Glint starts, and the status bar says so.";
 
 /// What "Row size" changes, behind its (i).
-pub const ROW_SIZE: &str = "Only changes spacing.";
+pub const ROW_SIZE: &str = "Small and Medium change only the spacing. Large also makes the text and icons bigger.";
 
 /// Where the columns picked in Settings show, under "Default columns".
 pub const DEFAULT_COLUMNS: &str = "The same columns show in every folder.";
@@ -865,6 +865,11 @@ fn about(f: &Facts) -> Vec<Item> {
 mod tests {
     use super::*;
     use crate::settings::Settings;
+
+    #[test]
+    fn row_size_note_says_large_makes_text_and_icons_bigger() {
+        assert!(ROW_SIZE.contains("Large") && ROW_SIZE.contains("icons") && ROW_SIZE.contains("text"), "{ROW_SIZE}");
+    }
 
     fn facts(values: &Map<String, Value>) -> Facts<'_> {
         Facts {
