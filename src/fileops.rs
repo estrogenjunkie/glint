@@ -1972,13 +1972,45 @@ pub fn dotted_extension(name: &str) -> String {
 /// has no Recycle Bin, so deleting there is for good either way.
 pub fn has_recycle_bin(path: &str) -> bool {
     let root: String = path.chars().take(3).collect();
-    if !(root.len() == 3 && root.ends_with(":\\")) {
-        return false; // (\\server\share)
+    let local = root.len() == 3 && root.ends_with(":\\");
+    let kind = if local {
+        let w = wide(&root);
+        // SAFETY: a NUL-terminated root path that outlives the call.
+        unsafe { GetDriveTypeW(PCWSTR(w.as_ptr())) }
+    } else {
+        4 // (\\server\share: as a network drive)
+    };
+    match kind {
+        2 | 5 => false, // DRIVE_REMOVABLE, DRIVE_CDROM
+        // DRIVE_REMOTE: only a Desktop, Documents or other own folder redirected to a server has
+        // one (Windows keeps a Recycle Bin there for it).
+        4 => inside_any(path, redirected_folders()),
+        _ => local,
     }
-    let w = wide(&root);
-    // SAFETY: a NUL-terminated root path that outlives the call.
-    let kind = unsafe { GetDriveTypeW(PCWSTR(w.as_ptr())) };
-    !matches!(kind, 2 | 4 | 5) // DRIVE_REMOVABLE, DRIVE_REMOTE, DRIVE_CDROM
+}
+
+/// The user's own folders (Desktop, Documents...) that are redirected to a server, as Windows
+/// says at start (redirection doesn't change while Glint runs).
+fn redirected_folders() -> &'static [String] {
+    static FOLDERS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    FOLDERS.get_or_init(|| {
+        crate::shell::known_folders()
+            .into_iter()
+            .filter(|k| k.name != "Home")
+            .map(|k| k.path)
+            .filter(|p| {
+                let root: String = p.chars().take(3).collect();
+                let w = wide(&root);
+                // SAFETY: a NUL-terminated root path that outlives the call.
+                p.starts_with("\\\\") || unsafe { GetDriveTypeW(PCWSTR(w.as_ptr())) } == 4
+            })
+            .collect()
+    })
+}
+
+/// Whether `path` is one of `folders` or inside one.
+fn inside_any(path: &str, folders: &[String]) -> bool {
+    folders.iter().any(|f| is_same_or_inside(path, f))
 }
 
 /// Whether `path` can go to the Recycle Bin: its drive has one, and the path isn't too long for it.
@@ -2253,6 +2285,18 @@ mod tests {
 
     /// The tests' moves and deletes go through Windows' copy engine: it must never show anything
     /// while they run (its progress window would come to the front, taking the keyboard).
+    /// Documents redirected to a server has a Recycle Bin there; the rest of the share has none.
+    #[test]
+    fn a_folder_redirected_to_a_server_has_a_recycle_bin() {
+        let redirected = vec!["\\\\server\\home\\me\\Documents".to_string()];
+        assert!(inside_any("\\\\server\\home\\me\\Documents\\test.txt", &redirected));
+        assert!(inside_any("\\\\SERVER\\home\\me\\documents", &redirected));
+        assert!(!inside_any("\\\\server\\home\\me\\Other\\test.txt", &redirected));
+        assert!(!inside_any("\\\\server\\home\\me\\Documents2\\test.txt", &redirected));
+        // A share that isn't one: no bin.
+        assert!(!has_recycle_bin("\\\\nobody-here\\share\\a.txt"));
+    }
+
     #[test]
     fn drives_are_told_apart_by_their_volume() {
         assert_eq!(volume_of("C:\\"), "c:");
