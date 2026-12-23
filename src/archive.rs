@@ -2033,11 +2033,58 @@ pub fn cut_by_size(path: &str, size: u64) -> Result<Vec<String>, String> {
     cut(path, size.max(1))
 }
 
-/// Cuts `path` into parts of `size` bytes (see [`cut_into_parts`]).
+/// Moves `from` to `to` on its own drive, never replacing a file already at `to` (that fails).
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
+    let wide = |p: &Path| -> Vec<u16> { std::os::windows::ffi::OsStrExt::encode_wide(p.as_os_str()).chain([0]).collect() };
+    let (f, t) = (wide(from), wide(to));
+    // SAFETY: both paths are NUL-terminated and outlive the call. Without
+    // MOVEFILE_REPLACE_EXISTING a file already at `to` makes this fail.
+    unsafe { MoveFileExW(PCWSTR(f.as_ptr()), PCWSTR(t.as_ptr()), MOVE_FILE_FLAGS(0)) }.map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
+}
+
+/// `path` itself when none of its `n` part names is in use; otherwise it's first renamed to a
+/// free name ("Docs (2).zip") whose parts are all free too, so cutting never touches a file
+/// that was already there.
+fn free_for_parts(path: &str, n: u32) -> Result<String, String> {
+    let taken = |p: &str| Path::new(p).exists() || std::fs::symlink_metadata(p).is_ok();
+    if !part_names(path, n).iter().any(|p| taken(p)) {
+        return Ok(path.to_string());
+    }
+    let here = Path::new(path);
+    let dir = here.parent().unwrap_or(Path::new(""));
+    let name = here.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let at = |n: &str| dir.join(n).to_string_lossy().into_owned();
+    let free = free_name(&name, false, |c| taken(&at(c)) || part_names(&at(c), n).iter().any(|p| taken(p)));
+    let to = dir.join(&free);
+    if free == name || to.exists() {
+        return Err(format!("\u{201c}{}\u{201d} is already there, and no free name was found.", part_names(&name, n).into_iter().find(|p| taken(&at(p))).unwrap_or(name)));
+    }
+    rename_new(here, &to).map_err(|e| write_error(&to, &e))?;
+    Ok(to.to_string_lossy().into_owned())
+}
+
+/// Cuts `path` into parts of `size` bytes (see [`cut_into_parts`]). A file already named like
+/// one of the parts is never replaced or removed: the archive takes a free name first (see
+/// [`free_for_parts`]), so the parts returned may be named after that.
 fn cut(path: &str, size: u64) -> Result<Vec<String>, String> {
+    let len = std::fs::metadata(path).map_err(|e| write_error(Path::new(path), &e))?.len();
+    let n = len.div_ceil(size).max(1);
+    let original = path;
+    let path = &free_for_parts(path, n as u32)?;
+    let result = cut_in_place(path, size, n);
+    if result.is_err() && path != original {
+        // Whole again after a failure: back under the name it was made with.
+        let _ = rename_new(Path::new(path), Path::new(original));
+    }
+    result
+}
+
+/// [`cut`], once all `n` part names of `path` are known to be free.
+fn cut_in_place(path: &str, size: u64, n: u64) -> Result<Vec<String>, String> {
     let mut file = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| write_error(Path::new(path), &e))?;
     let len = file.metadata().map_err(|e| write_error(Path::new(path), &e))?.len();
-    let n = len.div_ceil(size).max(1);
     let names = part_names(path, n as u32);
     // The last parts first: each is copied out, and the file shortened to what's before it.
     let mut made: Vec<(PathBuf, u64)> = Vec::new();
@@ -2045,13 +2092,21 @@ fn cut(path: &str, size: u64) -> Result<Vec<String>, String> {
     for i in (1..n).rev() {
         let start = i * size;
         let to = PathBuf::from(&names[i as usize]);
+        // (A file already there isn't ours: it's never removed.)
+        let mut out = match File::create_new(&to) {
+            Ok(out) => out,
+            Err(e) => {
+                result = Err(write_error(&to, &e));
+                break;
+            }
+        };
         let copied = (|| -> io::Result<()> {
             file.seek(io::SeekFrom::Start(start))?;
-            let mut out = File::create_new(&to)?;
             io::copy(&mut (&mut file).take(len.min(start + size) - start), &mut out)?;
             out.sync_all()?;
             file.set_len(start)
         })();
+        drop(out);
         if let Err(e) = copied {
             let _ = std::fs::remove_file(&to);
             result = Err(write_error(&to, &e));
@@ -2071,7 +2126,7 @@ fn cut(path: &str, size: u64) -> Result<Vec<String>, String> {
         return Err(why);
     }
     drop(file);
-    std::fs::rename(path, &names[0]).map_err(|e| write_error(Path::new(&names[0]), &e))?;
+    rename_new(Path::new(path), Path::new(&names[0])).map_err(|e| write_error(Path::new(&names[0]), &e))?;
     Ok(names.into_iter().take(n as usize).collect())
 }
 

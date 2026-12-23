@@ -2292,3 +2292,26 @@ fn zip_cancelled_while_packing_on_all_cores_leaves_nothing() {
 fn multiple_cores_is_off_by_default() {
     assert!(!crate::settings::Settings::default().pack_all_cores);
 }
+
+#[test]
+fn cutting_by_size_never_removes_a_part_file_already_there() {
+    let dir = scratch("cut-keeps-later-part");
+    let zip = dir.join("Docs.zip");
+    std::fs::write(&zip, vec![7u8; 5000]).unwrap();
+    std::fs::write(dir.join("Docs.zip.004"), b"keep me").unwrap();
+    let parts = cut_by_size(&s(&zip), 1024).expect("cut");
+    assert_eq!(std::fs::read(dir.join("Docs.zip.004")).unwrap(), b"keep me");
+    let names: Vec<String> = parts.iter().map(|p| crate::folder::file_name(p).to_string()).collect();
+    assert_eq!(names, ["Docs (2).zip.001", "Docs (2).zip.002", "Docs (2).zip.003", "Docs (2).zip.004", "Docs (2).zip.005"]);
+    let total: u64 = parts.iter().map(|p| std::fs::metadata(p).unwrap().len()).sum();
+    assert_eq!(total, 5000);
+    assert!(!zip.exists());
+    // Cut into a set number of parts: the same.
+    let other = dir.join("Other.7z");
+    std::fs::write(&other, vec![1u8; 300]).unwrap();
+    std::fs::write(dir.join("Other.7z.001"), b"mine").unwrap();
+    let parts = cut_into_parts(&s(&other), 3).expect("cut");
+    assert_eq!(std::fs::read(dir.join("Other.7z.001")).unwrap(), b"mine");
+    assert_eq!(crate::folder::file_name(&parts[0]), "Other (2).7z.001");
+    let _ = std::fs::remove_dir_all(&dir);
+}
