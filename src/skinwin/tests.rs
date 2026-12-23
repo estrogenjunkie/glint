@@ -774,3 +774,22 @@ fn the_pad_shows_the_wallpaper_as_the_list_does_only_smaller() {
         }
     }
 }
+
+/// An import that finishes after its Skins window closed is still taken in (by the window open now
+/// or the main window), never dropped; the open window's own results stay for it.
+#[test]
+fn an_import_finished_after_its_window_closed_is_still_taken() {
+    let mut results = vec![
+        (3, Bg::Imported(Err("closed window's import".into()))),
+        (3, Bg::Open(PathBuf::from("X:\\old"))),
+        (4, Bg::Imported(Err("open window's import".into()))),
+    ];
+    let left = take_left_imports_from(&mut results, 4);
+    assert_eq!(left.len(), 1);
+    assert!(matches!(&left[0], Err(w) if w == "closed window's import"));
+    assert_eq!(results.len(), 2, "the open window's own results stay for it");
+    // No window open: every import is taken.
+    let left = take_left_imports_from(&mut results, 0);
+    assert_eq!(left.len(), 1);
+    assert!(matches!(results.as_slice(), [(3, Bg::Open(_))]));
+}

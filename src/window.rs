@@ -3177,6 +3177,7 @@ impl Window {
             }
             WM_APP_SKINS => {
                 self.app.skins_event(wparam.0);
+                self.take_left_imports();
                 self.sync_theme();
                 self.invalidate();
                 if let Some(s) = self.settings_win.as_mut() {
@@ -3376,8 +3377,19 @@ impl Window {
                 s.save_now(&mut self.app);
             }
             self.skin_win = None;
+            // An import that finished but wasn't taken in yet still adds its skin.
+            skinwin::closed();
+            self.take_left_imports();
         }
         result
+    }
+
+    /// Skins imported after their Skins window closed are added (skinwin.rs).
+    fn take_left_imports(&mut self) {
+        for said in skinwin::take_left_imports(&mut self.app) {
+            self.app.say(said);
+            self.invalidate();
+        }
     }
 
     /// What a job for the Skins window brought back (a drop-down's pick, a colour, a file).

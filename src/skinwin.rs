@@ -1344,6 +1344,44 @@ enum Bg {
 /// Background results waiting for their window: (the window's number, the result).
 static RESULTS: Mutex<Vec<(u64, Bg)>> = Mutex::new(Vec::new());
 static NEXT_SERIAL: AtomicU64 = AtomicU64::new(1);
+/// The number of the Skins window that is open (0: none).
+static OPEN_SERIAL: AtomicU64 = AtomicU64::new(0);
+
+/// Takes out of `results` the imports whose window is gone (any number but `open`): the skins are
+/// still added, by the window open now or by the main window, so a picture and folder copied in
+/// are never left without their skin.
+fn take_left_imports_from(results: &mut Vec<(u64, Bg)>, open: u64) -> Vec<Result<skin::Import, String>> {
+    let mut left = Vec::new();
+    let mut i = 0;
+    while i < results.len() {
+        if results[i].0 != open && matches!(results[i].1, Bg::Imported(_)) {
+            if let (_, Bg::Imported(import)) = results.remove(i) {
+                left.push(import);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    left
+}
+
+/// Adds the skins of imports that finished after their Skins window closed (the main window calls
+/// this when it hears of it, and when the Skins window closes). Returns what to say.
+pub fn take_left_imports(app: &mut AppState) -> Vec<String> {
+    let left = take_left_imports_from(&mut RESULTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner), OPEN_SERIAL.load(Ordering::SeqCst));
+    left.into_iter()
+        .filter_map(|import| match import {
+            Ok(import) => Some(app.skins.take_import(import).1),
+            Err(why) => Some(why),
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// The Skins window is gone: imports still running hand their skin to the main window.
+pub fn closed() {
+    OPEN_SERIAL.store(0, Ordering::SeqCst);
+}
 
 /// Hands a background result to the window (by its handle and number) and wakes it.
 fn post(hwnd: isize, serial: u64, bg: Bg) {
@@ -1576,9 +1614,11 @@ pub fn create(owner: HWND, theme: &Theme, popped: bool, bounds: Option<[i32; 4]>
         frame::init(hwnd);
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         let edit_box = TextBox::new(hwnd, EDIT_BOX);
+        let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
+        OPEN_SERIAL.store(serial, Ordering::SeqCst);
         let mut window = SkinWindow {
             hwnd,
-            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+            serial,
             renderer,
             dpi,
             size: (0.0, 0.0),
@@ -5471,11 +5511,25 @@ impl SkinWindow {
     /// Takes in what background work found.
     fn take_results(&mut self, app: &mut AppState) -> Vec<Ask> {
         let mine = self.serial;
-        let results: Vec<Bg> = std::mem::take(&mut *RESULTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
-            .into_iter()
-            .filter(|(serial, _)| *serial == mine)
-            .map(|(_, b)| b)
-            .collect();
+        // Imports an earlier Skins window started and was closed before they finished: their
+        // skins are added too (not picked).
+        let mut left_said = Vec::new();
+        let results: Vec<Bg> = {
+            let mut all = RESULTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for import in take_left_imports_from(&mut all, mine) {
+                left_said.push(match import {
+                    Ok(import) => {
+                        let (_, said, problem) = app.skins.take_import(import);
+                        (said, problem)
+                    }
+                    Err(why) => (why, true),
+                });
+            }
+            std::mem::take(&mut *all).into_iter().filter(|(serial, _)| *serial == mine).map(|(_, b)| b).collect()
+        };
+        for (said, problem) in left_said {
+            self.say(said, problem);
+        }
         let mut asks = Vec::new();
         for bg in results {
             match bg {
@@ -5590,9 +5644,19 @@ impl SkinWindow {
             }
             JobDone::Import(path) => {
                 let (hwnd, serial) = (self.hwnd.0 as isize, self.serial);
+                // SAFETY: a plain query on our own window.
+                let main = unsafe { GetWindow(self.hwnd, GW_OWNER) }.map_or(0, |h| h.0 as isize);
                 shell::background("skins: import", move || {
                     // (Its pictures and its other half are copied into the skins folder here too.)
                     post(hwnd, serial, Bg::Imported(skin::prepare_import(&path, &skin::folder())));
+                    // The Skins window closed meanwhile: the main window adds the skin. (Closed
+                    // after this look, it takes the result itself as it goes: window.rs.)
+                    if OPEN_SERIAL.load(Ordering::SeqCst) != serial && main != 0 {
+                        // SAFETY: posting to a window by handle; if it's gone the message is dropped.
+                        unsafe {
+                            let _ = PostMessageW(Some(HWND(main as *mut _)), skin::WM_APP_SKINS, WPARAM(skin::EVENT_CHANGED), LPARAM(0));
+                        }
+                    }
                 });
                 Vec::new()
             }
