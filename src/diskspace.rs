@@ -18,13 +18,18 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use windows::core::PCWSTR;
-use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumeInformationW, WIN32_FIND_DATAW};
+use windows::Win32::Storage::FileSystem::{GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetVolumeInformationW, WIN32_FIND_DATAW};
 use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
 
 use crate::folder;
 use crate::search;
 
 const ATTR_DIRECTORY: u32 = 0x10;
+const ATTR_SPARSE: u32 = 0x200;
+const ATTR_COMPRESSED: u32 = 0x800;
+const ATTR_OFFLINE: u32 = 0x1000;
+const ATTR_RECALL_ON_OPEN: u32 = 0x40000;
+const ATTR_RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
 /// Folders smaller than this part of the drive's used space are folded into their parent (but
 /// never less than `KEEP_AT_LEAST`), so a drive with a million folders keeps a few thousand.
 const KEEP_PART: u64 = 10_000;
@@ -278,6 +283,29 @@ fn bin_bytes(root: &str) -> u64 {
     unsafe { SHQueryRecycleBinW(PCWSTR(w.as_ptr()), &mut info) }.ok().map(|_| info.i64Size.max(0) as u64).unwrap_or(0)
 }
 
+/// The bytes a file takes on the disk, from its attributes and size as listed: none for a file
+/// that is only in the cloud (OneDrive "Free up space") or offline, what it's packed into for a
+/// compressed or sparse file (`packed`, asked only then: it touches the disk), else its size.
+fn on_disk(attributes: u32, size: u64, packed: impl FnOnce() -> Option<u64>) -> u64 {
+    if attributes & (ATTR_OFFLINE | ATTR_RECALL_ON_OPEN | ATTR_RECALL_ON_DATA_ACCESS) != 0 {
+        return 0;
+    }
+    if attributes & (ATTR_SPARSE | ATTR_COMPRESSED) != 0 {
+        return packed().map_or(size, |p| p.min(size));
+    }
+    size
+}
+
+/// The bytes a compressed or sparse file really takes (None when it can't be asked).
+fn packed_size(path: &str) -> Option<u64> {
+    let w = folder::wide_path(path);
+    let mut high = 0u32;
+    // SAFETY: `w` is NUL-terminated and outlives the call; a valid out-pointer.
+    let low = unsafe { GetCompressedFileSizeW(PCWSTR(w.as_ptr()), Some(&mut high)) };
+    // (INVALID_FILE_SIZE with an error set; a real size of exactly that is rare enough to miss.)
+    (low != u32::MAX).then(|| ((high as u64) << 32) | low as u64)
+}
+
 /// A folder on the way down, while it is being added up.
 struct Frame {
     path: String,
@@ -330,7 +358,8 @@ pub fn look(root: &str, cancel: &AtomicBool, counted: &AtomicU64, used_out: &Ato
                     todo.push(name);
                     return true;
                 }
-                let bytes = ((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64;
+                let logical = ((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64;
+                let bytes = on_disk(data.dwFileAttributes, logical, || packed_size(&folder::join(&path, &name)));
                 if depth == 0 {
                     let lower = name.to_lowercase();
                     if lower == "hiberfil.sys" {
@@ -616,6 +645,24 @@ mod tests {
             Change { rel: "old stuff".into(), change: -30 * GB as i64 },
             Change { rel: "Games".into(), change: -20 * GB as i64 },
         ]);
+    }
+
+    /// Files count what they take on the disk: cloud-only files nothing, compressed and sparse
+    /// files what they're packed into.
+    #[test]
+    fn files_count_the_space_they_take_on_disk() {
+        let asked = std::cell::Cell::new(false);
+        let packed = |v| {
+            asked.set(true);
+            v
+        };
+        assert_eq!(on_disk(0x20, 8_000, || packed(Some(1))), 8_000);
+        assert!(!asked.get(), "a plain file isn't asked about");
+        assert_eq!(on_disk(0x20 | ATTR_RECALL_ON_DATA_ACCESS, 20_000_000, || packed(Some(1))), 0, "OneDrive online-only");
+        assert_eq!(on_disk(ATTR_OFFLINE, 5_000, || packed(Some(1))), 0);
+        assert_eq!(on_disk(ATTR_COMPRESSED, 8_000_000, || packed(Some(4096))), 4096);
+        assert_eq!(on_disk(ATTR_SPARSE, 8_000_000, || packed(Some(0))), 0);
+        assert_eq!(on_disk(ATTR_COMPRESSED, 100, || packed(None)), 100, "can't be asked: its size");
     }
 
     /// A stick pulled out or swapped while it is scanned gives no look (it would be kept under the
