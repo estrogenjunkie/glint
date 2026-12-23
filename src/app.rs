@@ -638,8 +638,10 @@ pub struct AppState {
     /// NOTE_SECONDS, or until the next navigation.
     note: Option<(String, Instant)>,
     /// The note offers Undo (a delete to the Recycle Bin just happened): the status bar shows an
-    /// Undo button after it, and the note stays UNDO_NOTE_SECONDS.
-    note_undo: bool,
+    /// Undo button after it, and the note stays UNDO_NOTE_SECONDS. It holds the undo list's
+    /// [`crate::undo::History::changes`] when it was said: once another step is recorded (a rename
+    /// right after the delete), the button would undo that instead, so it goes.
+    note_undo: Option<u64>,
     /// A required fix (hotfix) that couldn't be installed: the version. The status bar stays red
     /// until Glint is restarted, when it looks again.
     pub update_needed: Option<String>,
@@ -757,7 +759,7 @@ impl AppState {
             branch_watch: Vec::new(),
             startup_ms: None,
             note: None,
-            note_undo: false,
+            note_undo: None,
             update_needed: None,
             watcher: Watcher::new(hwnd.clone()),
             split: None,
@@ -841,7 +843,7 @@ impl AppState {
             branch_watch: Vec::new(),
             startup_ms: None,
             note: None,
-            note_undo: false,
+            note_undo: None,
             update_needed: None,
             watcher: Watcher::new(hwnd.clone()),
             split: None,
@@ -1155,18 +1157,18 @@ impl AppState {
     /// Shows a short note in the status bar for a few seconds.
     pub fn say(&mut self, text: impl Into<String>) {
         self.note = Some((text.into(), Instant::now()));
-        self.note_undo = false;
+        self.note_undo = None;
     }
 
     /// A note with an Undo button after it in the status bar (what was just done can be undone).
     pub fn say_undoable(&mut self, text: impl Into<String>) {
         self.say(text);
-        self.note_undo = true;
+        self.note_undo = Some(self.history.changes());
     }
 
     /// How long the current note shows.
     fn note_seconds(&self) -> f64 {
-        if self.note_undo {
+        if self.note_undo.is_some() {
             UNDO_NOTE_SECONDS
         } else {
             NOTE_SECONDS
@@ -1179,9 +1181,9 @@ impl AppState {
         self.note.as_ref().filter(|(_, at)| at.elapsed().as_secs_f64() < seconds).map(|(text, _)| text.as_str())
     }
 
-    /// Whether the note on show offers Undo (and there's still something to undo).
+    /// Whether the note on show offers Undo (and what it said is still what Ctrl+Z would undo).
     pub fn note_offers_undo(&self) -> bool {
-        self.note_undo && self.note().is_some() && self.history.can_undo()
+        self.note_undo == Some(self.history.changes()) && self.note().is_some() && self.history.can_undo()
     }
 
     /// How long the current note still shows (the window sets a timer to take it away).

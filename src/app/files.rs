@@ -1208,6 +1208,25 @@ mod tests {
         assert_eq!(a.history.next_undo(), Some(&moved));
     }
 
+    /// Del, then a rename within the note's 10 seconds: the note's Undo button would undo the
+    /// rename, not bring the deleted file back, so it goes.
+    #[test]
+    fn the_undo_button_goes_once_a_newer_step_is_recorded() {
+        use crate::undo::Step;
+        let mut a = AppState::for_tests(crate::settings::Settings::default());
+        let id = a.tab().id;
+        let binned = Step::Recycled { paths: vec!["C:\\x\\a.txt".into()] };
+        a.after_file_op(AfterJob::new(id), Outcome { ok: true, undo: Some(binned), ..Default::default() });
+        assert!(a.note_offers_undo());
+        let rename = Step::Renamed { dir: "C:\\x".into(), from: "b.txt".into(), to: "c.txt".into() };
+        a.after_file_op(AfterJob::new(id), Outcome { ok: true, undo: Some(rename), ..Default::default() });
+        assert!(a.note().is_some_and(|n| n.ends_with("moved to the Recycle Bin.")), "the note itself stays");
+        assert!(!a.note_offers_undo(), "Undo now would undo the rename");
+        // A new delete offers it again.
+        a.after_file_op(AfterJob::new(id), Outcome { ok: true, undo: Some(Step::Recycled { paths: vec!["C:\\x\\c.txt".into()] }), ..Default::default() });
+        assert!(a.note_offers_undo());
+    }
+
     #[test]
     fn tags_go_along_with_moves_and_renames_but_not_with_copies() {
         use crate::undo::Step;

@@ -96,12 +96,15 @@ pub struct History {
     /// An undo or redo is still being done: the next one waits for it, as each step expects what
     /// the one after it left on disk.
     pub busy: bool,
+    /// Goes up whenever either list changes ([`History::changes`]).
+    changes: u64,
 }
 
 impl History {
     /// A new action was done: it can be undone, and what was undone before can't be redone any more
     /// (as in every editor).
     pub fn done(&mut self, step: Step) {
+        self.changes += 1;
         self.undo.push(step);
         if self.undo.len() > KEPT {
             forget(self.undo.remove(0));
@@ -112,24 +115,35 @@ impl History {
     /// The step Ctrl+Z turns around, taken off the list (it goes on the redo list once the job
     /// worked: [`History::undone`]).
     pub fn take_undo(&mut self) -> Option<Step> {
+        self.changes += 1;
         self.undo.pop()
     }
 
     pub fn take_redo(&mut self) -> Option<Step> {
+        self.changes += 1;
         self.redo.pop()
     }
 
     /// Ctrl+Z worked: Ctrl+Y can do it again.
     pub fn undone(&mut self, step: Step) {
+        self.changes += 1;
         self.redo.push(step);
     }
 
     /// Ctrl+Y worked: Ctrl+Z can undo it again (the redo list stays).
     pub fn redone(&mut self, step: Step) {
+        self.changes += 1;
         self.undo.push(step);
         if self.undo.len() > KEPT {
             forget(self.undo.remove(0));
         }
+    }
+
+    /// A number that changes whenever a step is recorded, undone or redone: the status bar's Undo
+    /// button (app.rs `note_offers_undo`) stays only while Ctrl+Z would still undo what its note
+    /// is about.
+    pub fn changes(&self) -> u64 {
+        self.changes
     }
 
     pub fn can_undo(&self) -> bool {
