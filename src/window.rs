@@ -283,6 +283,8 @@ pub struct Window {
     last_saved: Settings,
     /// SAVE_TIMER is running.
     save_pending: bool,
+    /// When the settings were last compared with what was saved (see `note_changes`).
+    compared_at: Option<std::time::Instant>,
     /// Something dragged over the window, or out of it (window/drag.rs).
     drag: drag::DragState,
     /// The main window (life.rs): closing it hides Glint in the background (when "Keep Glint running
@@ -437,6 +439,7 @@ pub fn create(app: AppState, options: Options) -> Result<HWND> {
             saving,
             last_saved: Settings::default(),
             save_pending: false,
+            compared_at: None,
             drag: drag::DragState::default(),
             main: options.main,
             ever_shown: false,
@@ -2083,12 +2086,21 @@ impl Window {
         if let Some(s) = self.settings_win.as_mut() {
             s.watch(&self.app.settings);
         }
-        if self.saving && !self.save_pending && self.snapshot() != self.last_saved {
-            // SAFETY: a timer on our own window.
-            unsafe {
-                SetTimer(Some(self.hwnd), SAVE_TIMER, SAVE_DELAY_MS, None);
+        if self.saving && !self.save_pending {
+            // Comparing means copying all the settings: with input coming fast (a held key, the
+            // wheel), it's left to the save timer, which compares once when it's due.
+            let now = std::time::Instant::now();
+            let compare = compare_now(self.compared_at, now);
+            if compare {
+                self.compared_at = Some(now);
             }
-            self.save_pending = true;
+            if !compare || self.snapshot() != self.last_saved {
+                // SAFETY: a timer on our own window.
+                unsafe {
+                    SetTimer(Some(self.hwnd), SAVE_TIMER, SAVE_DELAY_MS, None);
+                }
+                self.save_pending = true;
+            }
         }
     }
 
@@ -3601,6 +3613,15 @@ fn sentence(why: &str) -> String {
     out
 }
 
+/// Messages closer together than this after a comparison of the settings don't compare again
+/// (`note_changes`): the save timer does it once.
+const COMPARE_GAP: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Whether `note_changes` compares the settings now (last compared at `last`).
+fn compare_now(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= COMPARE_GAP)
+}
+
 /// Whether `cmd` may delete, rename, move or write over a file: a video the preview plays lets go
 /// of its file first - Windows won't touch a file that's open. (Cut: it's pasted elsewhere. Undo,
 /// Redo, Paste and Extract can move, delete or replace the very file that plays.)
@@ -3666,6 +3687,15 @@ mod tests {
 
     /// A window snapped to the left edge (its invisible borders past the screen's edges) comes
     /// back exactly where it was, not 7 px in and 7 px short.
+    /// Input coming fast doesn't copy and compare all the settings at every message.
+    #[test]
+    fn settings_are_compared_at_most_every_quarter_second() {
+        let t0 = std::time::Instant::now();
+        assert!(compare_now(None, t0));
+        assert!(!compare_now(Some(t0), t0 + std::time::Duration::from_millis(30)));
+        assert!(compare_now(Some(t0), t0 + COMPARE_GAP));
+    }
+
     #[test]
     fn a_window_snapped_to_the_edge_comes_back_there() {
         let work = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
