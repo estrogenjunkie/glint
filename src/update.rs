@@ -129,6 +129,9 @@ pub const UPDATE_TIMER: usize = 70;
 
 /// The first check after start (or after coming back from the background, when one is due).
 const FIRST_CHECK: Duration = Duration::from_secs(30);
+/// A check overdue for longer than this runs `OVERDUE_SOON` after the window shows.
+const OVERDUE_LONG: Duration = Duration::from_secs(60 * 60);
+const OVERDUE_SOON: Duration = Duration::from_secs(3);
 /// Then every so long, and LATER waits as long.
 pub const EVERY: Duration = Duration::from_secs(12 * 60 * 60);
 /// Between those checks: a peek at which release is the newest, this often - give or take PEEK_JITTER
@@ -467,6 +470,12 @@ impl Schedule {
     fn wait(&self, now: Instant) -> Option<Duration> {
         let due = self.due?;
         let next = self.peek_due.map_or(due, |p| p.min(due));
+        // A check overdue for long (the window only ever shown for a few seconds, as with Win+E,
+        // look, close) runs a few seconds after it shows: waiting 30 seconds each time, and the
+        // timer going when it hides, it might never run.
+        if now.checked_duration_since(due).is_some_and(|late| late > OVERDUE_LONG) {
+            return Some(OVERDUE_SOON);
+        }
         Some(if next > now { next - now } else { FIRST_CHECK })
     }
 
@@ -2671,6 +2680,16 @@ mod tests {
         assert_eq!(late.wait(start + Duration::from_secs(3600)), Some(FIRST_CHECK));
         // Not the main Glint: never.
         assert_eq!((Schedule::default().wait(start), Schedule::default().take_due(start, true)), (None, Look::Nothing));
+    }
+
+    #[test]
+    fn a_long_overdue_check_runs_soon_after_the_window_shows() {
+        let start = Instant::now();
+        // Due a day ago (the window was only ever shown for a few seconds): a few seconds, not 30.
+        let late = Schedule { due: Some(start), peek_due: Some(start) };
+        assert!(late.wait(start + Duration::from_secs(24 * 3600)).is_some_and(|w| w < Duration::from_secs(10)));
+        // Just due: 30 seconds, as before.
+        assert_eq!(late.wait(start + Duration::from_secs(60)), Some(FIRST_CHECK));
     }
 
     #[test]
