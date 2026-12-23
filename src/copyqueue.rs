@@ -221,6 +221,33 @@ pub fn busy() -> bool {
     !lock().tasks.is_empty()
 }
 
+/// What the status bar says when closing Glint is held back while copies run.
+pub const CLOSE_HELD: &str = "Copies are still running. Close again to close anyway: they then finish with nothing on screen to follow or stop them.";
+
+/// How long after that note a second close goes through.
+const CLOSE_AGAIN: Duration = Duration::from_secs(10);
+
+/// When closing was last held back ([`hold_close`]).
+static CLOSE_WARNED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// A person is closing the window: true while copies are still queued and they haven't just been
+/// told so (the window then says [`CLOSE_HELD`] instead of closing). Queued copies run without
+/// Windows' own progress window, so once Glint's window is gone nothing shows them, and nothing
+/// can pause or cancel them. A second close within CLOSE_AGAIN goes through.
+pub fn hold_close() -> bool {
+    let mut warned = CLOSE_WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    let hold = should_hold_close(busy(), *warned, now);
+    if hold {
+        *warned = Some(now);
+    }
+    hold
+}
+
+fn should_hold_close(busy: bool, warned: Option<Instant>, now: Instant) -> bool {
+    busy && warned.is_none_or(|w| now.saturating_duration_since(w) > CLOSE_AGAIN)
+}
+
 /// What the list shows, first (running) to last.
 pub fn shown() -> Vec<Shown> {
     let q = lock();
@@ -270,6 +297,15 @@ fn speed_and_left(total: u64, fraction: f64, secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_while_copies_run_asks_for_a_second_close() {
+        let now = Instant::now();
+        assert!(!should_hold_close(false, None, now), "nothing queued: it closes");
+        assert!(should_hold_close(true, None, now), "copies queued: held back the first time");
+        assert!(!should_hold_close(true, Some(now - Duration::from_secs(3)), now), "closed again soon after: it goes");
+        assert!(should_hold_close(true, Some(now - Duration::from_secs(60)), now), "long after: told again");
+    }
 
     #[test]
     fn copies_take_turns_and_a_waiting_one_can_be_cancelled() {

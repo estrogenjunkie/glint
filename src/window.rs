@@ -1696,6 +1696,10 @@ impl Window {
     fn close_asked(&mut self, by_person: bool) {
         if by_person && self.main && !self.quitting && self.app.settings.stay_running && !self.bench {
             self.go_to_background();
+        } else if by_person && !self.bench && crate::copyqueue::hold_close() {
+            // Queued copies have no progress window of their own: closing would hide them.
+            self.app.say(crate::copyqueue::CLOSE_HELD);
+            self.invalidate();
         } else {
             self.deferred.push(Deferred::Close);
         }
