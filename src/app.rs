@@ -2105,6 +2105,8 @@ impl AppState {
             self.cancel_disk_looks(&drives);
         }
         if matches!(event, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE) {
+            // Disk space's finished looks there may be of another disk now.
+            self.forget_disk_looks(&watch::volume_letters(data));
             self.refresh_drives(); // This PC and the sidebar update when the list arrives
         }
         if event == DBT_DEVICEARRIVAL {

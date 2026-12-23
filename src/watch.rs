@@ -47,8 +47,8 @@ use windows::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent, Wait
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::UI::WindowsAndMessaging::{
     RegisterDeviceNotificationW, UnregisterDeviceNotification, DBT_DEVICEQUERYREMOVE, DBT_DEVICEQUERYREMOVEFAILED,
-    DBT_DEVICEREMOVECOMPLETE, DBT_DEVICEREMOVEPENDING, DBT_DEVTYP_HANDLE, DEVICE_NOTIFY_WINDOW_HANDLE, DEV_BROADCAST_HANDLE,
-    DEV_BROADCAST_HDR, HDEVNOTIFY,
+    DBT_DEVICEREMOVECOMPLETE, DBT_DEVICEREMOVEPENDING, DBT_DEVTYP_HANDLE, DBT_DEVTYP_VOLUME, DEVICE_NOTIFY_WINDOW_HANDLE,
+    DEV_BROADCAST_HANDLE, DEV_BROADCAST_HDR, DEV_BROADCAST_VOLUME, HDEVNOTIFY,
 };
 
 use crate::folder;
@@ -1090,6 +1090,25 @@ impl Drop for EjectNotice {
     }
 }
 
+/// The drive letters a WM_DEVICECHANGE about volumes (a USB stick plugged in or taken out) is
+/// about, from its lparam `data`. Empty for any other kind of device message.
+pub fn volume_letters(data: isize) -> Vec<char> {
+    if data == 0 {
+        return Vec::new();
+    }
+    // SAFETY: as in `notify_of`: the header is read first, and the unit mask only when the header
+    // says it is a DEV_BROADCAST_VOLUME that is long enough.
+    let mask = unsafe {
+        let hdr = std::ptr::read_unaligned(data as *const DEV_BROADCAST_HDR);
+        let needed = std::mem::offset_of!(DEV_BROADCAST_VOLUME, dbcv_flags);
+        if hdr.dbch_devicetype != DBT_DEVTYP_VOLUME || (hdr.dbch_size as usize) < needed {
+            return Vec::new();
+        }
+        std::ptr::read_unaligned((data as *const u8).add(std::mem::offset_of!(DEV_BROADCAST_VOLUME, dbcv_unitmask)) as *const u32)
+    };
+    (0..26u8).filter(|i| mask & (1 << i) != 0).map(|i| (b'A' + i) as char).collect()
+}
+
 /// Whether this WM_DEVICECHANGE is Windows asking to eject the drive of the `EjectNotice` with id
 /// `id` (0: none).
 pub fn asks_to_eject(event: u32, data: isize, id: isize) -> bool {
@@ -1110,6 +1129,21 @@ fn is_local(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A USB stick's arrival or removal names its letters.
+    #[test]
+    fn volume_messages_name_their_letters() {
+        let v = DEV_BROADCAST_VOLUME {
+            dbcv_size: std::mem::size_of::<DEV_BROADCAST_VOLUME>() as u32,
+            dbcv_devicetype: DBT_DEVTYP_VOLUME.0,
+            dbcv_unitmask: (1 << 4) | (1 << 6),
+            ..Default::default()
+        };
+        assert_eq!(volume_letters(&v as *const _ as isize), vec!['E', 'G']);
+        let h = DEV_BROADCAST_HANDLE { dbch_size: std::mem::size_of::<DEV_BROADCAST_HANDLE>() as u32, dbch_devicetype: DBT_DEVTYP_HANDLE.0, ..Default::default() };
+        assert!(volume_letters(&h as *const _ as isize).is_empty());
+        assert!(volume_letters(0).is_empty());
+    }
 
     /// One FILE_NOTIFY_INFORMATION record as Windows lays it out (4-byte aligned).
     fn record(action: u32, name: &str, last: bool) -> Vec<u8> {

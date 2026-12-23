@@ -108,7 +108,7 @@ impl AppState {
             };
             let look = diskspace::look(&d, &stop, &c, &u, &mut tick);
             let result = look.map(|look| {
-                let then = diskspace::remembered(&d, look.at);
+                let then = diskspace::remembered(&d, look.serial, look.at);
                 diskspace::remember(&look);
                 (look, then)
             });
@@ -150,6 +150,24 @@ impl AppState {
         for e in waits {
             while !e.load(Ordering::SeqCst) && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    /// A volume came or went on these letters (a USB stick plugged in or taken out): a finished
+    /// look there may be of another disk, so it's dropped, and a tab showing it looks again.
+    pub(super) fn forget_disk_looks(&mut self, letters: &[char]) {
+        let gone: Vec<String> = self
+            .disks
+            .looks
+            .iter()
+            .filter(|(d, l)| !matches!(l, DiskLook::Looking { .. }) && d.chars().next().is_some_and(|c| letters.iter().any(|x| x.eq_ignore_ascii_case(&c))))
+            .map(|(d, _)| d.clone())
+            .collect();
+        for d in gone {
+            self.disks.looks.remove(&d);
+            if self.tabs.iter().any(|t| diskspace::drive_of_location(&t.path).is_some_and(|x| x.eq_ignore_ascii_case(&d))) {
+                self.look_at_disk(&d, false);
             }
         }
     }
@@ -212,5 +230,17 @@ mod tests {
         app.cancel_disk_looks(&["e:".to_string()]);
         assert!(matches!(app.disks.looks.get("E:\\"), Some(DiskLook::Failed)));
         assert_eq!(cancel_of(&app, "C:\\"), Some(false));
+    }
+
+    /// Another stick on the same letter isn't shown the last one's look.
+    #[test]
+    fn a_new_volume_on_a_letter_drops_its_old_look() {
+        let mut app = AppState::for_tests(Settings::default());
+        let done = || DiskLook::Done { look: Arc::default(), then: None, grew: Vec::new() };
+        app.disks.looks.insert("E:\\".into(), done());
+        app.disks.looks.insert("C:\\".into(), done());
+        app.forget_disk_looks(&['E']);
+        assert!(!app.disks.looks.contains_key("E:\\"));
+        assert!(app.disks.looks.contains_key("C:\\"));
     }
 }

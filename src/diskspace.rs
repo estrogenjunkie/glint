@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use windows::core::PCWSTR;
-use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, WIN32_FIND_DATAW};
+use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumeInformationW, WIN32_FIND_DATAW};
 use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
 
 use crate::folder;
@@ -201,6 +201,9 @@ pub struct Look {
     pub free: u64,
     /// When it was made (seconds since 1970).
     pub at: u64,
+    /// The volume's serial number (0: unknown), so another USB stick that gets the same letter
+    /// isn't compared with this one.
+    pub serial: u32,
 }
 
 impl Look {
@@ -245,6 +248,28 @@ fn space(root: &str) -> (u64, u64) {
     (total, free)
 }
 
+/// For tests: a drive root where another volume shows up each time its serial is asked (a USB
+/// stick swapped while it is scanned).
+#[cfg(test)]
+static SWAPPED_ROOT: std::sync::Mutex<Option<(String, u32)>> = std::sync::Mutex::new(None);
+
+/// The serial number of the volume at `root` (0 when it can't be read). Touches the disk.
+fn serial_of(root: &str) -> u32 {
+    #[cfg(test)]
+    {
+        let mut swapped = SWAPPED_ROOT.lock().unwrap();
+        if let Some((_, n)) = swapped.as_mut().filter(|(r, _)| root.eq_ignore_ascii_case(r)) {
+            *n += 1;
+            return *n;
+        }
+    }
+    let w = folder::wide(root);
+    let mut serial = 0u32;
+    // SAFETY: `w` is NUL-terminated and outlives the call; a valid out-pointer, no buffers.
+    let _ = unsafe { GetVolumeInformationW(PCWSTR(w.as_ptr()), None, Some(&mut serial), None, None, None) };
+    serial
+}
+
 /// The bytes in the Recycle Bin of the drive at `root`.
 fn bin_bytes(root: &str) -> u64 {
     let w: Vec<u16> = root.encode_utf16().chain([0]).collect();
@@ -269,8 +294,14 @@ struct Frame {
 pub fn look(root: &str, cancel: &AtomicBool, counted: &AtomicU64, used_out: &AtomicU64, tick: &mut dyn FnMut()) -> Option<Look> {
     let root = if root.ends_with('\\') { root.to_string() } else { format!("{root}\\") };
     let (total, free) = space(&root);
+    if total == 0 {
+        return None; // not there (just ejected) or not ready: nothing to look at or remember
+    }
     let used = total.saturating_sub(free);
     used_out.store(used, Ordering::Relaxed);
+    // Asked before the scan: a stick pulled out (or swapped for another) meanwhile would otherwise
+    // have its part look kept under the volume found there at the end, or under the letter only.
+    let serial = serial_of(&root);
     tick();
     let keep = (used / KEEP_PART).max(KEEP_AT_LEAST);
     let mut kinds = [0u64; 9];
@@ -351,17 +382,23 @@ pub fn look(root: &str, cancel: &AtomicBool, counted: &AtomicU64, used_out: &Ato
     }
     let tree = tree?;
     hidden.other = used.saturating_sub(tree.size + hidden.recycle_bin + hidden.hibernation + hidden.page_file);
-    Some(Look { root, tree, kinds, hidden, total, free, at: now() })
+    if serial_of(&root) != serial {
+        return None; // not one volume's look: the drive went (or changed) while it was scanned
+    }
+    Some(Look { root, tree, kinds, hidden, total, free, at: now(), serial })
 }
 
 // ---------------------------------------------------------------- remembering looks
 
-/// Where the looks at drive `root` are remembered: the newer one and the one before it.
-fn files_for(root: &str) -> (PathBuf, PathBuf) {
+/// Where the looks at drive `root` are remembered: the newer one and the one before it. Named by
+/// the letter and the volume's serial number, so each USB stick that gets that letter has its own;
+/// `serial` 0 (unknown, or looks remembered by older Glints) by the letter only.
+fn files_for(root: &str, serial: u32) -> (PathBuf, PathBuf) {
     let letter: String = root.chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
     let letter = if letter.is_empty() { "drive".to_string() } else { letter };
+    let name = if serial == 0 { letter } else { format!("{letter} {serial:08X}") };
     let dir = crate::settings::folders().config.join("disk space");
-    (dir.join(format!("{letter}.txt")), dir.join(format!("{letter} before.txt")))
+    (dir.join(format!("{name}.txt")), dir.join(format!("{name} before.txt")))
 }
 
 /// A remembered look: when, the used space then, and each kept folder's size by its path inside
@@ -401,8 +438,9 @@ pub fn from_text(text: &str) -> Option<Remembered> {
 
 /// The remembered look to compare a new one with: the newest that is old enough
 /// (`REMEMBER_FOR_SECS`), or else the oldest there is. Touches the disk.
-pub fn remembered(root: &str, now: u64) -> Option<Remembered> {
-    let (newer, before) = files_for(root);
+pub fn remembered(root: &str, serial: u32, now: u64) -> Option<Remembered> {
+    take_letter_files(root, serial);
+    let (newer, before) = files_for(root, serial);
     let read = |p: &PathBuf| std::fs::read_to_string(p).ok().and_then(|t| from_text(&t));
     pick_remembered(read(&newer), read(&before), now)
 }
@@ -420,7 +458,8 @@ fn pick_remembered(newer: Option<Remembered>, before: Option<Remembered>, now: u
 /// compare with stays at least a day old. Touches the disk. Errors are ignored: the next look just
 /// can't say what grew.
 pub fn remember(look: &Look) {
-    let (newer, before) = files_for(&look.root);
+    take_letter_files(&look.root, look.serial);
+    let (newer, before) = files_for(&look.root, look.serial);
     if let Some(dir) = newer.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -431,6 +470,20 @@ pub fn remember(look: &Look) {
     let tmp = newer.with_extension("tmp");
     if std::fs::write(&tmp, to_text(look)).is_ok() {
         let _ = std::fs::rename(&tmp, &newer);
+    }
+}
+
+/// Looks remembered by the letter only (by older Glints) go to the first volume looked at with
+/// that letter since, as they were taken to be before. Touches the disk.
+fn take_letter_files(root: &str, serial: u32) {
+    if serial == 0 {
+        return;
+    }
+    let (old_newer, old_before) = files_for(root, 0);
+    let (newer, before) = files_for(root, serial);
+    if old_newer.exists() && !newer.exists() {
+        let _ = std::fs::rename(&old_newer, &newer);
+        let _ = std::fs::rename(&old_before, &before);
     }
 }
 
@@ -563,6 +616,44 @@ mod tests {
             Change { rel: "old stuff".into(), change: -30 * GB as i64 },
             Change { rel: "Games".into(), change: -20 * GB as i64 },
         ]);
+    }
+
+    /// A stick pulled out or swapped while it is scanned gives no look (it would be kept under the
+    /// wrong volume, or the letter only, and compared with the next stick on that letter).
+    #[test]
+    fn a_volume_swapped_during_the_scan_gives_no_look() {
+        let dir = std::env::temp_dir().join(format!("glint-swapped-scan-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("inside")).unwrap();
+        std::fs::write(dir.join("inside").join("a.txt"), b"some bytes").unwrap();
+        let root = format!("{}\\", dir.to_string_lossy());
+        let (cancel, counted, used) = (AtomicBool::new(false), AtomicU64::new(0), AtomicU64::new(0));
+        assert!(look(&root, &cancel, &counted, &used, &mut || {}).is_some(), "the same volume all along");
+        *SWAPPED_ROOT.lock().unwrap() = Some((root.clone(), 7));
+        let swapped = look(&root, &cancel, &counted, &used, &mut || {});
+        *SWAPPED_ROOT.lock().unwrap() = None;
+        assert!(swapped.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A drive that isn't there (a stick just ejected, with its Disk space page still open) gives
+    /// no look: an empty one would be remembered and compared with the next stick on that letter.
+    #[test]
+    fn a_drive_that_isnt_there_gives_no_look() {
+        let gone = std::env::temp_dir().join(format!("glint-gone-drive-{}", std::process::id()));
+        let root = format!("{}\\", gone.to_string_lossy());
+        let (cancel, counted, used) = (AtomicBool::new(false), AtomicU64::new(0), AtomicU64::new(0));
+        assert!(look(&root, &cancel, &counted, &used, &mut || {}).is_none());
+    }
+
+    /// Two USB sticks that get the same letter remember their looks apart.
+    #[test]
+    fn each_volume_on_a_letter_remembers_its_own_looks() {
+        let (a, a_before) = files_for("E:\\", 0x1A2B_3C4D);
+        let (b, _) = files_for("E:\\", 0x0000_0042);
+        assert_ne!(a, b);
+        assert_eq!(a.file_name().unwrap(), "E 1A2B3C4D.txt");
+        assert_eq!(a_before.file_name().unwrap(), "E 1A2B3C4D before.txt");
+        assert_eq!(files_for("e:\\", 0).0.file_name().unwrap(), "E.txt", "unknown: by the letter, as before");
     }
 
     #[test]
