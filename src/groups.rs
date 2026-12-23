@@ -144,8 +144,12 @@ pub fn group(entries: &[Entry], view: &mut Vec<u32>, by: GroupBy, folded: &HashS
         (k, n, i)
     }).collect();
     // Stable: the sort stays inside each group. Date keys are "0".."8" (newest first); types go
-    // A to Z.
-    tagged.sort_by(|a, b| a.0.cmp(&b.0));
+    // A to Z in the user's language, as the Name sort does ("Ä…" among the a's in German).
+    if by == GroupBy::Date {
+        tagged.sort_by(|a, b| a.0.cmp(&b.0));
+    } else {
+        tagged.sort_by(|a, b| crate::folder::natural_cmp(&a.0, &b.0).then_with(|| a.0.cmp(&b.0)));
+    }
     let mut groups: Vec<Group> = Vec::new();
     view.clear();
     for (key, name, i) in tagged {
@@ -201,6 +205,16 @@ mod tests {
             target: None,
             free: 0,
         }
+    }
+
+    /// Type headings follow the user's language, as the Name sort does, not raw bytes.
+    #[test]
+    fn type_groups_go_in_the_languages_order() {
+        let es = vec![entry("z.zip", 0, "ZIP-komprimierter Ordner"), entry("a.xls", 0, "\u{c4}hnliche Tabelle"), entry("b.txt", 0, "Textdokument")];
+        let mut view: Vec<u32> = (0..3).collect();
+        let groups = group(&es, &mut view, GroupBy::Type, &HashSet::new(), &clock());
+        let names: Vec<&str> = groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["\u{c4}hnliche Tabelle", "Textdokument", "ZIP-komprimierter Ordner"]);
     }
 
     #[test]
