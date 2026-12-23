@@ -129,7 +129,12 @@ pub fn find(root: &str, show_hidden: bool, show_system: bool, cancel: &AtomicBoo
     walk(root, show_hidden, show_system, cancel, &mut |dir, data| {
         let Some(size) = comparable(data) else { return };
         let (word, bit) = size_bit(size);
-        if size < smallest || twice[word] & bit == 0 || files.len() >= MAX_CANDIDATES {
+        if size < smallest || twice[word] & bit == 0 {
+            return;
+        }
+        // More than the first pass counted (files that turned up since, sizes the bit table
+        // mixed up): the smallest ones make room, not whatever the walk reaches last.
+        if files.len() >= MAX_CANDIDATES && (!make_room(&mut files, &mut smallest) || size < smallest) {
             return;
         }
         if dirs.last().map(String::as_str) != Some(dir) {
@@ -138,6 +143,7 @@ pub fn find(root: &str, show_hidden: bool, show_system: bool, cancel: &AtomicBoo
         files.push(Candidate { dir: (dirs.len() - 1) as u32, name: name_of(data).into(), size });
     })?;
     drop(twice);
+    summary.smallest_compared = smallest;
 
     // Biggest first; the same size together.
     files.sort_unstable_by_key(|f| std::cmp::Reverse(f.size));
@@ -222,6 +228,21 @@ fn walk(root: &str, show_hidden: bool, show_system: bool, cancel: &AtomicBool, e
     Some(())
 }
 
+/// The candidate list is full: the files of the smallest size class in it (2^n bytes up to
+/// 2^(n+1)) are let go, and `smallest` goes up past them (the summary says from which size on files
+/// were compared). False when they are all of one class: nothing is let go then, and no more come.
+fn make_room(files: &mut Vec<Candidate>, smallest: &mut u64) -> bool {
+    let class = |size: u64| 63 - size.max(1).leading_zeros();
+    let (Some(low), Some(high)) = (files.iter().map(|f| class(f.size)).min(), files.iter().map(|f| class(f.size)).max()) else { return false };
+    if low == high {
+        return false;
+    }
+    *smallest = (*smallest).max(1u64 << (low + 1).min(63));
+    let at_least = *smallest;
+    files.retain(|f| f.size >= at_least);
+    true
+}
+
 /// Two read buffers, made once for the whole search.
 struct Buffers {
     a: Vec<u8>,
@@ -234,7 +255,7 @@ fn same_content(paths: Vec<String>, size: u64, buf: &mut Buffers, cancel: &Atomi
     // The first 64 KB, and which file each one is (two names of one file count once).
     let mut heads: Vec<(u64, Option<(u64, u128)>, String)> = Vec::with_capacity(paths.len());
     for path in paths {
-        let Ok(mut f) = File::open(&path) else { continue };
+        let Ok(mut f) = File::open(crate::fileops::std_path(&path)) else { continue };
         let id = file_id(&f);
         let want = HEAD.min(size as usize);
         match fill(&mut f, &mut buf.a[..want], cancel)? {
@@ -347,7 +368,7 @@ fn fill(f: &mut File, buf: &mut [u8], cancel: &AtomicBool) -> Option<usize> {
 /// A hash of the whole file, or Some(None) if it can't be read or isn't `size` bytes any more.
 /// None when cancelled.
 fn hash_file(path: &str, size: u64, buf: &mut [u8], cancel: &AtomicBool) -> Option<Option<u64>> {
-    let Ok(mut f) = File::open(path) else { return Some(None) };
+    let Ok(mut f) = File::open(crate::fileops::std_path(path)) else { return Some(None) };
     let mut h = Hasher::new();
     let mut read = 0u64;
     loop {
@@ -364,7 +385,7 @@ fn hash_file(path: &str, size: u64, buf: &mut [u8], cancel: &AtomicBool) -> Opti
 /// Whether two files have the same bytes and are still `size` long (false if either can't be read
 /// through). None when cancelled.
 fn equal(a: &str, b: &str, size: u64, buf: &mut Buffers, cancel: &AtomicBool) -> Option<bool> {
-    let (Ok(mut fa), Ok(mut fb)) = (File::open(a), File::open(b)) else { return Some(false) };
+    let (Ok(mut fa), Ok(mut fb)) = (File::open(crate::fileops::std_path(a)), File::open(crate::fileops::std_path(b))) else { return Some(false) };
     let mut read = 0u64;
     loop {
         let na = fill(&mut fa, &mut buf.a, cancel)?;
@@ -516,6 +537,31 @@ mod tests {
         assert_eq!(summary.wasted_bytes, 300_000 + 2 * 5);
         assert_eq!(summary.scanned_files, 7);
         assert_eq!(summary.smallest_compared, 0);
+    }
+
+    /// A name ending in a dot (from a zip, say) is read like any other.
+    #[test]
+    fn a_name_ending_in_a_dot_is_compared_too() {
+        let t = Tree::new("dot", &[("copy.txt", b"hello")]);
+        std::fs::write(crate::fileops::std_path(&format!("{}\\notes.", t.path())), b"hello").unwrap();
+        let (found, _) = groups(&t.path());
+        let _ = std::fs::remove_file(crate::fileops::std_path(&format!("{}\\notes.", t.path())));
+        assert_eq!(found, vec![vec!["\\copy.txt".to_string(), "\\notes.".to_string()]]);
+    }
+
+    /// The list is full when a big file comes: the smallest ones make room for it.
+    #[test]
+    fn a_full_candidate_list_lets_the_smallest_go() {
+        let c = |size: u64| Candidate { dir: 0, name: "x".into(), size };
+        let mut files = vec![c(11), c(12), c(300_000), c(867_713)];
+        let mut smallest = 0;
+        assert!(make_room(&mut files, &mut smallest));
+        assert_eq!(smallest, 16);
+        assert_eq!(files.iter().map(|f| f.size).collect::<Vec<_>>(), [300_000, 867_713]);
+        // All of one class: nothing to let go.
+        let mut same = vec![c(300_000), c(300_001)];
+        assert!(!make_room(&mut same, &mut smallest));
+        assert_eq!(same.len(), 2);
     }
 
     #[test]
