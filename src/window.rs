@@ -1573,9 +1573,7 @@ impl Window {
 
     fn run_command(&mut self, cmd: Command) {
         let ctx = self.ctx();
-        // Deleting, renaming or moving the selection (cut, it's pasted elsewhere): a video the
-        // preview plays from it lets go of its file first - Windows won't touch a file that's open.
-        if matches!(cmd, Command::Delete { .. } | Command::Rename { .. } | Command::RenameMany | Command::CutFiles | Command::SendToOtherSide { moving: true }) {
+        if lets_go_of_files(&cmd) {
             self.side.release_files();
         }
         match cmd {
@@ -3512,6 +3510,26 @@ fn sentence(why: &str) -> String {
     out
 }
 
+/// Whether `cmd` may delete, rename, move or write over a file: a video the preview plays lets go
+/// of its file first - Windows won't touch a file that's open. (Cut: it's pasted elsewhere. Undo,
+/// Redo, Paste and Extract can move, delete or replace the very file that plays.)
+fn lets_go_of_files(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::Delete { .. }
+            | Command::Rename { .. }
+            | Command::RenameMany
+            | Command::CutFiles
+            | Command::SendToOtherSide { moving: true }
+            | Command::Undo
+            | Command::Redo
+            | Command::Paste
+            | Command::PasteInto(_)
+            | Command::Extract { .. }
+            | Command::ExtractInside { .. }
+    )
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -3525,6 +3543,15 @@ mod tests {
     use super::*;
 
     const WORK: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+
+    #[test]
+    fn a_playing_video_lets_go_of_its_file_before_undo_redo_and_paste() {
+        for cmd in [Command::Undo, Command::Redo, Command::Paste, Command::PasteInto("X:\\a".into()), Command::Extract { own_folder: false }, Command::Delete { permanent: false }, Command::CutFiles] {
+            assert!(lets_go_of_files(&cmd), "{cmd:?}");
+        }
+        assert!(!lets_go_of_files(&Command::CopyFiles));
+        assert!(!lets_go_of_files(&Command::SendToOtherSide { moving: false }));
+    }
 
     #[test]
     fn ctrl_backslash_on_any_keyboard() {
