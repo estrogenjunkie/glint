@@ -1627,3 +1627,18 @@ fn the_logo_word_is_cut_at_whole_letters() {
     assert_eq!(take_letters("\u{1F44D}\u{1F3FD}ok", 2), "\u{1F44D}\u{1F3FD}o");
     assert_eq!(take_letters("plain", 3), "pla");
 }
+
+/// A bare wallpaper name is looked up on disk once, not at every slider step in the Skins window;
+/// a change in the skins folder (refresh) makes it look again.
+#[test]
+fn a_bare_wallpaper_name_is_looked_up_once_until_the_folder_changes() {
+    let (base, skins, _) = import_test("wallpaper-cache");
+    let first = wallpaper_path_in("later.png", Some(&skins), &skins);
+    assert_eq!(first, skins.join("later.png").to_string_lossy());
+    std::fs::create_dir_all(skins.join("Pack")).unwrap();
+    std::fs::write(skins.join("Pack").join("later.png"), b"p").unwrap();
+    assert_eq!(wallpaper_path_in("later.png", Some(&skins), &skins), first, "not looked for again");
+    forget_wallpapers_found();
+    assert_eq!(wallpaper_path_in("later.png", Some(&skins), &skins), skins.join("Pack").join("later.png").to_string_lossy());
+    let _ = std::fs::remove_dir_all(&base);
+}

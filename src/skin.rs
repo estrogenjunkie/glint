@@ -1522,6 +1522,17 @@ fn wallpaper_path(v: &str, dir: Option<&Path>) -> String {
     wallpaper_path_in(v, dir, &folder())
 }
 
+/// Where the skins' bare wallpaper names were found: the skin is read again at every change in the
+/// Skins window (each slider step), and looking on disk each time would make it stutter on a slow
+/// USB stick or network share. Forgotten when anything in the skins folder changes
+/// ([`Library::refresh`]).
+static WALLPAPERS_FOUND: Mutex<Option<HashMap<(String, Option<PathBuf>, PathBuf), String>>> = Mutex::new(None);
+
+/// Forgets where wallpapers were found (the skins folder changed).
+fn forget_wallpapers_found() {
+    *WALLPAPERS_FOUND.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 /// [`wallpaper_path`] with the skins folder being `skins`.
 fn wallpaper_path_in(v: &str, dir: Option<&Path>, skins: &Path) -> String {
     if v.is_empty() {
@@ -1531,6 +1542,22 @@ fn wallpaper_path_in(v: &str, dir: Option<&Path>, skins: &Path) -> String {
     if p.is_absolute() || v.starts_with('\\') {
         return v.to_string();
     }
+    let key = (v.to_lowercase(), dir.map(Path::to_path_buf), skins.to_path_buf());
+    if let Some(found) = WALLPAPERS_FOUND.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|m| m.get(&key)) {
+        return found.clone();
+    }
+    let found = look_for_wallpaper(v, dir, skins);
+    let mut cache = WALLPAPERS_FOUND.lock().unwrap_or_else(PoisonError::into_inner);
+    let map = cache.get_or_insert_with(HashMap::new);
+    if map.len() >= 256 {
+        map.clear();
+    }
+    map.insert(key, found.clone());
+    found
+}
+
+/// The disk lookup of [`wallpaper_path_in`] for a bare name.
+fn look_for_wallpaper(v: &str, dir: Option<&Path>, skins: &Path) -> String {
     // Next to the skin: another skin's folder may have a picture of the same name.
     if let Some(next_to) = dir.map(|d| d.join(v)).filter(|p| p.is_file()) {
         return next_to.to_string_lossy().into_owned();
@@ -2254,6 +2281,8 @@ impl Library {
 
     /// Lists the folder in the background; the result comes back as WM_APP_SKINS.
     pub fn refresh(&mut self) {
+        // Something in the folder changed: bare wallpaper names are looked up on disk again.
+        forget_wallpapers_found();
         if self.hwnd == 0 {
             return;
         }
