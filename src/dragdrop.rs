@@ -134,17 +134,6 @@ pub fn effect_of(how: DropHow) -> u32 {
     }
 }
 
-/// The drive part of a path, to tell drives apart: "c:" or "\\server\share" (lower case).
-fn volume(path: &str) -> String {
-    let lower = path.to_lowercase();
-    if let Some(rest) = lower.strip_prefix("\\\\") {
-        let mut parts = rest.splitn(3, '\\');
-        let (server, share) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-        return format!("\\\\{server}\\{share}");
-    }
-    lower.chars().take(2).collect()
-}
-
 /// Explorer's rules for dropping `sources` into the folder `dest`, with the keys held (`keys`: the
 /// MK_ flags of the drag) and what the program they came from allows (`allowed`: DROPEFFECT
 /// flags). None: they can't go there (a folder into itself, nothing but drives, moving items to
@@ -164,7 +153,7 @@ pub fn folder_effect(sources: &[String], dest: &str, keys: u32, allowed: u32) ->
     let (ctrl, shift, alt) = (keys & MK_CONTROL.0 != 0, keys & MK_SHIFT.0 != 0, keys & MK_ALT != 0);
     let keyed = ctrl || shift || alt;
     // (Items from several drives move only if they're all on the folder's: the others are copied.)
-    let here = volume(dest);
+    let here = crate::fileops::volume_of(dest);
     // Into a .zip or .7z things are copied unless Shift says move, as File Explorer does (dragged
     // within the same one, they're moved: app/dropping.rs). Shortcuts can't go in.
     let into_archive = crate::archive::split(dest).is_some();
@@ -172,7 +161,7 @@ pub fn folder_effect(sources: &[String], dest: &str, keys: u32, allowed: u32) ->
         DropHow::Link
     } else if ctrl {
         DropHow::Copy
-    } else if shift || (!into_archive && items.iter().all(|s| volume(s) == here)) {
+    } else if shift || (!into_archive && items.iter().all(|s| crate::fileops::item_volume(s) == here)) {
         DropHow::Move
     } else {
         DropHow::Copy

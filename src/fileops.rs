@@ -1625,18 +1625,63 @@ fn go_on() -> WinResult<()> {
     if crate::copyqueue::between_items() { Ok(()) } else { Err(E_ABORT.into()) }
 }
 
-/// Whether two paths are on the same drive (or network share): a move between them is only a
-/// rename on the disk.
-fn same_drive(a: &str, b: &str) -> bool {
-    let root = |p: &str| -> String {
-        let p = p.to_lowercase();
-        match p.strip_prefix("\\\\") {
-            // \\server\share
-            Some(rest) => rest.split('\\').take(2).collect::<Vec<_>>().join("\\"),
-            None => p.chars().take(2).collect(),
-        }
-    };
-    root(a) == root(b)
+/// Whether the item `item` and the folder `dir` are on the same drive (or network share): a move
+/// between them is only a rename on the disk.
+fn same_drive(item: &str, dir: &str) -> bool {
+    item_volume(item) == volume_of(dir)
+}
+
+/// The volume an item is on, by its folder ([`volume_of`]): items dragged by the thousand come
+/// from a few folders, so Windows is asked once per folder.
+pub fn item_volume(item: &str) -> String {
+    volume_of(&parent(item).filter(|d| !d.is_empty()).unwrap_or_else(|| item.to_string()))
+}
+
+/// The volume a path is on, to tell drives apart (lower case): "\\\\server\\share", or the
+/// folder the volume is mounted at - "c:\\" for most, but a second disk mounted in an empty folder
+/// ("x:\\disks\\usb\\") is a volume of its own, though its paths start with "x:". (Windows is asked
+/// for local paths; the answer is kept, since a drag asks again and again.)
+pub fn volume_of(path: &str) -> String {
+    let lower = path.to_lowercase();
+    if let Some(rest) = lower.strip_prefix("\\\\") {
+        let mut parts = rest.splitn(3, '\\');
+        let (server, share) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        return format!("\\\\{server}\\{share}");
+    }
+    if let Some(drive) = volume_without_asking(&lower, false) {
+        return drive;
+    }
+    let drive: String = lower.chars().take(2).collect();
+    static KNOWN: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+    if let Some(v) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|k| k.get(&lower)) {
+        return v.clone();
+    }
+    if let Some(drive) = volume_without_asking(&lower, crate::lastseen::is_network(&lower)) {
+        return drive;
+    }
+    let mut buf = [0u16; 1024];
+    let wide_p = crate::folder::wide_path(path);
+    // SAFETY: a NUL-terminated path and a buffer of the length given.
+    let asked = unsafe { windows::Win32::Storage::FileSystem::GetVolumePathNameW(PCWSTR(wide_p.as_ptr()), &mut buf) }.is_ok();
+    let found = if asked { String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]).to_lowercase() } else { String::new() };
+    let found = found.strip_prefix("\\\\?\\").map(str::to_string).unwrap_or(found);
+    // (The drive alone when it's the drive's root, so "c:" and "c:\\" agree; Windows' answer
+    // for anything else.)
+    let v = if found.is_empty() || found.trim_end_matches('\\') == drive { drive } else { found.trim_end_matches('\\').to_string() };
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let known = known.get_or_insert_with(HashMap::new);
+    if known.len() > 4096 {
+        known.clear();
+    }
+    known.insert(lower, v.clone());
+    v
+}
+
+/// The volume of local path `lower` (lower case) when Windows needn't be asked: a drive's root,
+/// or anything on a drive letter mapped to a network share (`remote`; nothing is mounted inside
+/// one, and asking a server that's away would hold a drag up on the window thread).
+fn volume_without_asking(lower: &str, remote: bool) -> Option<String> {
+    (lower.len() <= 3 || remote).then(|| lower.chars().take(2).collect())
 }
 
 /// One run of Windows' copy engine: queue items on `op`, then [`Engine::run`].
@@ -2208,6 +2253,28 @@ mod tests {
 
     /// The tests' moves and deletes go through Windows' copy engine: it must never show anything
     /// while they run (its progress window would come to the front, taking the keyboard).
+    #[test]
+    fn drives_are_told_apart_by_their_volume() {
+        assert_eq!(volume_of("C:\\"), "c:");
+        assert_eq!(volume_of("\\\\Server\\Share\\x\\y.txt"), "\\\\server\\share");
+        let here = std::env::temp_dir().to_string_lossy().into_owned();
+        let drive: String = here.to_lowercase().chars().take(2).collect();
+        // A folder on a drive with nothing mounted in it: the drive.
+        assert_eq!(volume_of(&here), drive);
+        assert!(same_drive(&join(&here, "a.txt"), &here));
+        assert!(same_drive("\\\\s\\share\\a.txt", "\\\\S\\Share\\sub"));
+        assert!(!same_drive("\\\\s\\share\\a.txt", "\\\\s\\other"));
+    }
+
+    /// A drive letter mapped to a network share isn't asked about (a server that's away would hold
+    /// a drag up); a local folder is, as it may be a disk mounted there.
+    #[test]
+    fn mapped_network_drives_arent_asked_for_their_volume() {
+        assert_eq!(volume_without_asking("z:\\docs\\sub", true).as_deref(), Some("z:"));
+        assert_eq!(volume_without_asking("c:\\", false).as_deref(), Some("c:"));
+        assert_eq!(volume_without_asking("c:\\disks\\usb", false), None);
+    }
+
     #[test]
     fn test_jobs_show_no_windows() {
         for flags in [FOF_ALLOWUNDO | FOFX_ADDUNDORECORD | FOF_NOCONFIRMMKDIR, FOF_NOCONFIRMATION, FOF_SILENT] {
