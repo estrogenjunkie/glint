@@ -164,7 +164,7 @@ struct Target {
     rt: ID2D1HwndRenderTarget,
     brush: ID2D1SolidColorBrush,
     /// Direct2D copies of the cached icons, by `IconId`, made the first time each is drawn.
-    bitmaps: Vec<Option<ID2D1Bitmap>>,
+    bitmaps: Vec<Option<(u32, ID2D1Bitmap)>>,
     /// Pictures (thumbnails, the Space preview's), see `Renderer::picture`.
     pictures: Pictures,
     /// Direct2D copies of the logo's pictures (logo.rs), dark ones then light ones, made the first
@@ -540,6 +540,13 @@ impl Renderer {
     pub fn drop_unused_pictures(&mut self) {
         if let Some(t) = self.target.as_mut() {
             t.pictures.bitmaps.retain(|_, (pic, _)| pic.strong_count() > 0);
+        }
+    }
+
+    /// Lets go of the Direct2D copies of icons (made again the first time each is drawn).
+    pub fn drop_icon_copies(&mut self) {
+        if let Some(t) = self.target.as_mut() {
+            t.bitmaps = Vec::new();
         }
     }
 
@@ -1063,12 +1070,15 @@ impl Renderer {
         if t.bitmaps.len() <= i {
             t.bitmaps.resize(i + 1, None);
         }
-        if t.bitmaps[i].is_none() {
+        // (A slot whose icon was let go and given to another icon has a new generation.)
+        let generation = icons.generation(id);
+        if t.bitmaps[i].as_ref().is_none_or(|(g, _)| *g != generation) {
+            t.bitmaps[i] = None;
             let Some(wic) = icons.bitmap(id) else { return };
             // SAFETY: `wic` is a live WIC bitmap in 32bppPBGRA, which Direct2D accepts as-is.
-            t.bitmaps[i] = unsafe { t.rt.CreateBitmapFromWicBitmap(&wic, None) }.ok();
+            t.bitmaps[i] = unsafe { t.rt.CreateBitmapFromWicBitmap(&wic, None) }.ok().map(|b| (generation, b));
         }
-        if let Some(bmp) = &t.bitmaps[i] {
+        if let Some((_, bmp)) = &t.bitmaps[i] {
             // SAFETY: bitmap and rect live across the call.
             unsafe { t.rt.DrawBitmap(bmp, Some(&rect), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) };
             if let Some((to, amount)) = self.tint {

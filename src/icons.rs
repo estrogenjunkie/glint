@@ -53,6 +53,11 @@ const OWN_ICON: &[&str] = &["exe", "lnk", "ico", "cur", "ani", "url", "scr", "ms
 /// past long ago) are dropped; they're asked again if they come back into view.
 const MAX_WAITING: usize = 256;
 
+/// At most this many files' own icons (.exe, .lnk, .ico, ...) are kept; the oldest go first, and
+/// are looked up again if they're drawn again. (Their keys include the file's time and size, so
+/// without a limit every program or shortcut ever seen, and each change to one, would stay.)
+const MAX_OWN_ICONS: usize = 1024;
+
 /// While icons stream in, the window is repainted at most this often.
 const REPAINT_EVERY: Duration = Duration::from_millis(30);
 
@@ -78,6 +83,19 @@ struct Inner {
     /// By IconId; None when Windows had no icon for it.
     bitmaps: Vec<Option<IWICBitmap>>,
     by_key: HashMap<String, IconId>,
+    /// Bumped each time an IconId's slot is given to another icon (the renderer then makes a new
+    /// Direct2D copy of it). By IconId.
+    gens: Vec<u32>,
+    /// The own-icon keys kept, oldest first (see MAX_OWN_ICONS).
+    own: VecDeque<String>,
+    /// Slots of own icons that were let go, to be used again.
+    free: Vec<IconId>,
+    /// The frame each slot was last drawn in (or stored in), by IconId: an own icon drawn in this
+    /// frame isn't let go for the limit (with more on screen than the limit, they would be looked
+    /// up again and again, frame after frame).
+    used: Vec<u64>,
+    /// Counts frames (`begin_frame`).
+    frame: u64,
     /// Own-icon files handed to the background thread (and not dropped from its queue since).
     asked: HashSet<String>,
     /// The way to the background thread, made the first time a file needs its own icon.
@@ -109,6 +127,11 @@ impl Icons {
                 wic,
                 bitmaps: Vec::new(),
                 by_key: HashMap::new(),
+                gens: Vec::new(),
+                own: VecDeque::new(),
+                free: Vec::new(),
+                used: Vec::new(),
+                frame: 1,
                 asked: HashSet::new(),
                 loader: None,
                 archive_changes: 0,
@@ -127,6 +150,7 @@ impl Icons {
     pub fn begin_frame(&self) {
         {
             let mut inner = self.inner.borrow_mut();
+            inner.frame += 1;
             let changes = ARCHIVE_CHANGES.load(Ordering::SeqCst);
             if inner.archive_changes != changes {
                 // Zip and 7z files show another icon: Windows' ones from before are asked again.
@@ -163,7 +187,7 @@ impl Icons {
             EntryKind::File if OWN_ICON.contains(&e.ext.as_str()) => {
                 // (Kept per version of the file: a changed shortcut or program shows its new icon.)
                 let key = own_key(&e.path_in(dir), e.modified, e.size, large);
-                if let Some(&id) = self.inner.borrow().by_key.get(&key) {
+                if let Some(id) = self.own_hit(&key) {
                     return id;
                 }
                 // Its own icon comes from the background thread; the generic one until then.
@@ -175,6 +199,17 @@ impl Icons {
                 self.generic_sized(&e.ext, &probe, FILE_ATTRIBUTE_NORMAL, large)
             }
         }
+    }
+
+    /// A file's own icon if it's cached, marked as drawn in this frame.
+    fn own_hit(&self, key: &str) -> Option<IconId> {
+        let mut inner = self.inner.borrow_mut();
+        let id = *inner.by_key.get(key)?;
+        let frame = inner.frame;
+        if let Some(u) = inner.used.get_mut(id.index()) {
+            *u = frame;
+        }
+        Some(id)
     }
 
     /// A drive's icon without ever asking the drive: its own icon if a background lookup already
@@ -276,10 +311,75 @@ impl Icons {
             }
             bmp
         });
-        let id = IconId(inner.bitmaps.len() as u32);
-        inner.bitmaps.push(bitmap);
+        let own = is_own_key(&key);
+        // The same key stored again (a drive's icon adopted anew) keeps no second slot for long.
+        if own {
+            if let Some(old) = inner.by_key.remove(&key) {
+                inner.own.retain(|k| k != &key);
+                Self::let_go(&mut inner, old);
+            }
+        }
+        let id = match inner.free.pop() {
+            Some(id) => {
+                inner.bitmaps[id.index()] = bitmap;
+                id
+            }
+            None => {
+                inner.bitmaps.push(bitmap);
+                inner.gens.push(0);
+                inner.used.push(0);
+                IconId(inner.bitmaps.len() as u32 - 1)
+            }
+        };
+        // (It's here to be drawn now.)
+        inner.used[id.index()] = inner.frame;
+        if own {
+            inner.own.push_back(key.clone());
+        }
         inner.by_key.insert(key, id);
+        // Too many files' own icons: the oldest go (looked up again if they're drawn again) - but
+        // not those on screen now: more than the limit may be shown at once.
+        let mut looked = 0;
+        while inner.own.len() > MAX_OWN_ICONS && looked < inner.own.len() {
+            looked += 1;
+            let Some(old_key) = inner.own.pop_front() else { break };
+            let frame = inner.frame;
+            if inner.by_key.get(&old_key).is_some_and(|old| inner.used.get(old.index()) == Some(&frame)) {
+                inner.own.push_back(old_key);
+                continue;
+            }
+            inner.asked.remove(&old_key);
+            if let Some(old) = inner.by_key.remove(&old_key) {
+                Self::let_go(&mut inner, old);
+            }
+        }
         id
+    }
+
+    /// Frees an own icon's slot for another icon.
+    fn let_go(inner: &mut Inner, id: IconId) {
+        let i = id.index();
+        inner.bitmaps[i] = None;
+        inner.gens[i] = inner.gens[i].wrapping_add(1);
+        inner.free.push(id);
+    }
+
+    /// Lets go of every file's own icon (Glint went to the background): they're looked up again
+    /// when they're drawn again.
+    pub fn forget_own_icons(&self) {
+        let mut guard = self.inner.borrow_mut();
+        let inner = &mut *guard;
+        while let Some(key) = inner.own.pop_front() {
+            inner.asked.remove(&key);
+            if let Some(id) = inner.by_key.remove(&key) {
+                Self::let_go(inner, id);
+            }
+        }
+    }
+
+    /// Changes each time `id`'s slot holds another icon: the renderer's copy of it is then old.
+    pub fn generation(&self, id: IconId) -> u32 {
+        self.inner.borrow().gens.get(id.index()).copied().unwrap_or(0)
     }
 
     /// The device-independent picture of an icon (for the renderer).
@@ -455,6 +555,11 @@ const STAMP_MARK: char = '\u{0}';
 fn own_key(path: &str, modified: u64, size: u64, large: bool) -> String {
     let mark = if large { LARGE_MARK.to_string() } else { String::new() };
     format!("{mark}{path}{STAMP_MARK}{modified:x}.{size:x}")
+}
+
+/// Whether a cache key is a file's own icon (see `own_key`).
+fn is_own_key(key: &str) -> bool {
+    key.contains(STAMP_MARK)
 }
 
 /// The path in a key the icon thread is given, and whether it wants the big icon.
@@ -635,5 +740,55 @@ mod tests {
         let before = archive_changes();
         archive_icons_changed();
         assert!(archive_changes() > before);
+    }
+
+    #[test]
+    fn files_own_icons_are_kept_only_up_to_a_limit() {
+        let icons = Icons::new();
+        let folder = icons.folder();
+        let first = icons.store(own_key("C:\\x\\0.lnk", 1, 1, false), None);
+        let first_gen = icons.generation(first);
+        for round in 0..3u64 {
+            icons.begin_frame();
+            for i in 0..(MAX_OWN_ICONS as u64) {
+                icons.store(own_key(&format!("C:\\x\\{i}.lnk"), round + 2, 1, false), None);
+            }
+        }
+        let inner = icons.inner.borrow();
+        assert!(inner.bitmaps.len() <= MAX_OWN_ICONS + 8, "slots: {}", inner.bitmaps.len());
+        assert!(inner.by_key.len() <= MAX_OWN_ICONS + 8, "keys: {}", inner.by_key.len());
+        assert!(!inner.by_key.contains_key(&own_key("C:\\x\\0.lnk", 1, 1, false)), "the oldest went");
+        drop(inner);
+        assert_ne!(icons.generation(first), first_gen, "its slot holds another icon now");
+        assert_eq!(icons.folder(), folder, "shared icons stay");
+        icons.forget_own_icons();
+        assert!(icons.inner.borrow().by_key.keys().all(|k| !is_own_key(k)));
+    }
+
+    /// More files with their own icons on screen than the limit (a folder of icons, small, on a
+    /// big screen): once they're in, they stay, instead of being looked up again every frame.
+    #[test]
+    fn more_own_icons_on_screen_than_the_limit_stay() {
+        let icons = Icons::new();
+        let shown = MAX_OWN_ICONS + 100;
+        let key = |i: usize| own_key(&format!("C:\\icons\\{i}.ico"), 1, 1, false);
+        let mut looked_up = 0;
+        for _frame in 0..4 {
+            icons.begin_frame();
+            looked_up = 0;
+            for i in 0..shown {
+                if icons.own_hit(&key(i)).is_none() {
+                    looked_up += 1;
+                    icons.store(key(i), None);
+                }
+            }
+        }
+        assert_eq!(looked_up, 0, "all of them stay while they're shown");
+        // Scrolled away: the next ones push the old ones out again.
+        icons.begin_frame();
+        for i in shown..shown + 10 {
+            icons.store(key(i), None);
+        }
+        assert!(icons.inner.borrow().own.len() <= shown);
     }
 }

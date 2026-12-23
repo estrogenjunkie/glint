@@ -1774,6 +1774,9 @@ impl Window {
         // ...and the renderer's copies of them now, not at the next frame (none is drawn while
         // hidden, so a big preview picture would otherwise stay in memory the whole time).
         self.renderer.drop_unused_pictures();
+        // Files' own icons (.exe, .lnk, ...) go too; they're looked up again when shown.
+        self.app.icons.forget_own_icons();
+        self.renderer.drop_icon_copies();
         self.app.go_to_background();
         self.deferred.push(Deferred::Hide);
         log::line("closed to the background: still running (Ctrl+Q or the tray icon's Quit ends it)");
