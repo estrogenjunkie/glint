@@ -1528,3 +1528,35 @@ fn no_skin_has_selection_lines_unless_it_says_so() {
     assert!(t.select_lines());
     assert_eq!(t.thin_select_edge(), 2.0);
 }
+
+/// Renaming one half of a light/dark pair keeps the pair: by name ("Sea" and "Sea (Light)") and by a
+/// `twin` line naming the old name. Read again from disk, it's still a pair.
+#[test]
+fn renaming_one_half_of_a_pair_keeps_the_pair() {
+    let (base, skins, _) = import_test("rename-pair");
+    std::fs::write(skins.join("Sea.glint"), "name: Sea\ndark: true\n").unwrap();
+    std::fs::write(skins.join("Sea (Light).glint"), "name: Sea (Light)\ndark: false\n").unwrap();
+    std::fs::write(skins.join("Fog.glint"), "name: Fog\ndark: true\ntwin: Day\n").unwrap();
+    std::fs::write(skins.join("Day.glint"), "name: Day\ndark: false\ntwin: Fog\n").unwrap();
+    let mut lib = library_of(&skins);
+    assert_eq!(lib.twin("file:Sea", false), "file:Sea (Light)");
+    let ocean = lib.rename("file:Sea", "Ocean").unwrap();
+    assert_eq!(lib.twin(&ocean, false), "file:Sea (Light)");
+    assert_eq!(lib.twin("file:Sea (Light)", true), ocean);
+    let mist = lib.rename("file:Fog", "Mist").unwrap();
+    assert_eq!(lib.twin(&mist, false), "file:Day");
+    assert_eq!(lib.twin("file:Day", true), mist);
+    wait_for_writes(Duration::from_secs(10));
+    lib.take_written();
+    let listed = library_of(&skins);
+    assert_eq!(listed.twin(&ocean, false), "file:Sea (Light)");
+    assert_eq!(listed.twin("file:Sea (Light)", true), ocean);
+    assert_eq!(listed.twin("file:Day", true), mist);
+    // A skin that was no pair stays without a `twin` line.
+    std::fs::write(skins.join("Lone.glint"), "name: Lone\ndark: true\n").unwrap();
+    let mut lib = library_of(&skins);
+    let solo = lib.rename("file:Lone", "Solo").unwrap();
+    assert_eq!(value_in(&lib.find(&solo).unwrap().text, "twin"), None);
+    wait_for_writes(Duration::from_secs(10));
+    let _ = std::fs::remove_dir_all(&base);
+}

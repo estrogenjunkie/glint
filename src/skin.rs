@@ -1962,6 +1962,10 @@ impl Library {
         }
         // (In the folder it's in: a skin in a folder of its own stays next to its pictures.)
         let new_file = old_file.with_file_name(format!("{}.{EXTENSION}", file_stem(new_name)));
+        let old_name = self.entries[at].name.clone();
+        let was_dark = self.entries[at].dark;
+        // Its other half before the rename (light or dark), to keep the pair.
+        let partner = Some(self.twin(id, !was_dark)).filter(|t| t != id);
         let mut text = with_value(&self.entries[at].text, "name", new_name);
         // Called "X (Light)", it's X's light version: a dark copy renamed so (as Ctrl+Shift+L's
         // hint says to make one) says it's light, or it stays dark and never pairs up with X.
@@ -1980,6 +1984,27 @@ impl Library {
         e.file = Some(new_file.clone());
         // Built-in ones first in their own order, then the person's by name.
         self.entries.sort_by_key(|e| (!e.built_in(), BUILT_IN.iter().position(|(b, _)| *b == e.id).unwrap_or(0), e.name.to_lowercase()));
+        // It was one half of a light/dark pair (and still is light or dark as before): the two
+        // name each other now, so the new name doesn't split them.
+        if let Some(partner) = partner.filter(|_| !light_name || !was_dark) {
+            if self.twin(&new_id, !was_dark) != partner {
+                let partner_name = self.find(&partner).map(|p| p.name.clone()).unwrap_or_default();
+                text = with_value(&text, "twin", &partner_name);
+                if let Some(e) = self.entries.iter_mut().find(|e| e.id == new_id) {
+                    e.text = text.clone();
+                    e.twin = partner_name;
+                }
+            }
+            // The other half's `twin` line named the old name or id: it names the new one.
+            let stale = self.find(&partner).filter(|p| !p.built_in() && (same_text(p.twin.trim(), &old_name) || same_text(p.twin.trim(), id))).map(|p| p.id.clone());
+            if let Some(pid) = stale {
+                if let Some(p) = self.entries.iter_mut().find(|e| e.id == pid) {
+                    p.text = with_value(&p.text, "twin", new_name);
+                    p.twin = new_name.to_string();
+                }
+                self.save(&pid);
+            }
+        }
         self.generation += 1;
         self.stems.insert(file_stem(new_name).to_lowercase());
         // One job: the file is renamed and written - or, when the new name turned out to be taken,
