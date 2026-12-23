@@ -2,16 +2,27 @@
 //! kept until SCAN AGAIN, so going back to it, or opening it in another tab, shows it at once.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::{wake, AppState, Loaded};
 use crate::diskspace::{self, Change, Look, Remembered};
-use crate::shell;
+use crate::{shell, watch};
 
 /// How often a look under way has the page painted again (to show how far it got).
 const PROGRESS_EVERY_MS: u128 = 250;
+/// How long a drive being ejected waits for its scan to let go.
+const EJECT_WAIT: Duration = Duration::from_millis(1500);
+
+/// Sets a flag when dropped (the scan thread has ended, however it ended).
+struct SetOnDrop(Arc<AtomicBool>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
 
 /// A drive's look: under way, or done.
 pub enum DiskLook {
@@ -23,6 +34,10 @@ pub enum DiskLook {
         /// freeze it).
         used: Arc<AtomicU64>,
         cancel: Arc<AtomicBool>,
+        /// The scan thread's eject notice (`watch::EjectNotice::id`; 0: none).
+        notice: Arc<AtomicIsize>,
+        /// Set when the scan thread has ended (and let go of the drive).
+        ended: Arc<AtomicBool>,
     },
     Done {
         look: Arc<Look>,
@@ -73,8 +88,15 @@ impl AppState {
         let cancel = Arc::new(AtomicBool::new(false));
         let used = Arc::new(AtomicU64::new(0));
         let (tx, hwnd) = (self.tx.clone(), self.hwnd.clone());
+        let (notice, ended) = (Arc::new(AtomicIsize::new(0)), Arc::new(AtomicBool::new(false)));
         let (c, u, stop, d) = (counted.clone(), used.clone(), cancel.clone(), drive.clone());
+        let (n, e) = (notice.clone(), ended.clone());
         let started = shell::quiet_background("disk space", move || {
+            let _ended = SetOnDrop(e);
+            // Told before the drive is ejected, so the scan can stop and let go of it in time
+            // (`disk_device_event`); dropped (before `_ended` is set) when the scan ends.
+            let eject = watch::EjectNotice::new(&d, hwnd.load(Ordering::SeqCst));
+            n.store(eject.as_ref().map_or(0, |x| x.id()), Ordering::SeqCst);
             let mut last = Instant::now();
             let mut tick = || {
                 if last.elapsed().as_millis() >= PROGRESS_EVERY_MS {
@@ -90,6 +112,8 @@ impl AppState {
                 diskspace::remember(&look);
                 (look, then)
             });
+            drop(eject);
+            n.store(0, Ordering::SeqCst);
             if stop.load(Ordering::SeqCst) {
                 return;
             }
@@ -97,8 +121,37 @@ impl AppState {
                 wake(&hwnd);
             }
         });
-        let state = if started { DiskLook::Looking { counted, used, cancel } } else { DiskLook::Failed };
+        let state = if started { DiskLook::Looking { counted, used, cancel, notice, ended } } else { DiskLook::Failed };
         self.disks.looks.insert(drive, state);
+    }
+
+    /// WM_DEVICECHANGE: the drives ("E:\\") whose scan Windows asks to let go of, because the drive
+    /// is about to be ejected. Their scans are stopped by `cancel_disk_looks`.
+    pub(super) fn disk_device_event(&self, event: u32, data: isize) -> Vec<String> {
+        let asks = |l: &DiskLook| matches!(l, DiskLook::Looking { notice, .. } if watch::asks_to_eject(event, data, notice.load(Ordering::SeqCst)));
+        self.disks.looks.iter().filter(|(_, l)| asks(l)).map(|(d, _)| d.clone()).collect()
+    }
+
+    /// Stops the scans of these drives ("E:"), which are being ejected, waiting a moment for them
+    /// to let go of the drive (Windows says it is in use otherwise). They show as failed.
+    pub(super) fn cancel_disk_looks(&mut self, drives: &[String]) {
+        let on = |d: &str| drives.iter().any(|x| d.get(..2).is_some_and(|l| l.eq_ignore_ascii_case(x.get(..2).unwrap_or(x))));
+        let mut waits = Vec::new();
+        for (d, l) in self.disks.looks.iter_mut() {
+            if let DiskLook::Looking { cancel, ended, .. } = l {
+                if on(d) {
+                    cancel.store(true, Ordering::SeqCst);
+                    waits.push(ended.clone());
+                    *l = DiskLook::Failed;
+                }
+            }
+        }
+        let until = Instant::now() + EJECT_WAIT;
+        for e in waits {
+            while !e.load(Ordering::SeqCst) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
     }
 
     /// A look came back.
@@ -136,5 +189,28 @@ mod tests {
         }
         drop(app);
         *diskspace::SLOW_ROOT.lock().unwrap() = None;
+    }
+
+    /// A drive being ejected stops its scan (and waits for it to let go); other drives' scans go on.
+    #[test]
+    fn ejecting_a_drive_stops_its_scan() {
+        let mut app = AppState::for_tests(Settings::default());
+        let looking = |ended: bool| DiskLook::Looking {
+            counted: Arc::default(),
+            used: Arc::default(),
+            cancel: Arc::default(),
+            notice: Arc::default(),
+            ended: Arc::new(AtomicBool::new(ended)),
+        };
+        app.disks.looks.insert("E:\\".into(), looking(true));
+        app.disks.looks.insert("C:\\".into(), looking(false));
+        let cancel_of = |app: &AppState, d: &str| match app.disks.looks.get(d) {
+            Some(DiskLook::Looking { cancel, .. }) => Some(cancel.load(Ordering::SeqCst)),
+            _ => None,
+        };
+        assert_eq!(app.disk_device_event(0x8001, 0), Vec::<String>::new(), "not a handle message");
+        app.cancel_disk_looks(&["e:".to_string()]);
+        assert!(matches!(app.disks.looks.get("E:\\"), Some(DiskLook::Failed)));
+        assert_eq!(cancel_of(&app, "C:\\"), Some(false));
     }
 }

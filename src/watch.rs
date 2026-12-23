@@ -244,19 +244,7 @@ impl Watcher {
         if mine == 0 || data == 0 || !matches!(event, DBT_DEVICEQUERYREMOVE | DBT_DEVICEQUERYREMOVEFAILED | DBT_DEVICEREMOVEPENDING | DBT_DEVICEREMOVECOMPLETE) {
             return None;
         }
-        // SAFETY: for these events Windows passes a DEV_BROADCAST_HDR in lparam. The handle fields
-        // are read only when the header says it is a DEV_BROADCAST_HANDLE that is long enough, and
-        // unaligned reads make no assumption about where it sits.
-        let notify = unsafe {
-            let hdr = std::ptr::read_unaligned(data as *const DEV_BROADCAST_HDR);
-            let needed = std::mem::offset_of!(DEV_BROADCAST_HANDLE, dbch_eventguid);
-            if hdr.dbch_devicetype != DBT_DEVTYP_HANDLE || (hdr.dbch_size as usize) < needed {
-                return None;
-            }
-            let at = (data as *const u8).add(std::mem::offset_of!(DEV_BROADCAST_HANDLE, dbch_hdevnotify));
-            std::ptr::read_unaligned(at as *const HDEVNOTIFY)
-        };
-        if notify.0 as isize != mine {
+        if notify_of(data)? != mine {
             return None;
         }
         match event {
@@ -1021,6 +1009,91 @@ impl Drop for Worker {
         self.unregister();
         self.close();
     }
+}
+
+/// The registration (HDEVNOTIFY, as a number) a WM_DEVICECHANGE about a handle is for, from its
+/// lparam `data`. None for any other kind of device message.
+fn notify_of(data: isize) -> Option<isize> {
+    if data == 0 {
+        return None;
+    }
+    // SAFETY: for the device events passed here Windows gives a DEV_BROADCAST_HDR in lparam. The
+    // handle fields are read only when the header says it is a DEV_BROADCAST_HANDLE that is long
+    // enough, and unaligned reads make no assumption about where it sits.
+    unsafe {
+        let hdr = std::ptr::read_unaligned(data as *const DEV_BROADCAST_HDR);
+        let needed = std::mem::offset_of!(DEV_BROADCAST_HANDLE, dbch_eventguid);
+        if hdr.dbch_devicetype != DBT_DEVTYP_HANDLE || (hdr.dbch_size as usize) < needed {
+            return None;
+        }
+        let at = (data as *const u8).add(std::mem::offset_of!(DEV_BROADCAST_HANDLE, dbch_hdevnotify));
+        Some(std::ptr::read_unaligned(at as *const HDEVNOTIFY).0 as isize)
+    }
+}
+
+/// For work that reads a whole drive on a thread of its own (Disk space): holds a handle on the
+/// drive's root and asks Windows to tell the window before the drive is ejected, so the work can
+/// stop and let go in time. Made and dropped on that thread (opening the root can be slow).
+pub struct EjectNotice {
+    dir: HANDLE,
+    notify: HDEVNOTIFY,
+}
+
+// SAFETY: a file handle and a device notification may be used and closed from any thread.
+unsafe impl Send for EjectNotice {}
+
+impl EjectNotice {
+    /// None for a network drive, before the window exists (`hwnd` 0), or when Windows says no.
+    pub fn new(root: &str, hwnd: isize) -> Option<EjectNotice> {
+        if hwnd == 0 || !is_local(root) {
+            return None;
+        }
+        let w = folder::wide(root);
+        // SAFETY: `w` is NUL-terminated and outlives the call; the handle is closed in Drop.
+        let dir = unsafe {
+            CreateFileW(PCWSTR(w.as_ptr()), FILE_LIST_DIRECTORY.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None)
+        }
+        .ok()?;
+        let filter = DEV_BROADCAST_HANDLE {
+            dbch_size: std::mem::size_of::<DEV_BROADCAST_HANDLE>() as u32,
+            dbch_devicetype: DBT_DEVTYP_HANDLE.0,
+            dbch_handle: dir,
+            ..Default::default()
+        };
+        // SAFETY: `filter` is a valid DEV_BROADCAST_HANDLE that outlives the call; a stale window
+        // handle just makes the call fail.
+        match unsafe { RegisterDeviceNotificationW(HANDLE(hwnd as *mut _), &filter as *const _ as *const c_void, DEVICE_NOTIFY_WINDOW_HANDLE) } {
+            Ok(notify) => Some(EjectNotice { dir, notify }),
+            Err(_) => {
+                // SAFETY: the handle opened above, not used again.
+                unsafe {
+                    let _ = CloseHandle(dir);
+                }
+                None
+            }
+        }
+    }
+
+    /// What `asks_to_eject` compares with.
+    pub fn id(&self) -> isize {
+        self.notify.0 as isize
+    }
+}
+
+impl Drop for EjectNotice {
+    fn drop(&mut self) {
+        // SAFETY: the notification and handle made in `new`, released once.
+        unsafe {
+            let _ = UnregisterDeviceNotification(self.notify);
+            let _ = CloseHandle(self.dir);
+        }
+    }
+}
+
+/// Whether this WM_DEVICECHANGE is Windows asking to eject the drive of the `EjectNotice` with id
+/// `id` (0: none).
+pub fn asks_to_eject(event: u32, data: isize, id: isize) -> bool {
+    id != 0 && event == DBT_DEVICEQUERYREMOVE && notify_of(data) == Some(id)
 }
 
 /// Whether a folder is on this computer (a drive that could be ejected), not on the network.

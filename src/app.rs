@@ -2084,6 +2084,8 @@ impl AppState {
         for w in &self.branch_watch {
             ejecting.extend(w.device_event(event, data));
         }
+        // A Disk space scan of the drive asks to hear about it on its own.
+        ejecting.extend(self.disk_device_event(event, data));
         // And so do folder sizes being added up and searches under way there: Windows would say
         // the drive is still in use.
         let drive = |p: &str| p.get(..2).filter(|d| d.ends_with(':')).map(str::to_ascii_uppercase);
@@ -2100,6 +2102,7 @@ impl AppState {
                     self.end_search(i, false);
                 }
             }
+            self.cancel_disk_looks(&drives);
         }
         if matches!(event, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE) {
             self.refresh_drives(); // This PC and the sidebar update when the list arrives
