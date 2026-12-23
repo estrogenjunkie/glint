@@ -55,7 +55,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_XBUTTONUP, WNDCLASSEXW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
 };
 // Remembering the window (settings.rs) and submenus.
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, SIZE_MAXIMIZED, WM_ACTIVATEAPP, WM_ENDSESSION, WM_MOVE, WM_SETTINGCHANGE};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, SIZE_MAXIMIZED, WM_ACTIVATEAPP, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_MOVE, WM_SETTINGCHANGE};
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, DBT_DEVICEQUERYREMOVE, WINDOWPLACEMENT};
 
 use windows::Win32::System::DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener};
@@ -190,6 +190,8 @@ enum Deferred {
     FilesMenu(Part, FilesMenu, Option<Built>),
     Show(SHOW_WINDOW_CMD),
     Place(RECT),
+    /// Work out the frame again (WM_NCCALCSIZE), place and size unchanged.
+    Reframe,
     Close,
     /// Drag items out of the file list: Windows' drag loop (window/drag.rs).
     DragOut(DragOut),
@@ -768,6 +770,9 @@ fn run_deferred(hwnd: HWND, ptr: *mut Window) {
                 },
                 Deferred::Place(r) => unsafe {
                     let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                },
+                Deferred::Reframe => unsafe {
+                    let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 },
                 Deferred::Close => unsafe {
                     let _ = DestroyWindow(hwnd);
@@ -3065,8 +3070,14 @@ impl Window {
                 Some(LRESULT(0))
             }
             // Windows' app mode (light/dark) or another setting changed: follow it if asked to.
-            WM_SETTINGCHANGE => {
-                if self.app.settings.theme == ThemeMode::System {
+            // Also a taskbar set to auto-hide or moved, or the screens changed: the kept answer
+            // about auto-hide taskbars is asked again, and a maximised window is fitted again.
+            WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
+                frame::forget_taskbars();
+                if frame::zoomed(self.hwnd) {
+                    self.deferred.push(Deferred::Reframe);
+                }
+                if msg == WM_SETTINGCHANGE && self.app.settings.theme == ThemeMode::System {
                     self.set_dark(settings::dark_for(ThemeMode::System));
                 }
                 None

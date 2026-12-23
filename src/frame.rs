@@ -13,6 +13,7 @@
 //! window is client area and all edges resize through WM_NCHITTEST.
 
 use std::cell::Cell;
+use std::sync::Mutex;
 
 use windows::core::{s, w, BOOL};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -21,7 +22,8 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAK,
     DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
 };
-use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MonitorFromRect, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::UI::Shell::{SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, APPBARDATA};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
@@ -82,10 +84,110 @@ pub unsafe fn nc_calc_size(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESUL
             return LRESULT(0);
         }
         let top = params.rgrc[0].top;
+        // Where the window is going (maximised onto another screen with Win+Shift+Arrow, it isn't
+        // there yet: the screen it's on now is the wrong one).
+        let proposed = params.rgrc[0];
         let result = DefWindowProcW(hwnd, WM_NCCALCSIZE, wparam, lparam);
         params.rgrc[0].top = top + if zoomed { fy } else { 0 };
+        if zoomed {
+            // An auto-hide taskbar comes up only if the window leaves its edge free.
+            let monitor = MonitorFromRect(&proposed, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                let hidden = hidden_taskbar_edges(info.rcMonitor);
+                params.rgrc[0] = room_for_hidden_taskbars(params.rgrc[0], info.rcMonitor, hidden);
+            }
+        }
         result
     }
+}
+
+/// How many pixels a maximised window leaves free on an edge with an auto-hide taskbar: enough for
+/// the mouse to reach the taskbar there and for Windows not to treat the window as full screen
+/// (as Windows Terminal and Chromium do).
+const AUTO_HIDE_GAP: i32 = 2;
+
+/// Which screens have an auto-hide taskbar on which edges, as last asked. Asking means four messages
+/// to Explorer's taskbar from the window thread while the window is being sized; a hung Explorer
+/// would hold Glint there each time, so the answer is kept per screen until Windows says a setting
+/// or the screens changed (forget_taskbars).
+static TASKBARS: Mutex<TaskbarCache> = Mutex::new(TaskbarCache { round: 0, known: Vec::new() });
+
+struct TaskbarCache {
+    /// Goes up at each forget, so an answer asked before it isn't kept after it.
+    round: u64,
+    known: Vec<((i32, i32, i32, i32), [bool; 4])>,
+}
+
+/// Windows said a setting or the screens changed (a taskbar set to auto-hide or moved, a screen
+/// added): ask again next time.
+pub fn forget_taskbars() {
+    forget_in(&TASKBARS);
+}
+
+fn forget_in(cache: &Mutex<TaskbarCache>) {
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    c.round += 1;
+    c.known.clear();
+}
+
+/// The edges (left, top, right, bottom) of monitor `monitor` with an auto-hide taskbar, from
+/// `cache` if known, else from `ask` (called without the lock held).
+fn cached_edges(cache: &Mutex<TaskbarCache>, monitor: RECT, ask: impl FnOnce(RECT) -> [bool; 4]) -> [bool; 4] {
+    let key = (monitor.left, monitor.top, monitor.right, monitor.bottom);
+    let round = {
+        let c = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, edges)) = c.known.iter().find(|(k, _)| *k == key) {
+            return *edges;
+        }
+        c.round
+    };
+    let edges = ask(monitor);
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if c.round == round && !c.known.iter().any(|(k, _)| *k == key) {
+        c.known.push((key, edges));
+    }
+    edges
+}
+
+/// The edges (left, top, right, bottom) of monitor `monitor` with an auto-hide taskbar.
+fn hidden_taskbar_edges(monitor: RECT) -> [bool; 4] {
+    cached_edges(&TASKBARS, monitor, ask_taskbar_edges)
+}
+
+/// Asks Explorer which edges of monitor `monitor` have an auto-hide taskbar.
+fn ask_taskbar_edges(monitor: RECT) -> [bool; 4] {
+    let mut edges = [false; 4];
+    for (i, edge) in [ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM].into_iter().enumerate() {
+        let mut data = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, uEdge: edge, rc: monitor, ..Default::default() };
+        // SAFETY: a plain query with a filled-in APPBARDATA we own; the answer is a window handle.
+        edges[i] = unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut data) } != 0;
+    }
+    edges
+}
+
+/// A maximised window's client rectangle `client`, with AUTO_HIDE_GAP left free on each edge of
+/// `monitor` that has an auto-hide taskbar (`hidden`: left, top, right, bottom) and that the window
+/// reaches.
+fn room_for_hidden_taskbars(client: RECT, monitor: RECT, hidden: [bool; 4]) -> RECT {
+    let mut r = client;
+    // (Not on that screen at all: nothing to leave free there.)
+    if r.right <= monitor.left || r.left >= monitor.right || r.bottom <= monitor.top || r.top >= monitor.bottom {
+        return r;
+    }
+    if hidden[0] && r.left <= monitor.left {
+        r.left = monitor.left + AUTO_HIDE_GAP;
+    }
+    if hidden[1] && r.top <= monitor.top {
+        r.top = monitor.top + AUTO_HIDE_GAP;
+    }
+    if hidden[2] && r.right >= monitor.right {
+        r.right = monitor.right - AUTO_HIDE_GAP;
+    }
+    if hidden[3] && r.bottom >= monitor.bottom {
+        r.bottom = monitor.bottom - AUTO_HIDE_GAP;
+    }
+    r
 }
 
 /// The resize edges inside our client area: the top band (and, under Wine, every edge).
@@ -272,5 +374,71 @@ fn dark_menus(dark: bool) {
             set(if dark { 2 } else { 3 }); // ForceDark / ForceLight
             flush();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Maximised with an auto-hide taskbar, the window leaves a little of that edge free, so the
+    /// taskbar can come up; other edges, and a window that doesn't reach the edge, stay as they are.
+    #[test]
+    fn a_maximised_window_leaves_room_for_an_auto_hide_taskbar() {
+        let monitor = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let none = room_for_hidden_taskbars(monitor, monitor, [false; 4]);
+        assert_eq!((none.left, none.top, none.right, none.bottom), (0, 0, 1920, 1080));
+        let bottom = room_for_hidden_taskbars(monitor, monitor, [false, false, false, true]);
+        assert_eq!((bottom.left, bottom.top, bottom.right, bottom.bottom), (0, 0, 1920, 1078));
+        let left_top = room_for_hidden_taskbars(monitor, monitor, [true, true, false, false]);
+        assert_eq!((left_top.left, left_top.top, left_top.right, left_top.bottom), (2, 2, 1920, 1080));
+        // A second monitor to the left, taskbar on its right edge.
+        let second = RECT { left: -1280, top: 0, right: 0, bottom: 1024 };
+        let r = room_for_hidden_taskbars(second, second, [false, false, true, false]);
+        assert_eq!((r.left, r.right), (-1280, -2));
+        // A taskbar that is always shown already keeps the window off its edge.
+        let work = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+        let r = room_for_hidden_taskbars(work, monitor, [false, false, false, true]);
+        assert_eq!(r.bottom, 1032);
+    }
+
+    /// Maximised onto the screen to the right (Win+Shift+Arrow) while the left one has an auto-hide
+    /// taskbar on its right edge: the window isn't squeezed to nothing by the other screen's edge.
+    #[test]
+    fn a_window_maximised_onto_another_screen_keeps_its_size() {
+        let left = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let right_screen = RECT { left: 1920, top: 0, right: 3840, bottom: 1080 };
+        let r = room_for_hidden_taskbars(right_screen, left, [true, true, true, true]);
+        assert_eq!((r.left, r.top, r.right, r.bottom), (1920, 0, 3840, 1080));
+    }
+
+    /// The auto-hide taskbar question goes to Explorer once per screen, not at every sizing message,
+    /// and again only after Windows says something changed.
+    #[test]
+    fn auto_hide_taskbars_are_asked_once_per_screen_until_a_change() {
+        let cache = Mutex::new(TaskbarCache { round: 0, known: Vec::new() });
+        let asked = Cell::new(0);
+        let ask = |_: RECT| {
+            asked.set(asked.get() + 1);
+            [false, false, false, true]
+        };
+        let one = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let two = RECT { left: 1920, top: 0, right: 3840, bottom: 1080 };
+        assert_eq!(cached_edges(&cache, one, ask), [false, false, false, true]);
+        assert_eq!(cached_edges(&cache, one, ask), [false, false, false, true]);
+        assert_eq!(asked.get(), 1);
+        cached_edges(&cache, two, ask);
+        cached_edges(&cache, two, ask);
+        assert_eq!(asked.get(), 2);
+        forget_in(&cache);
+        cached_edges(&cache, one, ask);
+        assert_eq!(asked.get(), 3);
+        // An answer asked just before a forget isn't kept after it.
+        let cache2 = Mutex::new(TaskbarCache { round: 0, known: Vec::new() });
+        cached_edges(&cache2, one, |_| {
+            forget_in(&cache2);
+            [true; 4]
+        });
+        assert!(cache2.lock().unwrap().known.is_empty());
     }
 }
