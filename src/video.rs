@@ -68,6 +68,16 @@ const FADE_TIMER: usize = 0x6c71;
 /// A file that hasn't said how long it is and how big its picture is after this long (from being
 /// opened) can't be played: the engine goes quiet on some broken files instead of reporting them.
 const LOAD_TIMEOUT_MS: f64 = 8000.0;
+/// The same for a file on another drive than Windows' own: a USB hard disk that spun down or a slow
+/// network share can take that long to answer at all.
+const SLOW_LOAD_TIMEOUT_MS: f64 = 30_000.0;
+
+/// How long a video at `path` may take to say its size and length (`system_drive`: Windows' own
+/// drive, "C:"). Only a file on Windows' own drive is given up on after LOAD_TIMEOUT_MS.
+fn load_timeout_ms(path: &str, system_drive: &str) -> f64 {
+    let own = path.len() >= 2 && !system_drive.is_empty() && path.get(..2).is_some_and(|d| d.eq_ignore_ascii_case(system_drive.get(..2).unwrap_or("")));
+    if own { LOAD_TIMEOUT_MS } else { SLOW_LOAD_TIMEOUT_MS }
+}
 /// Nor one that has played this long without a single frame and without moving on.
 const START_TIMEOUT_MS: f64 = 5000.0;
 /// DXGI_FORMAT_B8G8R8A8_UNORM: frames come out as BGRA, as Direct2D draws them.
@@ -100,11 +110,13 @@ struct Watch {
     started: bool,
     /// Given up on: it can't be played.
     gave_up: bool,
+    /// How long it may take to load (see `load_timeout_ms`).
+    load_timeout_ms: f64,
 }
 
 impl Watch {
     fn new(now: Instant) -> Watch {
-        Watch { opened: now, playing_since: None, started: false, gave_up: false }
+        Watch { opened: now, playing_since: None, started: false, gave_up: false, load_timeout_ms: LOAD_TIMEOUT_MS }
     }
 
     fn playing(&mut self, on: bool, now: Instant) {
@@ -121,7 +133,7 @@ impl Watch {
     fn check(&mut self, error: bool, loaded: bool, moving: bool, now: Instant) -> bool {
         self.started |= moving;
         let ms = |since: Instant| now.saturating_duration_since(since).as_secs_f64() * 1000.0;
-        let never_loaded = !loaded && ms(self.opened) >= LOAD_TIMEOUT_MS;
+        let never_loaded = !loaded && ms(self.opened) >= self.load_timeout_ms;
         let never_started = loaded && !self.started && self.playing_since.is_some_and(|t| ms(t) >= START_TIMEOUT_MS);
         self.gave_up |= error || never_loaded || never_started;
         self.gave_up
@@ -242,7 +254,7 @@ impl Video {
                 muted,
                 fade: None,
                 wants_play: false,
-                watch: Watch::new(Instant::now()),
+                watch: Watch { load_timeout_ms: load_timeout_ms(path, &std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())), ..Watch::new(Instant::now()) },
             })
         }
     }
@@ -815,6 +827,19 @@ mod tests {
         w.playing(true, at(100));
         assert!(!w.check(false, true, false, at(100 + START_TIMEOUT_MS as u64 - 1)));
         assert!(w.check(false, true, false, at(100 + START_TIMEOUT_MS as u64)));
+    }
+
+    /// A video on a USB disk that spun down or a slow share gets longer to start loading.
+    #[test]
+    fn a_video_on_another_drive_gets_longer_to_load() {
+        assert_eq!(load_timeout_ms("C:\\Videos\\clip.mp4", "C:"), LOAD_TIMEOUT_MS);
+        assert_eq!(load_timeout_ms("c:\\clip.mp4", "C:"), LOAD_TIMEOUT_MS);
+        assert_eq!(load_timeout_ms("E:\\clip.mp4", "C:"), SLOW_LOAD_TIMEOUT_MS);
+        assert_eq!(load_timeout_ms("\\\\server\\share\\clip.mp4", "C:"), SLOW_LOAD_TIMEOUT_MS);
+        let t0 = Instant::now();
+        let mut w = Watch { load_timeout_ms: SLOW_LOAD_TIMEOUT_MS, ..Watch::new(t0) };
+        assert!(!w.check(false, false, false, t0 + std::time::Duration::from_millis(9_000)), "still waiting at 9 s");
+        assert!(!w.check(false, true, true, t0 + std::time::Duration::from_millis(10_000)), "and it plays");
     }
 
     #[test]
