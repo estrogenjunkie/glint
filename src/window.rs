@@ -56,7 +56,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 // Remembering the window (settings.rs) and submenus.
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, SIZE_MAXIMIZED, WM_ACTIVATEAPP, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_MOVE, WM_SETTINGCHANGE, WM_TIMECHANGE};
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, DBT_DEVICEQUERYREMOVE, WINDOWPLACEMENT};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, SetWindowPlacement, DBT_DEVICEQUERYREMOVE, WINDOWPLACEMENT, WINDOWPLACEMENT_FLAGS};
 
 use windows::Win32::System::DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener};
 use windows::Win32::UI::WindowsAndMessaging::WM_CLIPBOARDUPDATE;
@@ -529,8 +529,15 @@ fn saved_rect(bounds: Option<[i32; 4]>, saved_dpi: u32) -> Option<RECT> {
         if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y).is_err() || dpi < 96 {
             dpi = saved_dpi.max(96);
         }
-        fit_rect([x, y, w, h], saved_dpi, dpi, info.rcWork)
+        fit_rect([x, y, w, h], saved_dpi, dpi, room_with_borders(info.rcWork, frame::invisible_borders(dpi)))
     }
+}
+
+/// The room a window's whole rectangle (what GetWindowRect gives) has on a screen with work area
+/// `work`: its invisible borders (`borders`: left and right, bottom) may stick out past the edges,
+/// so a window snapped to an edge comes back exactly there. (The top has none: Glint draws it.)
+fn room_with_borders(work: RECT, (side, bottom): (i32, i32)) -> RECT {
+    RECT { left: work.left - side, top: work.top, right: work.right + side, bottom: work.bottom + bottom }
 }
 
 /// The arithmetic of `saved_rect`: scale by `dpi / saved_dpi` (0 = unknown, no scaling), keep at
@@ -848,10 +855,11 @@ fn bring_to_front(hwnd: HWND, ptr: *mut Window) {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() {
             // The first time (started with Windows), it opens maximised if it was last time.
-            let maximize = !(*ptr).ever_shown && (*ptr).maximized;
+            let mut maximize = !(*ptr).ever_shown && (*ptr).maximized;
             (*ptr).ever_shown = true;
-            if !maximize && !IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
-                onto_a_screen(hwnd);
+            if !maximize && !IsIconic(hwnd).as_bool() {
+                // (Maximised on a screen that's gone: moved, and maximised again on this one.)
+                maximize = onto_a_screen(hwnd);
             }
             frame::cloak(hwnd, true);
             let _ = ShowWindow(hwnd, crate::testhide::show(if maximize { SW_MAXIMIZE } else { SW_SHOW }));
@@ -890,22 +898,40 @@ pub fn to_front_after_update(hwnd: HWND) {
 
 /// A window hidden in the background may have been left on a screen that is gone since (a laptop
 /// taken away from its second monitor): it's moved onto the nearest screen there is, as at start.
-fn onto_a_screen(hwnd: HWND) {
+/// True when it was maximised there: it's to be maximised again as it's shown (on this screen).
+fn onto_a_screen(hwnd: HWND) -> bool {
     let mut r = RECT::default();
     // SAFETY: plain window and monitor queries with valid in/out structs, on our own window.
     unsafe {
         if GetWindowRect(hwnd, &mut r).is_err() || !MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_invalid() {
-            return; // still (at least partly) on a screen
+            return false; // still (at least partly) on a screen
         }
         let monitor = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return;
+            return false;
         }
         let dpi = GetDpiForWindow(hwnd).max(96);
-        if let Some(f) = fit_rect([r.left, r.top, r.right - r.left, r.bottom - r.top], 0, dpi, info.rcWork) {
+        if IsZoomed(hwnd).as_bool() {
+            // Maximised on a screen that is gone: its normal place goes onto this screen, and it is
+            // maximised there when shown (true).
+            let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            if GetWindowPlacement(hwnd, &mut wp).is_err() {
+                return false;
+            }
+            let n = wp.rcNormalPosition;
+            if let Some(f) = fit_rect([n.left, n.top, n.right - n.left, n.bottom - n.top], 0, dpi, info.rcWork) {
+                wp.rcNormalPosition = f;
+                wp.showCmd = SW_HIDE.0 as u32;
+                wp.flags = WINDOWPLACEMENT_FLAGS(0);
+                return SetWindowPlacement(hwnd, &wp).is_ok();
+            }
+            return false;
+        }
+        if let Some(f) = fit_rect([r.left, r.top, r.right - r.left, r.bottom - r.top], 0, dpi, room_with_borders(info.rcWork, frame::invisible_borders(dpi))) {
             let _ = SetWindowPos(hwnd, None, f.left, f.top, f.right - f.left, f.bottom - f.top, SWP_NOZORDER | SWP_NOACTIVATE);
         }
+        false
     }
 }
 
@@ -3636,6 +3662,18 @@ mod tests {
         assert!(is_ctrl_backslash(VK_OEM_5.0, false));
         assert!(!is_ctrl_backslash(b'S' as u16, true));
         assert!(!is_ctrl_backslash(b'8' as u16, false));
+    }
+
+    /// A window snapped to the left edge (its invisible borders past the screen's edges) comes
+    /// back exactly where it was, not 7 px in and 7 px short.
+    #[test]
+    fn a_window_snapped_to_the_edge_comes_back_there() {
+        let work = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let r = fit_rect([-7, 0, 974, 1047], 96, 96, room_with_borders(work, (7, 7))).unwrap();
+        assert_eq!((r.left, r.top, r.right - r.left, r.bottom - r.top), (-7, 0, 974, 1047));
+        // Further off still: pulled in only as far as the borders allow.
+        let r = fit_rect([-300, 0, 974, 1200], 96, 96, room_with_borders(work, (7, 7))).unwrap();
+        assert_eq!((r.left, r.top, r.bottom), (-7, 0, 1047));
     }
 
     #[test]

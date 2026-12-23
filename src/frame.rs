@@ -53,6 +53,12 @@ pub fn is_wine() -> bool {
     })
 }
 
+/// How far Glint's invisible borders reach past the part you see (left and right, bottom), in
+/// pixels at this DPI: none under Wine (no invisible borders there).
+pub fn invisible_borders(dpi: u32) -> (i32, i32) {
+    if is_wine() { (0, 0) } else { frame_size(dpi) }
+}
+
 /// How far Windows' (invisible) frame reaches, in pixels, at this DPI.
 fn frame_size(dpi: u32) -> (i32, i32) {
     // SAFETY: plain metric queries.
