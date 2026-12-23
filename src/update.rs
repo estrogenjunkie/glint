@@ -1365,10 +1365,7 @@ pub fn start_install(owner: shell::Owner, release: Release, quiet: bool) -> bool
             note_quiet_update(exe, &release.version);
         }
         match &result {
-            Ok(exe) if quiet => {
-                log::line(&format!("update: Glint {} is in place automatically ({}); it opens the next time Glint starts", release.version, exe.display()));
-                status_lock().put_in_place = Some(release.version.clone());
-            }
+            Ok(exe) if quiet => log::line(&format!("update: Glint {} is in place automatically ({}); it opens the next time Glint starts", release.version, exe.display())),
             Ok(exe) => log::line(&format!("update: Glint {} is in place ({})", release.version, exe.display())),
             Err(why) => {
                 log::line(&format!("update: Glint {} couldn't be installed: {why}", release.version));
@@ -1378,14 +1375,7 @@ pub fn start_install(owner: shell::Owner, release: Release, quiet: bool) -> bool
                 }
             }
         }
-        {
-            let mut st = status_lock();
-            st.installing = false;
-            if let (true, Err(why)) = (quiet, &result) {
-                st.failed_by_itself = Some((release.version.clone(), why.clone()));
-            }
-            st.installed = Some(result);
-        }
+        record_install(&mut status_lock(), &release.version, quiet, STOPPED_BY_PERSON.load(Ordering::SeqCst), result);
         // SAFETY: posting to a window handle is safe even if the window is gone.
         unsafe {
             let _ = PostMessageW(Some(owner.hwnd()), WM_APP_UPDATE, WPARAM(INSTALLED), LPARAM(0));
@@ -1395,6 +1385,19 @@ pub fn start_install(owner: shell::Owner, release: Release, quiet: bool) -> bool
         status_lock().installing = false;
     }
     started
+}
+
+/// What an install that ended leaves in the status. A new Glint.exe put in place while this Glint
+/// keeps running - quietly, or when the person stopped it too late (Glint doesn't quit then) - is
+/// noted as in place, so it isn't fetched or offered again before the next start.
+fn record_install(st: &mut Status, version: &str, quiet: bool, stopped_by_person: bool, result: Result<PathBuf, String>) {
+    st.installing = false;
+    match &result {
+        Ok(_) if quiet || stopped_by_person => st.put_in_place = Some(version.to_string()),
+        Err(why) if quiet => st.failed_by_itself = Some((version.to_string(), why.clone())),
+        _ => {}
+    }
+    st.installed = Some(result);
 }
 
 /// Set when Glint is closing: an install that hasn't put the new Glint.exe in place yet stops, and
@@ -1425,6 +1428,13 @@ fn stopped_short() -> &'static str {
 pub fn stop_install_now() {
     STOPPED_BY_PERSON.store(true, Ordering::SeqCst);
     STOP.store(true, Ordering::SeqCst);
+}
+
+/// Whether the person stopped the last install (Esc or × on the update window). One that was
+/// already putting the new Glint.exe in place finished anyway: then Glint doesn't quit and restart
+/// now, the new version opens the next time Glint starts.
+pub fn stopped_by_person() -> bool {
+    STOPPED_BY_PERSON.load(Ordering::SeqCst)
 }
 
 /// Glint is closing (its window is gone): an install under way stops before it changes anything - or,
@@ -2723,6 +2733,33 @@ mod tests {
         st.put_in_place = None;
         st.failed_by_itself = Some(("26.12.7".into(), "no room".into()));
         assert!(!worth_a_check(&new, &ours, &s, &st, 100) && worth_a_check(&v("26.12.8"), &ours, &s, &st, 100));
+    }
+
+    #[test]
+    fn an_update_stopped_too_late_counts_as_in_place() {
+        let blank = || Status { checking: false, installing: true, last: None, failed_in_row: 0, downloading: None, put_in_place: None, failed_by_itself: None, metered: false, installed: None };
+        // Esc on the update window once the new Glint.exe was going in: Glint keeps running, so the
+        // version is in place, and no check offers or fetches it again.
+        let mut st = blank();
+        record_install(&mut st, "99.0.0", false, true, Ok(PathBuf::from("X:\\Apps\\Glint.exe")));
+        assert_eq!(st.put_in_place.as_deref(), Some("99.0.0"));
+        assert!(!st.installing && matches!(st.installed, Some(Ok(_))));
+        let (s, ours) = (Settings { update_automatically: true, ..Default::default() }, v("26.12.6"));
+        assert!(!worth_a_check(&v("99.0.0"), &ours, &s, &st, 100));
+        // Quiet: the same. Asked and not stopped: Glint quits and the new one starts, nothing noted.
+        let mut st = blank();
+        record_install(&mut st, "99.0.0", true, false, Ok(PathBuf::new()));
+        assert_eq!(st.put_in_place.as_deref(), Some("99.0.0"));
+        let mut st = blank();
+        record_install(&mut st, "99.0.0", false, false, Ok(PathBuf::new()));
+        assert_eq!(st.put_in_place, None);
+        // A quiet failure is noted for About; a stopped one isn't in place.
+        let mut st = blank();
+        record_install(&mut st, "99.0.0", true, false, Err("no room".into()));
+        assert_eq!((st.put_in_place.as_deref(), st.failed_by_itself.as_ref().map(|(v, _)| v.as_str())), (None, Some("99.0.0")));
+        let mut st = blank();
+        record_install(&mut st, "99.0.0", false, true, Err(STOPPED.into()));
+        assert_eq!((st.put_in_place.as_deref(), st.failed_by_itself.is_none()), (None, true));
     }
 
     #[test]

@@ -1969,6 +1969,12 @@ impl Window {
                     return;
                 }
                 match update::take_installed() {
+                    // Stopped by the person once it was already being put in place: it's there,
+                    // but Glint doesn't quit now.
+                    Some(Ok(_)) if update::stopped_by_person() => {
+                        self.app.say("The update was already in place when it was stopped. The new Glint opens the next time Glint starts.");
+                        self.invalidate();
+                    }
                     Some(Ok(exe)) => {
                         // The new Glint opens the tabs open now: written now, even when nothing
                         // changed since the start (with "Home folder" the file may still hold an
