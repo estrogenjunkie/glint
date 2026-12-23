@@ -598,6 +598,14 @@ fn worth_a_check(theirs: &Version, ours: &Version, s: &Settings, st: &Status, no
     if theirs <= ours || same(st.put_in_place.as_deref()) || same(st.failed_by_itself.as_ref().map(|(v, _)| v.as_str())) {
         return false;
     }
+    // The last check found this version without its Glint.exe, or failed: the next automatic check
+    // (12 hours, or sooner after a failure) looks again, not a whole check after every peek -
+    // those use up GitHub's limit of 60 an hour.
+    match st.last.as_ref().map(|(f, _)| f) {
+        Some(Found::NotReady(v)) if same(Some(v.as_str())) => return false,
+        Some(Found::Failed(_)) => return false,
+        _ => {}
+    }
     let seen = Found::Newer(Release { version: theirs.to_string(), required: ours.hotfixed_by(theirs), ..Default::default() });
     // ("Update automatically" asks nothing, so LATER and SKIP don't hold it back - unless the
     // connection is metered: then it asks like any check.)
@@ -1400,12 +1408,24 @@ pub fn built_from_source(exe: &Path) -> bool {
     ["\\target\\release\\", "\\target\\debug\\"].iter().any(|t| low.contains(t)) || low.contains("\\target\\x86_64-pc-windows-")
 }
 
+/// Whether the Glint at `ours` may put a new version in its place: not one built from its source
+/// code, and not the Glint kept from before the last update (Glint.old.exe), which someone starts
+/// to go back - updating it would put back the version they left.
+fn may_replace(ours: &Path) -> Result<(), String> {
+    if built_from_source(ours) {
+        return Err(format!("This Glint was built from its source code ({}), so it doesn't replace itself. Build the new version from the source code too.", ours.display()));
+    }
+    if is_old_exe(ours) {
+        let name = ours.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        return Err(format!("This is the Glint from before the last update ({name}), so it doesn't update itself. Start {}.exe to update.", plain_stem(ours)));
+    }
+    Ok(())
+}
+
 /// Puts the new Glint.exe in place of ours (see the module comment). Returns the exe now in place.
 fn install(release: &Release) -> Result<PathBuf, String> {
     let ours = std::env::current_exe().map_err(|e| format!("Failed to find Glint.exe ({e})"))?;
-    if built_from_source(&ours) {
-        return Err(format!("This Glint was built from its source code ({}), so it doesn't replace itself. Build the new version from the source code too.", ours.display()));
-    }
+    may_replace(&ours)?;
     let expected = Version::parse(&release.version).ok_or("the new version number can't be read")?;
     let downloaded = download(release, &settings::folders().cache)?;
     if STOP.load(Ordering::SeqCst) {
@@ -2625,6 +2645,28 @@ mod tests {
         st.put_in_place = None;
         st.failed_by_itself = Some(("26.12.7".into(), "no room".into()));
         assert!(!worth_a_check(&new, &ours, &s, &st, 100) && worth_a_check(&v("26.12.8"), &ours, &s, &st, 100));
+    }
+
+    #[test]
+    fn the_glint_kept_from_before_an_update_never_updates_itself() {
+        assert!(may_replace(Path::new("X:\\Apps\\Glint.exe")).is_ok());
+        let why = may_replace(Path::new("X:\\Apps\\Glint.old.exe")).expect_err("the old one");
+        assert!(why.contains("Glint.old.exe") && why.contains("Start Glint.exe"), "{why}");
+        assert!(may_replace(Path::new("X:\\Apps\\GLINT.OLD.EXE")).is_err());
+        assert!(may_replace(Path::new("X:\\src\\target\\release\\glint.exe")).is_err());
+    }
+
+    #[test]
+    fn a_peek_after_a_check_that_found_no_exe_or_failed_waits_for_the_next_check() {
+        let (ours, s, mut st) = (v("26.12.6"), Settings { update_automatically: true, ..Default::default() }, Status::default());
+        let new = v("99.0.0");
+        st.last = Some((Found::NotReady("99.0.0".into()), "14:00".into()));
+        assert!(!worth_a_check(&new, &ours, &s, &st, 100), "no Glint.exe yet: the 12-hour check looks again");
+        assert!(worth_a_check(&v("99.0.1"), &ours, &s, &st, 100), "a newer one still counts");
+        st.last = Some((Found::Failed("the new Glint.exe is too big".into()), "14:00".into()));
+        assert!(!worth_a_check(&new, &ours, &s, &st, 100));
+        let s = Settings::default();
+        assert!(!worth_a_check(&new, &ours, &s, &st, 100));
     }
 
     #[test]
