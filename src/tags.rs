@@ -666,8 +666,15 @@ fn tidy_later(file: PathBuf) {
         // SAFETY: lowers this thread's own priority, for its disk use too.
         let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
         let Ok(map) = read_file(&file) else { return };
-        let binned: HashSet<String> = BINNED.lock().unwrap_or_else(PoisonError::into_inner).iter().cloned().collect();
-        let gone = gone_items(&map, &binned);
+        let binned: Vec<String> = BINNED.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let mut gone = gone_items(&map, &binned.iter().cloned().collect());
+        if gone.is_empty() {
+            return;
+        }
+        // Also what an earlier run sent to the Recycle Bin (BINNED only knows this run's): asked
+        // only when something looks gone. A bin that can't be read: nothing is dropped.
+        let Some(spared) = spare(binned, crate::recycle::originals()) else { return };
+        gone.retain(|k| !up(k).any(|p| spared.contains(p)));
         if gone.is_empty() {
             return;
         }
@@ -690,6 +697,14 @@ fn tidy_later(file: PathBuf) {
             }
         }
     });
+}
+
+/// The keys whose lines the clean-up leaves alone: what this run sent to the Recycle Bin, and
+/// what is in it now (`in_bin`, by where it came from). None when the bin couldn't be read.
+fn spare(binned: Vec<String>, in_bin: Option<HashSet<String>>) -> Option<HashSet<String>> {
+    let mut spared = in_bin?;
+    spared.extend(binned);
+    Some(spared)
 }
 
 /// The keys of the items in `map` that are gone from this computer's own disks - but not those
@@ -856,6 +871,20 @@ pub fn map_of(items: &[(&str, Tag)]) -> Arc<Map> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "keep me.txt" was tagged, sent to the Recycle Bin, and Glint restarted (BINNED is empty):
+    /// it's in the bin, so its line stays for when it comes back.
+    #[test]
+    fn tags_of_items_in_the_recycle_bin_stay_after_a_restart() {
+        let in_bin: HashSet<String> = ["x:\\tags\\keep me.txt".to_string()].into();
+        let spared = spare(Vec::new(), Some(in_bin)).unwrap();
+        assert!(up("x:\\tags\\keep me.txt").any(|p| spared.contains(p)));
+        // Inside a binned folder too.
+        let spared = spare(Vec::new(), Some(["x:\\tags".to_string()].into())).unwrap();
+        assert!(up("x:\\tags\\keep me.txt").any(|p| spared.contains(p)));
+        // The bin can't be read: nothing is dropped this time.
+        assert_eq!(spare(vec!["x:\\a".into()], None), None);
+    }
 
     /// A file of its own in the temp folder for one test (gone again at the end), and its path.
     struct Scratch(PathBuf);

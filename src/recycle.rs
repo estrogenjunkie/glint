@@ -545,6 +545,18 @@ fn sent_times() -> std::collections::HashMap<String, u64> {
     SENT.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
 }
 
+/// Where everything in the bin was deleted from, in lower case (colour tags keep the lines of
+/// these: tags.rs). None when the bin can't be read. Asks Windows' shell: COM is started on the
+/// calling thread for it.
+pub fn originals() -> Option<std::collections::HashSet<String>> {
+    let _com = crate::shell::ComGuard::init();
+    let listed = match test_dir() {
+        Some(dir) => read_pairs(dir),
+        None => read_shell(),
+    };
+    Some(listed.ok()?.into_iter().map(|(_, item)| item.original.to_lowercase()).filter(|o| !o.is_empty()).collect())
+}
+
 /// Now, as a FILETIME (the bin's "when deleted" times are these).
 pub fn now_filetime() -> u64 {
     let since_1970 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
