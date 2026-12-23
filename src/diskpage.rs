@@ -233,7 +233,7 @@ impl DiskPage {
         match look {
             None | Some(DiskLook::Looking { .. }) => {
                 let (counted, used) = match look {
-                    Some(DiskLook::Looking { counted, used, .. }) => (counted.load(Ordering::Relaxed), *used),
+                    Some(DiskLook::Looking { counted, used, .. }) => (counted.load(Ordering::Relaxed), used.load(Ordering::Relaxed)),
                     _ => (0, 0),
                 };
                 let text = if used > 0 {

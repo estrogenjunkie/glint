@@ -18,8 +18,10 @@ pub enum DiskLook {
     Looking {
         /// Bytes added up so far.
         counted: Arc<AtomicU64>,
-        /// The drive's used space (what "counted" goes up to, near enough).
-        used: u64,
+        /// The drive's used space (what "counted" goes up to, near enough); 0 until the scan
+        /// thread has asked the drive (never asked on the window thread: a slow drive would
+        /// freeze it).
+        used: Arc<AtomicU64>,
         cancel: Arc<AtomicBool>,
     },
     Done {
@@ -69,9 +71,9 @@ impl AppState {
         }
         let counted = Arc::new(AtomicU64::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
-        let used = diskspace::used_space(&drive);
+        let used = Arc::new(AtomicU64::new(0));
         let (tx, hwnd) = (self.tx.clone(), self.hwnd.clone());
-        let (c, stop, d) = (counted.clone(), cancel.clone(), drive.clone());
+        let (c, u, stop, d) = (counted.clone(), used.clone(), cancel.clone(), drive.clone());
         let started = shell::quiet_background("disk space", move || {
             let mut last = Instant::now();
             let mut tick = || {
@@ -82,7 +84,7 @@ impl AppState {
                     }
                 }
             };
-            let look = diskspace::look(&d, &stop, &c, &mut tick);
+            let look = diskspace::look(&d, &stop, &c, &u, &mut tick);
             let result = look.map(|look| {
                 let then = diskspace::remembered(&d, look.at);
                 diskspace::remember(&look);
@@ -109,5 +111,30 @@ impl AppState {
             None => DiskLook::Failed,
         };
         self.disks.looks.insert(drive, state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+    use std::time::Duration;
+
+    /// Starting a look never asks the drive on the window thread: a drive that takes seconds to
+    /// answer (offline network drive, spun-down disk) still shows "Scanning..." at once.
+    #[test]
+    fn a_slow_drive_doesnt_hold_up_starting_its_look() {
+        *diskspace::SLOW_ROOT.lock().unwrap() = Some(("Q:\\".into(), Duration::from_millis(1500)));
+        let mut app = AppState::for_tests(Settings::default());
+        let started = Instant::now();
+        app.look_at_disk("q:\\", false);
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(500), "took {took:?}");
+        match app.disks.looks.get("Q:\\") {
+            Some(DiskLook::Looking { used, .. }) => assert_eq!(used.load(Ordering::Relaxed), 0),
+            _ => panic!("the look should be under way"),
+        }
+        drop(app);
+        *diskspace::SLOW_ROOT.lock().unwrap() = None;
     }
 }

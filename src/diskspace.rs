@@ -221,19 +221,28 @@ pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// A drive's total and free bytes (0, 0 when it isn't ready).
+/// For tests: a drive root that is slow to answer, and how slow (like an offline network drive).
+#[cfg(test)]
+pub static SLOW_ROOT: std::sync::Mutex<Option<(String, std::time::Duration)>> = std::sync::Mutex::new(None);
+
+/// A drive's total and free bytes (0, 0 when it isn't ready). Touches the disk, which can take
+/// tens of seconds on an offline network drive: never call it on the window thread.
 fn space(root: &str) -> (u64, u64) {
+    #[cfg(test)]
+    {
+        let slow = SLOW_ROOT.lock().unwrap().clone();
+        if let Some((r, wait)) = slow {
+            if root.eq_ignore_ascii_case(&r) {
+                std::thread::sleep(wait);
+                return (0, 0);
+            }
+        }
+    }
     let w = folder::wide_path(root);
     let (mut free, mut total) = (0u64, 0u64);
     // SAFETY: `w` is NUL-terminated and outlives the call; valid out-pointers.
     let _ = unsafe { GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free), Some(&mut total), None) };
     (total, free)
-}
-
-/// The used bytes of the drive at `root` (0 when it isn't ready). Touches the disk.
-pub fn used_space(root: &str) -> u64 {
-    let (total, free) = space(root);
-    total.saturating_sub(free)
 }
 
 /// The bytes in the Recycle Bin of the drive at `root`.
@@ -255,11 +264,14 @@ struct Frame {
 }
 
 /// Looks at the whole drive `root` ("C:\\"). `counted` goes up as files are added up (for "312 GB
-/// counted so far"). None when cancelled.
-pub fn look(root: &str, cancel: &AtomicBool, counted: &AtomicU64, tick: &mut dyn FnMut()) -> Option<Look> {
+/// counted so far"), and `used_out` is set to the drive's used space as soon as it is known (what
+/// "counted" goes up to). None when cancelled.
+pub fn look(root: &str, cancel: &AtomicBool, counted: &AtomicU64, used_out: &AtomicU64, tick: &mut dyn FnMut()) -> Option<Look> {
     let root = if root.ends_with('\\') { root.to_string() } else { format!("{root}\\") };
     let (total, free) = space(&root);
     let used = total.saturating_sub(free);
+    used_out.store(used, Ordering::Relaxed);
+    tick();
     let keep = (used / KEEP_PART).max(KEEP_AT_LEAST);
     let mut kinds = [0u64; 9];
     let mut hidden = Hidden { recycle_bin: bin_bytes(&root), ..Hidden::default() };
