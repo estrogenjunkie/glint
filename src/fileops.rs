@@ -369,6 +369,11 @@ fn paste(dest: &str) -> Outcome {
 /// Copies or moves `sources` into `dest`. `same_folder`: they are all in `dest` already (a copy then
 /// gets "- Copy" names).
 fn transfer(sources: &[String], dest: &str, moving: bool, same_folder: bool) -> Outcome {
+    transfer_with(sources, dest, moving, same_folder, true)
+}
+
+/// [`transfer`]; `queue` false: never in the copy queue (Windows' own progress window shows).
+fn transfer_with(sources: &[String], dest: &str, moving: bool, same_folder: bool, queue: bool) -> Outcome {
     let mut changed = vec![dest.to_string()];
     if moving {
         let dest_key = path_key(dest);
@@ -382,7 +387,7 @@ fn transfer(sources: &[String], dest: &str, moving: bool, same_folder: bool) -> 
     let mut flags = FOF_ALLOWUNDO | FOFX_ADDUNDORECORD | FOF_NOCONFIRMMKDIR;
     // The copy queue (copyqueue.rs): a copy, or a move to another drive, waits its turn and shows
     // in Glint's own list - instead of Windows' progress window (its questions still come).
-    let _ticket = if !moving || sources.iter().any(|s| !same_drive(s, dest)) {
+    let _ticket = if queue && (!moving || sources.iter().any(|s| !same_drive(s, dest))) {
         let doing = if moving { "Moving" } else { "Copying" };
         let ticket = crate::copyqueue::Ticket::join(format!("{doing} {} to \u{201c}{}\u{201d}", items_text(sources), file_name(dest)));
         // (CANCEL stops the count too: size_of then gives None, and wait_turn says cancelled.)
@@ -1192,7 +1197,10 @@ fn dropped(sources: &[String], dest: &str, how: DropHow) -> Outcome {
     if files.is_empty() {
         return Outcome { ok: true, ..Default::default() };
     }
-    let mut out = transfer(&files, dest, moving, same_folder);
+    // Files an archive app (7-Zip, WinRAR) took out to the temporary folder for this drop: it
+    // waits for the copy with its window frozen, so it doesn't wait behind other queued copies too.
+    let from_archive_app = all_in(&files, &std::env::temp_dir().to_string_lossy());
+    let mut out = transfer_with(&files, dest, moving, same_folder, !from_archive_app);
     if out.ok && moving {
         // As after a paste: a move that says it's done but left items where they were says so.
         let left: Vec<String> = files.iter().filter(|s| exists(s)).cloned().collect();
@@ -1623,6 +1631,11 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
 /// Before each item: on (Pause holds it here), or stopped by the copy queue's Cancel.
 fn go_on() -> WinResult<()> {
     if crate::copyqueue::between_items() { Ok(()) } else { Err(E_ABORT.into()) }
+}
+
+/// Whether every one of `paths` is inside the folder `dir`.
+fn all_in(paths: &[String], dir: &str) -> bool {
+    !dir.is_empty() && !paths.is_empty() && paths.iter().all(|p| is_same_or_inside(p, dir) && !same_path(p, dir))
 }
 
 /// Whether the item `item` and the folder `dir` are on the same drive (or network share): a move
@@ -2286,6 +2299,17 @@ mod tests {
     /// The tests' moves and deletes go through Windows' copy engine: it must never show anything
     /// while they run (its progress window would come to the front, taking the keyboard).
     /// Documents redirected to a server has a Recycle Bin there; the rest of the share has none.
+    /// 7-Zip's drop hands over files it took out to the temporary folder: they skip the queue.
+    #[test]
+    fn files_an_archive_app_took_out_are_told_apart() {
+        let temp = "C:\\Users\\me\\AppData\\Local\\Temp\\";
+        let from_7zip = vec!["C:\\Users\\me\\AppData\\Local\\Temp\\7zO1234\\a.txt".to_string()];
+        assert!(all_in(&from_7zip, temp));
+        assert!(!all_in(&["C:\\x\\a.txt".to_string()], temp));
+        assert!(!all_in(&[from_7zip[0].clone(), "C:\\x\\a.txt".to_string()], temp), "not all of them");
+        assert!(!all_in(&[], temp));
+    }
+
     #[test]
     fn a_folder_redirected_to_a_server_has_a_recycle_bin() {
         let redirected = vec!["\\\\server\\home\\me\\Documents".to_string()];
