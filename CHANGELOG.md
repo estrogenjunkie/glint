@@ -1,5 +1,9 @@
 # Changelog
 
+## 26.12.9
+
+- Fixed an empty strip beside the sidebar when scroll bars are hidden
+
 ## 26.12.8 · 20/12/2026 21:56
 
 - Improved update checks

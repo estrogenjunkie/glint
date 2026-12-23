@@ -1274,6 +1274,19 @@ impl Window {
         Self::PARTS.into_iter().find(|&part| rect(part).contains(p))
     }
 
+    /// How far the sidebar reaches into the gap before the file list. With the skin's scroll bars set
+    /// to never, a plain sidebar in the window's own colour keeps no strip there: its rows run right
+    /// up to the file list, and long names are cut just before it. Otherwise 0 (a sidebar with its
+    /// own colour or panels keeps the gap that parts it from the list).
+    fn sidebar_reach(&self, gap: f32) -> f32 {
+        let theme = &self.app.theme;
+        let flush = self.app.settings.show_sidebar
+            && theme.parts.scrollbars_hidden()
+            && theme.sidebar_style != crate::theme::SidebarStyle::Panels
+            && theme.sidebar_paint == theme.window_paint;
+        if flush { gap } else { 0.0 }
+    }
+
     /// Where every part sits, from the window size.
     fn layout(&mut self) {
         // 98 / 2000: everything sits inside the window's raised frame (frame.rs).
@@ -1321,7 +1334,7 @@ impl Window {
         let rects = [
             (Part::Title, Rect::new(b, b, w, title_h)),
             (Part::Toolbar, Rect::new(b, b + title_h, w, toolbar_h)),
-            (Part::Sidebar, Rect::new(b, body_y, sidebar_w, body_h)),
+            (Part::Sidebar, Rect::new(b, body_y, sidebar_w + self.sidebar_reach(gap), body_h)),
             (Part::List, mine),
             (Part::List2, other),
             (Part::Status, status),
