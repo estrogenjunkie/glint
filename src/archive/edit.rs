@@ -89,7 +89,9 @@ pub fn change(archive: &str, change: &Change, stop: &AtomicBool) -> Result<Optio
     if super::split_base(archive).is_some() {
         return Err(SPLIT.to_string());
     }
-    for dir in folders_named(change) {
+    // (Each folder once: thousands of items in one folder are one look.)
+    let mut seen: HashSet<String> = HashSet::new();
+    for dir in folders_named(change).into_iter().filter(|d| seen.insert(fold(d))) {
         if !resolve(archive, &dir).is_ok_and(|(real, _)| real == archive) {
             return Err(NESTED.to_string());
         }
@@ -305,14 +307,33 @@ fn plan(items: &[Item], change: &Change, disk: &mut Packing, stop: &AtomicBool) 
         }
     }
 
-    // Where a path of the archive goes now.
+    // Where a path of the archive goes now. Each path's folders are looked up (lower case) among
+    // what's removed and moved, not compared with each: thousands of items against thousands
+    // took minutes.
+    let removed: HashSet<String> = removed.iter().map(|r| fold(r)).collect();
+    let mut moved: HashMap<String, &str> = HashMap::new();
+    for (from, to) in &moves {
+        moved.entry(fold(from)).or_insert(to.as_str());
+    }
     let goes = |p: &str| -> Option<String> {
-        if removed.iter().any(|r| under(p, r).is_some()) {
-            return None;
+        let folded = fold(p);
+        // (Lower case can change a name's length, so the parts are counted in both.)
+        let (parts, low): (Vec<&str>, Vec<&str>) = (p.split('\\').collect(), folded.split('\\').collect());
+        if parts.len() != low.len() {
+            return Some(p.to_string());
         }
-        for (from, to) in &moves {
-            if let Some(rest) = under(p, from) {
-                return Some(if rest.is_empty() { to.clone() } else { format!("{to}\\{rest}") });
+        let mut key = String::with_capacity(folded.len());
+        for n in 0..low.len() {
+            if n > 0 {
+                key.push('\\');
+            }
+            key.push_str(low[n]);
+            if removed.contains(&key) {
+                return None;
+            }
+            if let Some(to) = moved.get(&key) {
+                let rest = parts[n + 1..].join("\\");
+                return Some(if rest.is_empty() { (*to).to_string() } else { format!("{to}\\{rest}") });
             }
         }
         Some(p.to_string())
@@ -813,6 +834,28 @@ mod tests {
             want.sort();
             assert_eq!(stored(&a), want, "{ext}");
         }
+    }
+
+    #[test]
+    fn removing_thousands_of_items_from_a_big_archive_is_planned_quickly() {
+        let items: Vec<Item> = (0..20_000)
+            .map(|i| Item { path: format!("data\\file{i:05}.txt"), is_dir: false, size: 1, modified: 0, locked: false, index: i, hidden: None })
+            .collect();
+        let gone: Vec<String> = (0..4_000).map(|i| format!("data\\file{:05}.txt", i * 5)).collect();
+        let started = std::time::Instant::now();
+        let mut disk = Packing { items: Vec::new(), total: 0 };
+        let (outs, _) = plan(&items, &Change::Remove(gone), &mut disk, &never()).expect("plan").expect("something to do");
+        assert_eq!(outs.len(), 16_000, "the files left");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
+        // Moving thousands: the same.
+        let started = std::time::Instant::now();
+        let mut items = items;
+        items.push(Item { path: "elsewhere".into(), is_dir: true, size: 0, modified: 0, locked: false, index: 20_000, hidden: None });
+        let moving: Vec<String> = (0..4_000).map(|i| format!("data\\file{:05}.txt", i * 5)).collect();
+        let (outs, _) = plan(&items, &Change::Move { items: moving, into: "elsewhere".into() }, &mut disk, &never()).expect("plan").expect("something to do");
+        assert_eq!(outs.iter().filter(|o| o.path.starts_with("elsewhere\\")).count(), 4_000);
+        assert!(outs.iter().any(|o| o.path == "elsewhere\\file00005.txt"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
     }
 
     #[test]
