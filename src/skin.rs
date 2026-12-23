@@ -3048,6 +3048,14 @@ fn pack_skin(file: &Path, text: &str, name: &str, dir: Option<&Path>, skins: &Pa
     }
 }
 
+/// Whether Windows takes a file name as a device (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with any
+/// extension, any capitals, and spaces or dots after them): Windows 10 opens the device instead.
+fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches([' ', '.']).to_ascii_uppercase();
+    let numbered = |p: &str| stem.strip_prefix(p).is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}"));
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || numbered("COM") || numbered("LPT")
+}
+
 /// At most this many files are taken out of a skin's zip, each picture at most this big.
 const MAX_ZIP_FILES: usize = 64;
 const MAX_ZIP_PICTURE: u64 = 200 * 1024 * 1024;
@@ -3074,38 +3082,56 @@ fn unpack_skin(file: &Path, temp: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&into).map_err(|e| bad(&e))?;
     let mut skins: Vec<PathBuf> = Vec::new();
     let mut taken = 0;
-    for i in 0..zip.len() {
-        let Ok(mut f) = zip.by_index(i) else { continue };
-        if f.is_dir() {
-            continue;
-        }
-        let Some(name) = f.enclosed_name().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())) else { continue };
-        let ext = Path::new(&name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let limit = if ext == EXTENSION {
-            MAX_FILE_BYTES
-        } else if PICTURES.contains(&ext.as_str()) {
-            MAX_ZIP_PICTURE
-        } else if ALSO_IN_A_SKIN_FOLDER.contains(&ext.as_str()) {
-            MAX_FILE_BYTES
-        } else {
-            continue;
-        };
-        let out = into.join(&name);
-        if f.size() > limit || out.exists() {
-            continue;
-        }
-        taken += 1;
-        if taken > MAX_ZIP_FILES {
-            break;
-        }
-        let mut bytes = Vec::new();
-        f.by_ref().take(limit + 1).read_to_end(&mut bytes).map_err(|e| bad(&e))?;
-        if bytes.len() as u64 > limit {
-            continue;
-        }
-        std::fs::write(&out, &bytes).map_err(|e| bad(&e))?;
-        if ext == EXTENSION {
-            skins.push(out);
+    // First the skins (and their notes), then only the pictures they name: a zip full of other
+    // pictures isn't written out (each could be 200 MB of zeros packed small).
+    let mut wanted: HashSet<String> = HashSet::new();
+    for pictures in [false, true] {
+        for i in 0..zip.len() {
+            let Ok(mut f) = zip.by_index(i) else { continue };
+            if f.is_dir() {
+                continue;
+            }
+            let Some(name) = f.enclosed_name().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())) else { continue };
+            // A name Windows takes as a device ("NUL.glint", "COM1.png") is no file: left out.
+            if is_device_name(&name) {
+                continue;
+            }
+            let ext = Path::new(&name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let picture = PICTURES.contains(&ext.as_str());
+            if picture != pictures || (picture && !wanted.contains(&name.to_lowercase())) {
+                continue;
+            }
+            let limit = if ext == EXTENSION {
+                MAX_FILE_BYTES
+            } else if picture {
+                MAX_ZIP_PICTURE
+            } else if ALSO_IN_A_SKIN_FOLDER.contains(&ext.as_str()) {
+                MAX_FILE_BYTES
+            } else {
+                continue;
+            };
+            let out = into.join(&name);
+            if f.size() > limit || out.exists() {
+                continue;
+            }
+            taken += 1;
+            if taken > MAX_ZIP_FILES {
+                break;
+            }
+            let mut bytes = Vec::new();
+            f.by_ref().take(limit + 1).read_to_end(&mut bytes).map_err(|e| bad(&e))?;
+            if bytes.len() as u64 > limit {
+                continue;
+            }
+            std::fs::write(&out, &bytes).map_err(|e| bad(&e))?;
+            if ext == EXTENSION {
+                // The picture it names (by file name: the zip is taken apart into one folder).
+                let v = wallpaper_written(&String::from_utf8_lossy(&bytes));
+                if let Some(n) = Path::new(&v).file_name().filter(|_| !Path::new(&v).is_absolute() && !v.starts_with('\\')) {
+                    wanted.insert(n.to_string_lossy().to_lowercase());
+                }
+                skins.push(out);
+            }
         }
     }
     let want = format!("{folder}.{EXTENSION}").to_lowercase();

@@ -1582,3 +1582,34 @@ fn a_copy_of_a_skin_in_its_own_folder_keeps_its_picture() {
     assert!(skins.join("Bbb").join("Bbb copy.glint").is_file());
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A skin's zip is taken apart with only the skins and the pictures they name: other pictures
+/// (padding, say) aren't written to the temporary folder. Names Windows takes as devices are left
+/// out.
+#[test]
+fn a_skin_zip_unpacks_only_the_pictures_its_skins_use() {
+    let _turn = ZIP_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (base, _skins, from) = import_test("zip-only-used");
+    let zip = from.join("Pack.zip");
+    let mut w = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+    let put = |w: &mut zip::ZipWriter<std::fs::File>, name: &str, data: &[u8]| {
+        w.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(w, data).unwrap();
+    };
+    put(&mut w, "Pack/Pack.glint", b"name: Pack\nwallpaper: Sea.PNG\n");
+    put(&mut w, "Pack/sea.png", b"the picture");
+    for i in 0..5 {
+        put(&mut w, &format!("Pack/pad{i}.png"), &vec![0u8; 100_000]);
+    }
+    put(&mut w, "Pack/NUL.glint", b"name: Device\n");
+    put(&mut w, "Pack/COM1.png", b"x");
+    put(&mut w, "Pack/readme.txt", b"hi");
+    w.finish().unwrap();
+    let temp = base.join("temp");
+    let skin = unpack_skin(&zip, &temp).unwrap();
+    assert_eq!(skin.file_name().unwrap().to_string_lossy(), "Pack.glint");
+    assert_eq!(files_in(&temp.join("Pack")), ["Pack.glint", "readme.txt", "sea.png"]);
+    assert!(is_device_name("nul.glint") && is_device_name("COM1.png") && is_device_name("lpt9") && is_device_name("CON .txt") && is_device_name("aux.tar.gz"));
+    assert!(!is_device_name("console.glint") && !is_device_name("COM10.png") && !is_device_name("Nullify.png") && !is_device_name("COM.png"));
+    let _ = std::fs::remove_dir_all(&base);
+}
