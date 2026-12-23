@@ -281,7 +281,9 @@ fn plan(items: &[Item], change: &Change, disk: &mut Packing, stop: &AtomicBool) 
             let mut taken = taken_in(&into, &[]);
             let mut names = Vec::new();
             for source in sources {
-                let path = Path::new(source);
+                // (A name Windows would trim, "notes.", is read as itself, as Compress reads it.)
+                let disk_path = super::on_disk(Path::new(source));
+                let path = disk_path.as_path();
                 let meta = std::fs::metadata(path).map_err(|e| read_error(path, &e))?;
                 let name = free_name(folder::file_name(source), meta.is_dir(), |n| taken.contains(&fold(n)));
                 taken.insert(fold(&name));
@@ -901,6 +903,24 @@ mod tests {
         assert!(why.contains("C:") && why.contains("Ctrl+Z"), "{why}");
         assert!(backup_fits(10 * gb, Some(20 * gb), "C:\\Temp").is_ok());
         assert!(backup_fits(10 * gb, None, "C:\\Temp").is_ok(), "Windows can't say: tried");
+    }
+
+    #[test]
+    fn a_file_whose_name_ends_in_a_dot_is_added_as_itself() {
+        let t = Scratch::new("dotadd");
+        let a = start(&t, ".zip");
+        let d = t.dir("disk");
+        // "notes." can only be made with the \\?\ form (as a Linux share would show it).
+        let dotted = format!("\\\\?\\{}", s(&d.join("notes.")));
+        std::fs::write(&dotted, b"A").expect("write notes.");
+        std::fs::write(d.join("notes"), b"B").expect("write notes");
+        let source = format!("{}\\notes.", s(&d));
+        edit(&a, Change::Add { sources: vec![source], into: String::new() });
+        let got = contents(&a, &t);
+        let notes: Vec<_> = got.iter().filter(|(p, _)| p.starts_with("notes")).collect();
+        assert_eq!(notes.len(), 1, "{got:?}");
+        assert_eq!(notes[0].1.as_deref(), Some(&b"A"[..]), "the dotted file's own data");
+        let _ = std::fs::remove_file(&dotted);
     }
 
     #[test]
