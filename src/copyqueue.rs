@@ -22,6 +22,8 @@ pub struct Task {
     done_ppm: AtomicU64,
     paused: AtomicBool,
     cancelled: AtomicBool,
+    /// Its size is being counted ([`Ticket::counting`]): the list says so instead of "Waiting".
+    counting: AtomicBool,
     /// When it started running (None while it waits), and how long it has been paused so far.
     timing: Mutex<(Option<Instant>, Duration, Option<Instant>)>,
 }
@@ -85,6 +87,7 @@ impl Ticket {
             done_ppm: AtomicU64::new(0),
             paused: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
+            counting: AtomicBool::new(false),
             timing: Mutex::new((None, Duration::ZERO, None)),
         });
         q.tasks.push(task.clone());
@@ -95,9 +98,18 @@ impl Ticket {
         Ticket(task)
     }
 
-    /// How many bytes it will copy, once counted (for its speed).
+    /// How many bytes it will copy, once counted (for its speed). Counting is over then.
     pub fn set_total(&self, bytes: u64) {
         self.0.total.store(bytes, Ordering::SeqCst);
+        self.0.counting.store(false, Ordering::SeqCst);
+        wake();
+    }
+
+    /// Its size is being counted (a folder of 200,000 files, or on a network drive, takes a
+    /// while): the list says "Counting…" until [`Ticket::set_total`].
+    pub fn counting(&self) {
+        self.0.counting.store(true, Ordering::SeqCst);
+        wake();
     }
 
     /// Set once CANCEL is clicked (so counting its size can stop too).
@@ -264,6 +276,8 @@ pub fn shown() -> Vec<Shown> {
                 "Stopping\u{2026}".to_string()
             } else if paused {
                 "Paused".to_string()
+            } else if t.counting.load(Ordering::SeqCst) {
+                "Counting\u{2026}".to_string()
             } else if !running {
                 "Waiting".to_string()
             } else {
@@ -320,6 +334,16 @@ mod tests {
         assert!(!second.wait_turn(), "cancelled while waiting");
         drop(first);
         drop(second);
+    }
+
+    #[test]
+    fn a_copy_counting_its_size_says_so() {
+        let t = Ticket::join("counting".into());
+        t.counting();
+        let detail = |t: &Ticket| shown().into_iter().find(|s| s.id == t.0.id).unwrap().detail;
+        assert_eq!(detail(&t), "Counting\u{2026}");
+        t.set_total(10);
+        assert_ne!(detail(&t), "Counting\u{2026}");
     }
 
     #[test]

@@ -386,6 +386,9 @@ fn transfer(sources: &[String], dest: &str, moving: bool, same_folder: bool) -> 
         let doing = if moving { "Moving" } else { "Copying" };
         let ticket = crate::copyqueue::Ticket::join(format!("{doing} {} to \u{201c}{}\u{201d}", items_text(sources), file_name(dest)));
         // (CANCEL stops the count too: size_of then gives None, and wait_turn says cancelled.)
+        if sources.iter().any(|s| is_folder(s)) {
+            ticket.counting();
+        }
         let bytes = sources
             .iter()
             .map(|s| if is_folder(s) { crate::foldersize::size_of(s, ticket.cancel_flag()).unwrap_or(0) } else { std::fs::metadata(s).map(|m| m.len()).unwrap_or(0) })
