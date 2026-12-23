@@ -900,7 +900,7 @@ fn notify_moved(from: &str, to: &str) {
 
 /// Lets the desktop's Recycle Bin icon show full or empty again (Windows' SHUpdateRecycleBinIcon,
 /// looked up by name: not every import library has it).
-fn update_bin_icon() {
+pub(crate) fn update_bin_icon() {
     // SAFETY: shell32 is loaded (Glint uses it all the time); the function takes and returns nothing.
     unsafe {
         let Ok(shell32) = GetModuleHandleW(w!("shell32.dll")) else { return };

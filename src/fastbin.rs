@@ -21,7 +21,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
-use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
 use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW, MoveFileExW, MOVE_FILE_FLAGS};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::{SHChangeNotify, SHQueryRecycleBinW, SHCNE_CREATE, SHCNE_DELETE, SHCNE_MKDIR, SHCNE_RMDIR, SHCNF_PATHW, SHQUERYRBINFO};
@@ -91,6 +91,8 @@ pub fn recycle(paths: &[String]) -> Option<Done> {
         return None; // nothing moved: Windows does the lot
     }
     crate::recycle::saw_full(true);
+    // (The desktop's bin icon shows full now, as after Windows' own delete.)
+    crate::recycle::update_bin_icon();
     log::line(&format!("fast bin: {} items in {:.1} ms, {} left for Windows", binned.len(), start.elapsed().as_secs_f64() * 1000.0, left.len()));
     Some(Done { binned, left })
 }
@@ -125,7 +127,30 @@ fn usable(root: &str, bin: &str) -> bool {
     if !Path::new(bin).is_dir() {
         return false;
     }
-    !matches!(bin_setting(root, "NukeOnDelete"), Some(n) if n != 0)
+    bin_allowed(policy("NoRecycleFiles"), bin_setting(root, "NukeOnDelete"))
+}
+
+/// Whether things may go to the bin, by the policy "Do not move deleted files to the Recycle Bin"
+/// (a managed PC) and the drive's own "Don't move files to the Recycle Bin". When not, Windows'
+/// way does the delete (and warns that it's for good).
+fn bin_allowed(no_recycle_policy: Option<u32>, nuke_on_delete: Option<u32>) -> bool {
+    !matches!(no_recycle_policy, Some(n) if n != 0) && !matches!(nuke_on_delete, Some(n) if n != 0)
+}
+
+/// A number set by policy for Explorer (Software\...\Policies\Explorer), the computer's first,
+/// then the user's.
+fn policy(name: &str) -> Option<u32> {
+    let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer");
+    let n = wide(name);
+    let read = |root: HKEY| {
+        let mut value = 0u32;
+        let mut size = 4u32;
+        // SAFETY: NUL-terminated strings; `value` holds a DWORD and `size` says so.
+        unsafe { RegGetValueW(root, PCWSTR(key.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut value as *mut u32 as *mut _), Some(&mut size)) }
+            .is_ok()
+            .then_some(value)
+    };
+    read(HKEY_LOCAL_MACHINE).or_else(|| read(HKEY_CURRENT_USER))
 }
 
 /// Whether drive `root`'s bin has room for `more` bytes: what it holds plus them stays under its
@@ -137,11 +162,19 @@ fn has_room(root: &str, more: u64) -> bool {
     if unsafe { SHQueryRecycleBinW(PCWSTR(w.as_ptr()), &mut info) }.is_err() {
         return false;
     }
-    let max = match bin_setting(root, "MaxCapacity") {
-        Some(mb) => mb as u64 * 1024 * 1024,
-        None => drive_size(root).map_or(0, |t| t / 20),
-    };
+    let max = bin_max(policy("RecycleBinSize"), bin_setting(root, "MaxCapacity"), || drive_size(root).unwrap_or(0));
     (info.i64Size.max(0) as u64).saturating_add(more) <= max
+}
+
+/// The most a drive's bin may hold, in bytes: the policy "Maximum allowed Recycle Bin size" (a
+/// percentage of the drive) wins over the drive's own "Maximum size" (MB); with neither, Windows'
+/// own 5% of the drive.
+fn bin_max(policy_percent: Option<u32>, setting_mb: Option<u32>, drive: impl Fn() -> u64) -> u64 {
+    match (policy_percent, setting_mb) {
+        (Some(pct), _) => drive() / 100 * pct.min(100) as u64,
+        (None, Some(mb)) => mb as u64 * 1024 * 1024,
+        (None, None) => drive() / 20,
+    }
 }
 
 /// A number in drive `root`'s Recycle Bin settings (HKCU\...\BitBucket\Volume\{its id}).
@@ -304,6 +337,18 @@ fn user_sid() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn policies_for_the_recycle_bin_are_kept() {
+        assert!(bin_allowed(None, None));
+        assert!(bin_allowed(Some(0), Some(0)));
+        assert!(!bin_allowed(Some(1), None), "Do not move deleted files to the Recycle Bin");
+        assert!(!bin_allowed(None, Some(1)));
+        let drive = || 1_000_000_000u64;
+        assert_eq!(bin_max(None, None, drive), 50_000_000);
+        assert_eq!(bin_max(None, Some(10), drive), 10 * 1024 * 1024);
+        assert_eq!(bin_max(Some(1), Some(10_000), drive), 10_000_000, "the policy wins");
+    }
 
     #[test]
     fn info_files_read_back_as_windows_writes_them() {
