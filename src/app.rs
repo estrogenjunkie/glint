@@ -713,6 +713,9 @@ pub struct AppState {
     /// Whether that editor is open: only then are renames kept for it (else the list would grow
     /// with every rename for as long as Glint runs). See `rules_editor_opened` / `_closed`.
     rules_editor_open: bool,
+    /// The local day (days since 1601) the lists were last sorted and grouped on: "Today" and
+    /// "Yesterday" move on when it changes (`new_day`).
+    day_seen: i64,
     /// The sort editor's Ctrl+Z and Ctrl+Y steps, kept while it's closed (for the rules as they
     /// were left): (the rules, undo steps, redo steps).
     pub sort_history: Option<SortHistory>,
@@ -760,6 +763,7 @@ impl AppState {
             sort_caret: None,
             rules_moved: Vec::new(),
             rules_editor_open: false,
+            day_seen: local_day(&sortrecipe::Clock::now()),
             sort_history: None,
             folder_views: Arc::new(Mutex::new(std::mem::take(&mut loaded.folder_views))),
             folder_sizes: Arc::new(Mutex::new(std::mem::take(&mut loaded.folder_icon_sizes))),
@@ -846,6 +850,7 @@ impl AppState {
             sort_caret: None,
             rules_moved: Vec::new(),
             rules_editor_open: false,
+            day_seen: local_day(&sortrecipe::Clock::now()),
             sort_history: None,
             folder_views: FolderViews::default(),
             folder_sizes: FolderSizes::default(),
@@ -2118,6 +2123,26 @@ impl AppState {
         self.rules_moved.clear();
     }
 
+    /// A day has gone by since the lists were sorted (past midnight, or the clock was changed):
+    /// they are sorted and grouped again, so "Today" and "Yesterday" mean today and yesterday.
+    /// True when that happened (paint again).
+    pub fn new_day(&mut self) -> bool {
+        let today = local_day(&sortrecipe::Clock::now());
+        if today == self.day_seen {
+            return false;
+        }
+        self.day_seen = today;
+        for t in &mut self.tabs {
+            t.rebuild_view();
+        }
+        true
+    }
+
+    /// How long until the next local midnight, for the window's timer that calls `new_day`.
+    pub fn ms_until_new_day(&self) -> u32 {
+        ms_until_next_day(&sortrecipe::Clock::now())
+    }
+
     /// WM_DEVICECHANGE (window.rs): a drive came or went, or Windows asks Glint to let go of a
     /// drive that is about to be ejected (watch.rs).
     pub fn device_change(&mut self, event: u32, data: isize) {
@@ -2996,6 +3021,21 @@ fn moved_keys<V>(map: &Mutex<std::collections::BTreeMap<String, V>>, from: &str,
     }
 }
 
+/// The local day of `clock` (days since 1601).
+fn local_day(clock: &sortrecipe::Clock) -> i64 {
+    (clock.now as i64 + clock.offset).div_euclid(DAY_100NS)
+}
+
+/// A day in FILETIME steps (100 ns).
+const DAY_100NS: i64 = 864_000_000_000;
+
+/// Milliseconds from `clock` until a moment after the next local midnight.
+fn ms_until_next_day(clock: &sortrecipe::Clock) -> u32 {
+    let local = clock.now as i64 + clock.offset;
+    let left = (local.div_euclid(DAY_100NS) + 1) * DAY_100NS - local;
+    (left / 10_000 + 1000).clamp(1000, u32::MAX as i64) as u32
+}
+
 /// Wakes the window: there is news in a channel (safe from any thread; a stale handle just fails).
 pub(crate) fn wake(hwnd: &AtomicIsize) {
     let h = hwnd.load(Ordering::SeqCst);
@@ -3141,6 +3181,21 @@ mod tests {
         assert!(t.group_by.is_none(), "the folder still shown isn't grouped");
         apply_listing(t, Folder { path: "C:\\Slow".into(), entries: vec![file("a.txt")], ..Default::default() });
         assert_eq!(t.group_by, GroupBy::Date);
+    }
+
+    /// After midnight the date groups are worked out again.
+    #[test]
+    fn date_groups_move_on_at_midnight() {
+        let c = |now: u64| sortrecipe::Clock { now, offset: 0, zone: sortrecipe::Zone::Fixed };
+        let day = DAY_100NS as u64;
+        assert_eq!(local_day(&c(5 * day + day / 2)), 5);
+        assert_eq!(ms_until_next_day(&c(5 * day + day / 2)), 12 * 3600 * 1000 + 1000);
+        assert_eq!(ms_until_next_day(&c(6 * day - 10_000)), 1001, "a moment after midnight");
+        let mut app = AppState::for_tests(Settings::default());
+        assert!(!app.new_day(), "the same day");
+        app.day_seen -= 1;
+        assert!(app.new_day(), "yesterday's lists are grouped again");
+        assert!(!app.new_day());
     }
 
     /// Disk space's page has its own layout: no Group by there.

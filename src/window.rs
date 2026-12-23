@@ -55,7 +55,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_XBUTTONUP, WNDCLASSEXW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
 };
 // Remembering the window (settings.rs) and submenus.
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, SIZE_MAXIMIZED, WM_ACTIVATEAPP, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_MOVE, WM_SETTINGCHANGE};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, SIZE_MAXIMIZED, WM_ACTIVATEAPP, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_MOVE, WM_SETTINGCHANGE, WM_TIMECHANGE};
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, DBT_DEVICEQUERYREMOVE, WINDOWPLACEMENT};
 
 use windows::Win32::System::DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener};
@@ -132,6 +132,8 @@ const SPLIT_STRIP_H: f32 = 24.0;
 const SAVE_TIMER: usize = 4;
 /// The timer that paints the next frame of a wallpaper that is an animated GIF (wallgif.rs).
 const WALL_TIMER: usize = 5;
+/// The timer that sorts and groups the lists again just after midnight ("Today" moves on).
+const DAY_TIMER: usize = 6;
 const SAVE_DELAY_MS: u32 = 1500;
 /// When the window closes (or Windows shuts down), the settings are written before Glint ends -
 /// waiting at most this long for a slow disk.
@@ -2358,6 +2360,15 @@ impl Window {
                 crate::waves::ask_next_frame(self.hwnd);
             }
         }
+        // Just after midnight the date groups move on (setting the timer again just moves it). A
+        // window hidden over midnight (no timer while it wasn't painted) catches up here.
+        if self.app.new_day() {
+            more = true;
+        }
+        // SAFETY: a timer on our own window.
+        unsafe {
+            SetTimer(Some(self.hwnd), DAY_TIMER, self.app.ms_until_new_day(), None);
+        }
         if let Some(left) = self.app.tab().waiting_long_in().filter(|d| !d.is_zero()) {
             // A folder on its way: paint again when the list should switch to "Loading…".
             // SAFETY: as above.
@@ -3093,6 +3104,19 @@ impl Window {
                 crate::wallgif::set_playing(wparam.0 != 0);
                 self.invalidate();
                 None
+            }
+            // Midnight, or the clock was changed: the date groups move on.
+            WM_TIMER | WM_TIMECHANGE if msg == WM_TIMECHANGE || wparam.0 == DAY_TIMER => {
+                if self.app.new_day() {
+                    self.invalidate();
+                }
+                // Set again for the next midnight here, not only on the next frame: a timer that
+                // came a little early, or a clock moved within the day, paints nothing.
+                // SAFETY: a timer on our own window.
+                unsafe {
+                    SetTimer(Some(self.hwnd), DAY_TIMER, self.app.ms_until_new_day(), None);
+                }
+                Some(LRESULT(0))
             }
             WM_TIMER if matches!(wparam.0, NOTE_TIMER | LOADING_TIMER | RETRY_TIMER | WALL_TIMER) => {
                 // All four are one-off: paint again now.
