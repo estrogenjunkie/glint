@@ -46,6 +46,18 @@ pub fn unreachable(f: &Folder) -> bool {
     f.error.as_deref() == Some(folder::NETWORK_GONE)
 }
 
+/// Whether the real answer, come late, takes the place of the last seen files shown meanwhile:
+/// the listing, or an error that says what's wrong there ("Access is denied", the folder is gone).
+/// Not when the server still can't be reached: the last seen files stay.
+fn replaces_last_seen(f: &Folder) -> bool {
+    !unreachable(f)
+}
+
+/// Forgets the files last seen in `path` (it's gone, or can't be opened any more). Touches the disk.
+fn forget(path: &str) {
+    let _ = std::fs::remove_file(file_for(&crate::settings::folders().cache, path));
+}
+
 /// The file `path`'s listing is kept in.
 fn file_for(cache: &std::path::Path, path: &str) -> PathBuf {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -148,8 +160,11 @@ pub fn read(path: &str, early: impl FnOnce(Folder), late: impl FnOnce(Folder)) {
             Some(seen) => {
                 early(seen);
                 if let Ok(f) = rx.recv() {
-                    if f.error.is_none() {
+                    if replaces_last_seen(&f) {
                         keep(&f);
+                        if f.error.is_some() {
+                            forget(path);
+                        }
                         late(f);
                     }
                 }
@@ -184,6 +199,16 @@ fn prune(cache: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A late answer that is an error (no permission, folder gone) replaces the last seen files;
+    /// a server that still can't be reached doesn't.
+    #[test]
+    fn a_late_error_replaces_the_last_seen_files() {
+        let with = |error: Option<&str>| Folder { path: "\\\\nas\\x".into(), error: error.map(str::to_string), ..Default::default() };
+        assert!(replaces_last_seen(&with(None)));
+        assert!(replaces_last_seen(&with(Some("Access is denied."))));
+        assert!(!replaces_last_seen(&with(Some(folder::NETWORK_GONE))));
+    }
 
     #[test]
     fn only_network_paths_count() {

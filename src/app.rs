@@ -1748,6 +1748,12 @@ impl AppState {
                     if t.folder.last_seen.is_none() || t.loading.is_some() || folder.path != t.path || t.is_searching() {
                         continue;
                     }
+                    if folder.error.is_some() {
+                        // The real answer is an error (no permission, gone): it shows instead.
+                        apply_listing(t, folder);
+                        changed = true;
+                        continue;
+                    }
                     let renamed = std::mem::take(&mut t.renamed);
                     merge_listing(t, folder, &renamed, row_height(self.settings.size, self.theme.row_h));
                     t.folder.last_seen = None;
@@ -3042,6 +3048,20 @@ mod tests {
         t.view_mode = ViewMode::Details;
         t.set_group(GroupBy::Type);
         assert_eq!(t.group_by, GroupBy::Type);
+    }
+
+    /// The last seen files of a slow server give way to its real answer, an error too.
+    #[test]
+    fn a_late_error_replaces_last_seen_files() {
+        let mut app = AppState::for_tests(Settings::default());
+        let path = "\\\\nas\\shared";
+        app.tabs[0].path = path.into();
+        apply_listing(&mut app.tabs[0], Folder { path: path.into(), entries: vec![file("old.txt")], last_seen: Some(1), error: Some(folder::NETWORK_GONE.into()), ..Default::default() });
+        let id = app.tabs[0].id;
+        app.tx.send(Loaded::Reached { tab_id: id, folder: Folder { path: path.into(), error: Some("Access is denied.".into()), ..Default::default() } }).unwrap();
+        assert!(app.receive());
+        assert_eq!(app.tabs[0].folder.error.as_deref(), Some("Access is denied."));
+        assert!(app.tabs[0].folder.entries.is_empty() && app.tabs[0].folder.last_seen.is_none());
     }
 
     /// A folder renamed in Glint is told to the Folder rules editor, whose own copy of the rules
