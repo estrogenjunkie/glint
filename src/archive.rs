@@ -628,6 +628,18 @@ impl RarSet {
         self.members.iter().any(rars::ArchiveMember::is_solid)
     }
 
+    /// How many bytes the unpacker goes through to get the file at `index` (its place in
+    /// `members`) out: in a solid rar, or one in parts, every file before it as well (see
+    /// [`RarSet::run`]); otherwise just the file itself.
+    fn cost_to(&self, index: usize) -> u64 {
+        let size = |m: &rars::ArchiveMember| if m.meta.is_directory || m.meta.is_redirection || m.meta.is_split_before { 0 } else { m.meta.unpacked_size };
+        if self.solid() || self.parts.len() > 1 {
+            self.members.iter().take(index.saturating_add(1)).map(size).sum()
+        } else {
+            self.members.get(index).map_or(0, size)
+        }
+    }
+
     /// Each name, with where it comes (in order) among the files: the unpacker names the file
     /// it's at, and this says which one that is, even when a name comes twice.
     fn names(&self) -> HashMap<Vec<u8>, std::collections::VecDeque<usize>> {
@@ -1167,8 +1179,11 @@ fn unpack_size_in(opened: &Opened, items: &[Item], inner_items: &[String]) -> u6
         let parts: Vec<&str> = item.parts().collect();
         !item.is_dir && depths.iter().take_while(|&&n| n <= parts.len()).any(|&n| paths.contains(&folded(&parts[..n])))
     };
-    let Opened::SevenZ(a, _) = opened else {
-        return items.iter().filter(|i| wanted(i)).map(|i| i.size).sum();
+    let a = match opened {
+        Opened::SevenZ(a, _) => a,
+        // A solid rar, or one in parts, is unpacked from its start up to the last file wanted.
+        Opened::Rar(set) if set.solid() || set.parts.len() > 1 => return items.iter().filter(|i| wanted(i)).map(|i| i.index).max().map_or(0, |last| set.cost_to(last)),
+        _ => return items.iter().filter(|i| wanted(i)).map(|i| i.size).sum(),
     };
     let block_of = |index: usize| a.stream_map.file_block_index.get(index).copied().flatten();
     // Each block that holds a wanted file, with the last wanted file in it (as in extract_7z).
@@ -1505,8 +1520,9 @@ fn check_password(archive: &str, opened: &mut Opened, items: &[Item], plan: &[(u
             Ok(())
         }
         Opened::Rar(a) => {
-            let Some(item) = locked.iter().min_by_key(|i| i.size) else { return Ok(()) };
-            if item.size > CHECK_AT_MOST {
+            // (In a solid rar, or one in parts, what comes before the file is unpacked too.)
+            let Some(item) = locked.iter().min_by_key(|i| a.cost_to(i.index)) else { return Ok(()) };
+            if a.cost_to(item.index) > CHECK_AT_MOST {
                 return Ok(());
             }
             if a.cut_off(item).is_some() {

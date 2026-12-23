@@ -2315,3 +2315,31 @@ fn cutting_by_size_never_removes_a_part_file_already_there() {
     assert_eq!(crate::folder::file_name(&parts[0]), "Other (2).7z.001");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_small_file_late_in_a_split_or_solid_rar_counts_what_comes_before_it() {
+    for set in ["vol5", "vol5solid"] {
+        let dir = scratch(&format!("cost-{set}"));
+        let first = split_fixture(&dir, set, 4);
+        // The last file comes after big.bin (150,000 bytes), which is unpacked to get to it.
+        let (_, items) = list(&first).expect("list");
+        let last = items.iter().filter(|i| !i.is_dir).max_by_key(|i| i.index).expect("a file");
+        let all: u64 = items.iter().filter(|i| !i.is_dir).map(|i| i.size).sum();
+        let cost = unpack_size(&first, std::slice::from_ref(&last.path)).expect("size");
+        assert_eq!(cost, all, "{set}: {}", last.path);
+        assert!(cost >= 150_000, "{set}: {cost}");
+        assert_eq!(extract_at_most(&first, std::slice::from_ref(&last.path), 1000, "too much").map(|_| ()), Err("too much".to_string()), "{set}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // One solid rar on its own: the same (its files after the first need those before them).
+    let dir = scratch("cost-solid");
+    let a = fixture(&dir, "rar5-solid.rar");
+    let (opened, items) = list(&a).expect("list");
+    let Opened::Rar(set) = &opened else { panic!("a rar") };
+    assert!(set.solid());
+    if let Some(last) = items.iter().filter(|i| !i.is_dir).max_by_key(|i| i.index) {
+        let all: u64 = items.iter().filter(|i| !i.is_dir && i.index <= last.index).map(|i| i.size).sum();
+        assert_eq!(unpack_size_in(&opened, &items, std::slice::from_ref(&last.path)), all);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
