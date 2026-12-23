@@ -469,7 +469,10 @@ pub fn set_portable(on: bool) -> Result<String, String> {
     }
     let (moved, from) = copy_over(&exe_dir, &installed_dirs().0, &f, on)?;
     let said = format!("Glint's files are now in {}.", moved.config.parent().unwrap_or(&moved.config).display());
+    let new_config = moved.config.clone();
     *FOLDERS.lock().unwrap_or_else(PoisonError::into_inner) = Some(moved);
+    // A file written at the old place while the copy ran (a colour tag set meanwhile) comes along.
+    catch_up(&from.join("config"), &new_config);
     delete_old(&from, on);
     Ok(said)
 }
@@ -544,6 +547,27 @@ fn copy_over(exe_dir: &Path, home: &Path, f: &Folders, on: bool) -> Result<(Fold
 
 /// Deletes Glint's files at the place they were moved away from (`from`; `on`: they went next to
 /// glint.exe).
+/// The files straight in the old config folder `old` that changed after their copy in `new` was
+/// made (written there while the move ran) are copied over again.
+fn catch_up(old: &Path, new: &Path) {
+    let Ok(list) = std::fs::read_dir(old) else { return };
+    for e in list.flatten() {
+        let Ok(meta) = e.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let to = new.join(e.file_name());
+        let newer = match (meta.modified(), std::fs::metadata(&to).and_then(|m| m.modified())) {
+            (Ok(old_time), Ok(new_time)) => old_time > new_time,
+            (Ok(_), Err(_)) => true,
+            _ => false,
+        };
+        if newer {
+            let _ = std::fs::copy(e.path(), &to);
+        }
+    }
+}
+
 fn delete_old(from: &Path, on: bool) {
     for part in PARTS {
         delete_folder(&from.join(part), 0);
@@ -2848,6 +2872,27 @@ mod tests {
         let main = Settings::default();
         let (out, _) = merge(&main, Some(&choices_of(&main)), Some(file), false);
         assert_eq!((out.status_memory, out.status_started, out.home_tiles, out.home_columns), (false, false, HomeTiles::Large, 6.0), "the main window keeps them");
+    }
+
+    #[test]
+    fn a_file_written_at_the_old_place_during_a_portable_move_comes_along() {
+        let dir = std::env::temp_dir().join(format!("glint-catch-up-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (old, new) = (dir.join("old"), dir.join("new"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("tags.txt"), "copied").unwrap();
+        std::fs::write(new.join("settings.json"), "{}").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(old.join("settings.json"), "{}").unwrap();
+        std::fs::write(old.join("tags.txt"), "red\tX:\\tagme.txt").unwrap();
+        // The copy of settings.json made later stays.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(new.join("settings.json"), "{\"New\": 1}").unwrap();
+        catch_up(&old, &new);
+        assert_eq!(std::fs::read_to_string(new.join("tags.txt")).unwrap(), "red\tX:\\tagme.txt");
+        assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "{\"New\": 1}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
