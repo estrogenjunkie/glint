@@ -1032,7 +1032,7 @@ fn move_lines(text: &str, caret: usize, anchor: usize, up: bool) -> Option<((usi
 fn all_notes(lines: &str) -> bool {
     let mut any = false;
     for l in lines.split('\n').map(str::trim_start).filter(|l| !l.is_empty()) {
-        if !l.starts_with('#') {
+        if !l.starts_with('#') && !l.starts_with("//") {
             return false;
         }
         any = true;
@@ -1050,7 +1050,8 @@ fn toggle_notes(lines: &str) -> String {
         if body.is_empty() {
             l.to_string()
         } else if notes {
-            let rest = body.strip_prefix('#').unwrap_or(body);
+            // (A "//" note too, which the rules take as well.)
+            let rest = body.strip_prefix("//").or_else(|| body.strip_prefix('#')).unwrap_or(body);
             format!("{indent}{}", rest.strip_prefix(' ').unwrap_or(rest))
         } else {
             format!("{indent}# {body}")
@@ -2818,6 +2819,10 @@ mod tests {
         // Some notes, some rules: all become notes.
         assert_eq!(toggle_notes("# a\nb"), "# # a\n# b");
         assert_eq!(toggle_notes("\n"), "\n");
+        // "//" notes are notes too.
+        assert_eq!(toggle_notes("// -newest_first"), "-newest_first");
+        assert_eq!(toggle_notes("  //-a_to_z\n# b"), "  -a_to_z\nb");
+        assert!(all_notes("// x"));
         // A selection ending at the start of a line leaves that line out.
         assert_eq!(whole_lines("a\nb\nc", 0, 2), (0, 1));
         assert_eq!(whole_lines("a\nb\nc", 0, 3), (0, 3));
