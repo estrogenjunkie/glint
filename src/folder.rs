@@ -1597,7 +1597,8 @@ pub fn normalize(input: &str) -> String {
     }
     // (Not in the full path of something that's there, though: a folder really called %APPDATA% -
     // left by a program that didn't fill the name in - opens as it is.)
-    if s.contains('%') && !(is_absolute(&s) && (is_dir(&s) || is_file(&s))) {
+    // (Not asked on the network: a server that's away would hold the window up until it gives up.)
+    if s.contains('%') && !(is_absolute(&s) && !s.starts_with("\\\\") && (is_dir(&s) || is_file(&s))) {
         let w = wide(&s);
         let mut buf = vec![0u16; 4096];
         // SAFETY: `w` is NUL-terminated; `buf` is writable and its length passed.
@@ -2408,6 +2409,14 @@ mod tests {
         assert_eq!(rx2.recv_timeout(Duration::from_millis(500)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected), "the late read goes on at once");
         let _ = rx1.recv_timeout(Duration::from_secs(5));
         SLOW_DRIVE.lock().unwrap().retain(|(r, _)| r != "O:\\");
+    }
+
+    /// A network path with a % isn't asked about before its variables are filled in (an offline
+    /// server would freeze the window).
+    #[test]
+    fn a_network_path_with_a_percent_isnt_asked_about() {
+        std::env::set_var("GLINT_TEST_NAS", "x");
+        assert_eq!(normalize("\\\\nas\\%GLINT_TEST_NAS%"), "\\\\nas\\x");
     }
 
     #[test]
