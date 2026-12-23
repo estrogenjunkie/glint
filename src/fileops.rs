@@ -1261,12 +1261,16 @@ pub(crate) fn make_shortcut(target: &str, lnk: &str) -> Result<(), HRESULT> {
 fn delete(paths: &[String], recycle: bool) -> Outcome {
     // Folders and many items on this PC's own drives go into the bin at once (fastbin.rs); what it
     // leaves goes Windows' way below.
-    if recycle {
-        if let Some(fast) = crate::fastbin::recycle(paths) {
-            return fast_then_windows(paths, fast);
-        }
+    let fast = if recycle { crate::fastbin::recycle(paths) } else { None };
+    let out = match fast {
+        Some(fast) => fast_then_windows(paths, fast),
+        None => windows_delete(paths, recycle),
+    };
+    // When they went: Ctrl+Z brings back these, not something deleted from the same paths later.
+    if let Some(crate::undo::Step::Recycled { paths }) = &out.undo {
+        crate::recycle::sent_now(paths);
     }
-    windows_delete(paths, recycle)
+    out
 }
 
 /// After the fast way (fastbin.rs) took `fast.binned`: Windows' way for the rest, then one outcome

@@ -502,15 +502,47 @@ pub fn run(job: BinJob) -> Outcome {
 
 /// The newest item in the bin from each place, by [`fileops::path_key`] of where it came from (as
 /// `same_path` compares). Of equally new ones, the last listed (as `max_by_key` picks).
-fn newest_from<E>(pairs: &[(E, BinItem)]) -> std::collections::HashMap<String, &BinItem> {
-    let mut newest: std::collections::HashMap<String, &BinItem> = std::collections::HashMap::with_capacity(pairs.len());
+///
+/// `sent`: when Glint last sent something from a place to the bin (a FILETIME, [`sent_now`]). For
+/// such a place, items deleted after that (by Explorer or another program, from the same path)
+/// are passed over: Ctrl+Z brings back what Glint deleted. Only if there is none of those, the
+/// newest.
+fn newest_from<'a, E>(pairs: &'a [(E, BinItem)], sent: &std::collections::HashMap<String, u64>) -> std::collections::HashMap<String, &'a BinItem> {
+    // (The bin's times may be rounded: a little slack.)
+    const SLACK: u64 = 2 * 10_000_000;
+    let mut newest: std::collections::HashMap<String, (bool, &BinItem)> = std::collections::HashMap::with_capacity(pairs.len());
     for (_, item) in pairs {
         let key = fileops::path_key(&item.original);
-        if newest.get(&key).is_none_or(|had| item.deleted >= had.deleted) {
-            newest.insert(key, item);
+        // Deleted by Glint's own delete (or before it), or Windows didn't say when.
+        let ours = sent.get(&key).is_none_or(|&at| item.deleted == 0 || item.deleted <= at.saturating_add(SLACK));
+        if newest.get(&key).is_none_or(|&(had_ours, had)| (ours, item.deleted) >= (had_ours, had.deleted)) {
+            newest.insert(key, (ours, item));
         }
     }
-    newest
+    newest.into_iter().map(|(k, (_, item))| (k, item)).collect()
+}
+
+/// When Glint last sent an item from each place to the bin (by [`fileops::path_key`]): what
+/// [`restore_paths`] goes by.
+static SENT: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>> = std::sync::Mutex::new(None);
+
+/// Glint has just sent `paths` to the Recycle Bin (fileops.rs): noted with the time now, so that
+/// Ctrl+Z later brings back these items and not something deleted from the same paths since.
+pub fn sent_now(paths: &[String]) {
+    let now = now_filetime();
+    let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
+    let sent = sent.get_or_insert_with(Default::default);
+    // (Kept small: only the last steps can be undone anyway.)
+    if sent.len() > 50_000 {
+        sent.clear();
+    }
+    for p in paths {
+        sent.insert(fileops::path_key(p), now);
+    }
+}
+
+fn sent_times() -> std::collections::HashMap<String, u64> {
+    SENT.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
 }
 
 /// Now, as a FILETIME (the bin's "when deleted" times are these).
@@ -555,7 +587,7 @@ pub fn restore_paths(paths: &[String]) -> Outcome {
         Ok(p) => p,
         Err(why) => return Outcome { note: Some(why), ..Default::default() },
     };
-    let newest = newest_from(&pairs);
+    let newest = newest_from(&pairs, &sent_times());
     let mut items: Vec<BinItem> = Vec::new();
     let mut missing = 0;
     let mut taken: Vec<String> = Vec::new();
@@ -1028,13 +1060,30 @@ mod tests {
         .into_iter()
         .map(|i| ((), i))
         .collect();
-        let newest = newest_from(&pairs);
+        let newest = newest_from(&pairs, &Default::default());
         let old_way = |p: &str| pairs.iter().map(|(_, i)| i).filter(|i| same_path(&i.original, p)).max_by_key(|i| i.deleted).and_then(|i| i.real.clone());
         for p in ["C:\\x\\a.txt", "c:\\X\\a.txt", "C:\\x\\b 😀.txt", "C:\\x\\missing.txt", ""] {
             assert_eq!(newest.get(&fileops::path_key(p)).and_then(|i| i.real.clone()), old_way(p), "{p}");
         }
         assert_eq!(newest[&fileops::path_key("C:\\x\\a.txt")].real.as_deref(), Some("newest"));
         assert_eq!(newest[&fileops::path_key("C:\\x\\b 😀.txt")].real.as_deref(), Some("second of two"));
+    }
+
+    /// Glint deleted report.txt ("version 1"); then another program deleted a new report.txt from
+    /// the same place ("version 2"). Ctrl+Z brings back version 1.
+    #[test]
+    fn undo_brings_back_what_glint_deleted_not_a_later_one() {
+        let item = |deleted: u64, real: &str| BinItem { original: "C:\\x\\report.txt".into(), location: String::new(), real: Some(real.into()), info: None, deleted };
+        let second = 10_000_000_000;
+        let pairs: Vec<((), BinItem)> = vec![((), item(100 * second, "version 1")), ((), item(160 * second, "version 2")), ((), item(40 * second, "older"))];
+        let key = fileops::path_key("C:\\x\\report.txt");
+        let sent: std::collections::HashMap<String, u64> = [(key.clone(), 100 * second + 3_000_000)].into();
+        assert_eq!(newest_from(&pairs, &sent)[&key].real.as_deref(), Some("version 1"));
+        // Without Glint's own time (another run deleted it): the newest, as before.
+        assert_eq!(newest_from(&pairs, &Default::default())[&key].real.as_deref(), Some("version 2"));
+        // Nothing as old as Glint's time: the newest after all.
+        let sent: std::collections::HashMap<String, u64> = [(key.clone(), 10 * second)].into();
+        assert_eq!(newest_from(&pairs, &sent)[&key].real.as_deref(), Some("version 2"));
     }
 
     #[test]
