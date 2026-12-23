@@ -1,8 +1,10 @@
 # Changelog
 
-## 26.12.9
+## 26.12.9 · 23/12/2026 02:38
 
-- Fixed an empty strip beside the sidebar when scroll bars are hidden
+- Show in folder from a browser, now opens the file in glint
+- Added multi-core compressing Settings > Files > Use multiple cores
+- Improved copy and zip speed when Glint is hidden or out of focus
 
 ## 26.12.8 · 20/12/2026 21:56
 
