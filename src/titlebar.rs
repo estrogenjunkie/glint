@@ -460,7 +460,8 @@ impl TitleBar {
         }
         items.extend([
             MenuItem::separator(),
-            MenuItem::new(PICK_CLOSE, "Close tab\tCtrl+W"),
+            // (Ctrl+W leaves a pinned tab open: only this item closes it, so it shows no key.)
+            MenuItem::new(PICK_CLOSE, if pinned { "Close tab" } else { "Close tab\tCtrl+W" }),
             MenuItem::new(PICK_CLOSE_OTHERS, "Close other tabs").disabled(one),
             MenuItem::separator(),
             MenuItem::new(PICK_REOPEN, "Reopen closed tab\tCtrl+Shift+T").disabled(!app.can_reopen_tab()),
@@ -1046,5 +1047,24 @@ impl Component for TitleBar {
         }
         self.drop_tab = tab;
         Effect::Redraw
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pinned tab's menu doesn't offer Ctrl+W for "Close tab" (Ctrl+W leaves it open).
+    #[test]
+    fn a_pinned_tabs_menu_shows_no_ctrl_w() {
+        let mut app = AppState::for_tests(crate::settings::Settings::default());
+        let close_label = |bar: &mut TitleBar, app: &AppState| match bar.tab_menu(0, Point::new(0.0, 0.0), app) {
+            Effect::Menu(m) => m.items.iter().find(|i| i.id == PICK_CLOSE).map(|i| i.label.clone()),
+            _ => None,
+        };
+        let mut bar = TitleBar::new();
+        assert_eq!(close_label(&mut bar, &app).as_deref(), Some("Close tab\tCtrl+W"));
+        app.tabs[0].pinned = true;
+        assert_eq!(close_label(&mut bar, &app).as_deref(), Some("Close tab"));
     }
 }
