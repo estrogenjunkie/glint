@@ -1556,6 +1556,13 @@ fn found_name(path: &str) -> Option<String> {
 /// on screen). "\Windows" is the root of `base`'s drive. Otherwise like [`normalize`].
 pub fn resolve(input: &str, base: &str) -> String {
     let path = normalize(input);
+    // A name Glint has a place for ("Home", "Computer", "Recycle Bin") that is also a folder here
+    // opens that folder: it's where a name typed in a folder goes.
+    if let Some(here) = place_name_folder(input, &path, base) {
+        if is_dir(&here) {
+            return normalize(&here);
+        }
+    }
     // Already complete, This PC, the Recycle Bin, or "D:something" (rare; left to Windows).
     if path.is_empty() || base.is_empty() || is_absolute(&path) || is_place(&path) || path.as_bytes().get(1) == Some(&b':') {
         return path;
@@ -1567,6 +1574,15 @@ pub fn resolve(input: &str, base: &str) -> String {
         };
     }
     normalize(&join(base, &path))
+}
+
+/// Where a typed place name (`input`, cleaned up as `path`) would be as a folder in `base`, to look
+/// for there; None if it isn't such a name, or if `base` is on the network (asking an offline server
+/// would hold the window up until it gives up; there the name opens Glint's place).
+fn place_name_folder(input: &str, path: &str, base: &str) -> Option<String> {
+    let typed = input.trim().trim_matches('"').trim();
+    let place = (path.is_empty() || is_place(path)) && is_absolute(base) && !typed.is_empty() && !typed.contains(['\\', '/', ':', '%', '~']);
+    (place && !crate::lastseen::is_network(base)).then(|| join(base, typed))
 }
 
 /// Cleans up what a person typed into a folder path: quotes, `/`, `~` (the home folder, as in
@@ -2409,6 +2425,31 @@ mod tests {
         assert_eq!(rx2.recv_timeout(Duration::from_millis(500)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected), "the late read goes on at once");
         let _ = rx1.recv_timeout(Duration::from_secs(5));
         SLOW_DRIVE.lock().unwrap().retain(|(r, _)| r != "O:\\");
+    }
+
+    /// "Home", "Computer" or "Recycle Bin" typed in a folder that has a subfolder of that name
+    /// opens the subfolder; elsewhere they open Glint's place.
+    #[test]
+    fn place_names_typed_in_a_folder_with_such_a_subfolder() {
+        let dir = std::env::temp_dir().join(format!("glint-place-names-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Home")).unwrap();
+        std::fs::create_dir_all(dir.join("Computer")).unwrap();
+        let d = dir.to_string_lossy().to_string();
+        assert_eq!(resolve("Home", &d), format!("{d}\\Home"));
+        assert_eq!(resolve("computer", &d), format!("{d}\\computer"));
+        assert_eq!(resolve("Recycle Bin", &d), crate::recycle::LOCATION, "no such folder here");
+        assert_eq!(resolve("This PC", &d), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "Home" or "Computer" typed in a network folder isn't looked for there (an offline server
+    /// would hold the window up); in a local folder it is.
+    #[test]
+    fn place_names_typed_in_a_network_folder_arent_looked_for_there() {
+        assert_eq!(place_name_folder("Home", &normalize("Home"), "\\\\nas\\share"), None);
+        assert_eq!(place_name_folder("computer", &normalize("computer"), "\\\\nas\\share\\docs"), None);
+        assert_eq!(place_name_folder("Home", &normalize("Home"), "C:\\Users\\me").as_deref(), Some("C:\\Users\\me\\Home"));
+        assert_eq!(place_name_folder("src", &normalize("src"), "C:\\Users\\me"), None, "not a place name");
     }
 
     /// A network path with a % isn't asked about before its variables are filled in (an offline
