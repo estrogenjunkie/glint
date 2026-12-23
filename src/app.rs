@@ -280,8 +280,9 @@ impl Tab {
     /// which have their own layout.
     /// Nor in List or Tree view or the duplicates, where groups never show (picking it there did
     /// nothing you could see).
+    /// Nor on Disk space's page, which has its own layout too.
     pub fn can_group(&self) -> bool {
-        !self.path.is_empty() && !recent::is_recent(&self.path) && self.groups_can_show()
+        !self.path.is_empty() && !recent::is_recent(&self.path) && !crate::diskspace::is_disk(&self.path) && self.groups_can_show()
     }
 
     /// Folds a group shut, or opens it again (a click on its heading).
@@ -299,15 +300,22 @@ impl Tab {
         if !self.can_group() {
             return;
         }
-        if self.ruled_grouping(&self.folder.path).is_none() && !self.folder.path.is_empty() {
+        // While another folder is on its way (a slow one still shows the folder left), the pick is
+        // for the folder being opened: it shows once that is read.
+        let going = self.path != self.folder.path;
+        let folder = if going { self.path.clone() } else { self.folder.path.clone() };
+        if self.ruled_grouping(&folder).is_none() && !folder.is_empty() {
             if let Ok(mut m) = self.folder_groups.lock() {
-                let k = folder_key(&self.folder.path);
+                let k = folder_key(&folder);
                 if by.is_none() {
                     m.remove(&k);
                 } else {
                     m.insert(k, by);
                 }
             }
+        }
+        if going {
+            return;
         }
         if self.group_by != by {
             self.group_by = by;
@@ -3116,6 +3124,37 @@ mod tests {
         assert_eq!(app.tabs[0].folded_in, "C:\\pins\\Beta");
         assert_eq!(app.tabs[0].group_for("C:\\pins\\Beta"), GroupBy::Type);
         assert_eq!(app.tabs[0].group_for("C:\\pins\\Alpha"), GroupBy::None);
+    }
+
+    /// Group by picked while the next folder loads is for that folder, not the one still shown.
+    #[test]
+    fn group_by_picked_while_loading_goes_to_the_new_folder() {
+        let mut app = AppState::for_tests(Settings::default());
+        let t = &mut app.tabs[0];
+        t.view_mode = ViewMode::Details;
+        t.path = "C:\\Here".into();
+        t.folder.path = "C:\\Here".into();
+        t.path = "C:\\Slow".into();
+        t.set_group(GroupBy::Date);
+        assert_eq!(t.group_for("C:\\Slow"), GroupBy::Date);
+        assert_eq!(t.group_for("C:\\Here"), GroupBy::None);
+        assert!(t.group_by.is_none(), "the folder still shown isn't grouped");
+        apply_listing(t, Folder { path: "C:\\Slow".into(), entries: vec![file("a.txt")], ..Default::default() });
+        assert_eq!(t.group_by, GroupBy::Date);
+    }
+
+    /// Disk space's page has its own layout: no Group by there.
+    #[test]
+    fn no_group_by_on_disk_space() {
+        let mut app = AppState::for_tests(Settings::default());
+        let t = &mut app.tabs[0];
+        t.view_mode = ViewMode::Details;
+        let page = crate::diskspace::location("X:\\");
+        t.path = page.clone();
+        t.folder.path = page;
+        assert!(!t.can_group());
+        t.set_group(GroupBy::Type);
+        assert!(t.folder_groups.lock().unwrap().is_empty());
     }
 
     #[test]
