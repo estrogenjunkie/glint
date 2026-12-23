@@ -1,7 +1,8 @@
 use super::*;
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join("glint-archive-tests").join(name);
+    // (Its own per process: two test runs at once never share a folder.)
+    let dir = std::env::temp_dir().join("glint-archive-tests").join(format!("{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     dir
