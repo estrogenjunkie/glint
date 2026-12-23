@@ -834,3 +834,18 @@ fn a_sorted_column_left_out_keeps_its_sort() {
     assert!(shown_at(&mut list, &app, 1200.0).contains(&Col::Created));
     assert_eq!((app.tab().sort, &app.tab().view), (SortKey::Created, &order));
 }
+
+#[test]
+fn enter_in_the_rename_box_with_nothing_typed_keeps_the_name() {
+    // Hidden extension, nothing edited: the real name stays exactly as it was.
+    for name in ["draft .txt", "v2..txt", " intro.txt", "plain.txt"] {
+        let shown = &name[..name.len() - 4];
+        assert_eq!(super::name_from_box(shown, name, ".txt"), name, "{name:?}");
+    }
+    // Edited: the typed part is trimmed and the extension goes back on.
+    assert_eq!(super::name_from_box(" report ", "draft .txt", ".txt"), "report.txt");
+    assert_eq!(super::name_from_box("report..", "draft .txt", ".txt"), "report.txt");
+    assert_eq!(super::name_from_box("  ", "draft .txt", ".txt"), "");
+    // No hidden extension: what was typed is used as it is.
+    assert_eq!(super::name_from_box("new.txt", "old.txt", ""), "new.txt");
+}

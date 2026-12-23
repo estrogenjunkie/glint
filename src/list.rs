@@ -1239,11 +1239,7 @@ impl ListView {
         if frame::is_wine() {
             self.repaint_until = now + 0.3;
         }
-        if !r.hidden_ext.is_empty() {
-            // The extension the box left out goes back on (nothing typed: the name stays).
-            let stem = typed.trim().trim_end_matches(['.', ' ']);
-            typed = if stem.is_empty() { String::new() } else { format!("{stem}{}", r.hidden_ext) };
-        }
+        typed = name_from_box(&typed, &r.name, &r.hidden_ext);
         (commit && typed != r.name).then_some(Command::Rename { dir: r.folder, from: r.name, to: typed })
     }
 
@@ -2581,6 +2577,20 @@ pub(crate) fn shown_name(e: &Entry, hide_ext: bool) -> &str {
         }
     }
     &e.name
+}
+
+/// The new name from what is in the rename box. With a hidden extension it goes back on; when the
+/// box still holds the name as it was shown (nothing edited) the name stays exactly as it was, even
+/// if it has spaces or dots before the extension that a rename would trim.
+fn name_from_box(typed: &str, name: &str, hidden_ext: &str) -> String {
+    if hidden_ext.is_empty() {
+        return typed.to_string();
+    }
+    if name.len() >= hidden_ext.len() && name.get(..name.len() - hidden_ext.len()) == Some(typed) {
+        return name.to_string();
+    }
+    let stem = typed.trim().trim_end_matches(['.', ' ']);
+    if stem.is_empty() { String::new() } else { format!("{stem}{hidden_ext}") }
 }
 
 /// `text` without `ext` at its end (any capitals), if it ends with it.
