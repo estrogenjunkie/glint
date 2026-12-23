@@ -340,7 +340,8 @@ fn work(shared: &Shared, tx: &Sender<Answer>) {
         thumbs::repaint(&shared.hwnd);
         // An animated GIF: its frames follow the first picture (which shows meanwhile).
         if ask.ext == "gif" && here && shared.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).waiting.is_none() {
-            if let Some(frames) = wic.as_ref().and_then(|w| crate::anim::decode_gif(w, &ask.path, max_side.min(2048))) {
+            let newer_waits = || shared.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).waiting.is_some();
+            if let Some(frames) = wic.as_ref().and_then(|w| crate::anim::decode_gif(w, &ask.path, max_side.min(2048), &newer_waits)) {
                 if tx.send(Answer::Frames { key: ask.key, frames }).is_err() {
                     return;
                 }

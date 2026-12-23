@@ -181,8 +181,9 @@ pub(crate) fn number(reader: &IWICMetadataQueryReader, name: PCWSTR) -> Option<u
 }
 
 /// Decodes every frame of an animated GIF, each fitting a `max_side` square. None when it isn't a
-/// GIF WIC can read, or has just one frame (then it's a still picture).
-pub fn decode_gif(wic: &IWICImagingFactory, path: &str, max_side: u32) -> Option<Frames> {
+/// GIF WIC can read, or has just one frame (then it's a still picture), or once `stop` says so
+/// (something newer waits: a long GIF mustn't hold it up).
+pub fn decode_gif(wic: &IWICImagingFactory, path: &str, max_side: u32, stop: &dyn Fn() -> bool) -> Option<Frames> {
     let wide = wide_path(path);
     // SAFETY: the name buffer outlives the call; WIC objects are owned wrappers; sizes are checked.
     unsafe {
@@ -207,6 +208,9 @@ pub fn decode_gif(wic: &IWICImagingFactory, path: &str, max_side: u32) -> Option
         let mut composer = Composer::new(sw, sh);
         let mut out = Frames { pictures: Vec::with_capacity(kept), delays: Vec::with_capacity(kept), size: (sw, sh), count };
         for i in 0..kept as u32 {
+            if stop() {
+                return None;
+            }
             let Ok(frame) = decoder.GetFrame(i) else { break };
             let meta = frame.GetMetadataQueryReader().ok();
             let get = |name: PCWSTR| meta.as_ref().and_then(|m| number(m, name));
@@ -265,6 +269,39 @@ pub fn frame_at(delays: &[u32], elapsed_ms: u64) -> (usize, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tiny animated GIF of `frames` 1 x 1 frames.
+    fn gif(frames: usize) -> Vec<u8> {
+        let mut g = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff".to_vec();
+        for _ in 0..frames {
+            g.extend_from_slice(b"\x21\xf9\x04\x00\x0a\x00\x00\x00");
+            g.extend_from_slice(b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00");
+        }
+        g.push(0x3b);
+        g
+    }
+
+    /// A long GIF stops decoding as soon as something newer waits.
+    #[test]
+    fn a_long_gif_stops_decoding_when_something_newer_waits() {
+        let dir = std::env::temp_dir().join(format!("glint-anim-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("long.gif");
+        std::fs::write(&file, gif(40)).unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let _com = crate::shell::ComGuard::init();
+        let wic = thumbs::wic_factory().expect("WIC");
+        let all = decode_gif(&wic, &path, 64, &|| false).expect("its frames");
+        assert_eq!(all.pictures.len(), 40);
+        let asked = std::cell::Cell::new(0);
+        let stopped = decode_gif(&wic, &path, 64, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() > 3
+        });
+        assert!(stopped.is_none(), "given up");
+        assert_eq!(asked.get(), 4, "right after it was told");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn delays_follow_what_browsers_do() {
