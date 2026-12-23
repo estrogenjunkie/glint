@@ -1428,6 +1428,16 @@ const CHOICES: &[&str] = &[
     "Skin",
     "ShowDetails",
     "ShowStatusBar",
+    // What the status bar shows, and Home's columns and tile size.
+    "StatusCount",
+    "StatusSelected",
+    "StatusFree",
+    "StatusTotal",
+    "StatusOpened",
+    "StatusStarted",
+    "StatusMemory",
+    "HomeColumns",
+    "HomeTiles",
     "CustomSort",
     "CustomViews",
     "RememberSplit",
@@ -2822,6 +2832,22 @@ mod tests {
         // A main window writes its own state, as before.
         let (out, _) = merge(&ours, Some(&synced), Some(disk), false);
         assert!(out.tabs.is_empty());
+    }
+
+    #[test]
+    fn status_bar_and_home_rows_changed_in_an_extra_window_are_kept() {
+        let Ok(Value::Object(file)) = serde_json::to_value(Settings::default()) else { panic!() };
+        // The extra window turned two status bar items off and made Home bigger.
+        let synced = choices_of(&Settings::default());
+        let mut ours = Settings { status_memory: false, status_started: false, home_tiles: HomeTiles::Large, home_columns: 6.0, ..Default::default() };
+        ours.forget_window_state();
+        let (out, _) = merge(&ours, Some(&synced), Some(file), true);
+        assert_eq!((out.status_memory, out.status_started, out.home_tiles, out.home_columns), (false, false, HomeTiles::Large, 6.0), "the extra window writes them");
+        // The main window, which didn't change them, takes them from the file when it saves.
+        let Ok(Value::Object(file)) = serde_json::to_value(&out) else { panic!() };
+        let main = Settings::default();
+        let (out, _) = merge(&main, Some(&choices_of(&main)), Some(file), false);
+        assert_eq!((out.status_memory, out.status_started, out.home_tiles, out.home_columns), (false, false, HomeTiles::Large, 6.0), "the main window keeps them");
     }
 
     #[test]
