@@ -819,7 +819,8 @@ impl AppState {
         if !outcome.changed.is_empty() {
             self.refresh_drives(); // free space changed
         }
-        if let Some((path, typed)) = &outcome.retry {
+        // (Not after Ctrl+Z or Ctrl+Y: nothing was typed, and Enter would only fail again.)
+        if let Some((path, typed)) = outcome.retry.as_ref().filter(|_| after.history.is_none()) {
             if let Some(dir) = parent(path) {
                 self.reopen_rename(&dir, file_name(path), typed);
             }
@@ -1441,6 +1442,7 @@ mod tests {
         let s = Scratch::new("undo-dropped");
         let mut a = AppState::for_tests(crate::settings::Settings::default());
         a.hidden = true; // (no folder watch in a test)
+        a.tabs[0].path = s.0.clone(); // (the folder on screen: where a name box could open)
         let first = renamed(&s.0, "1.txt", "2.txt");
         a.history.done(first.clone());
         a.history.done(renamed(&s.0, "x.txt", "y.txt"));
@@ -1452,6 +1454,7 @@ mod tests {
         assert_eq!(a.note(), Some("There's already an item called \u{201c}x.txt\u{201d} here."));
         assert_eq!(std::fs::read_to_string(s.at("x.txt")).unwrap(), "someone else's", "never replaced");
         assert!(fileops::exists(&s.at("y.txt")));
+        assert!(a.tab().rename_request.is_none(), "no name box opens for an undo");
         // On neither list now: what's on disk isn't what the step says.
         assert!(!a.history.can_redo());
         assert_eq!(a.history.next_undo(), Some(&first));
