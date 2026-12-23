@@ -30,7 +30,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::core::{w, Interface, PCSTR, PCWSTR, PSTR, PWSTR};
@@ -91,6 +91,107 @@ static IN_FORWARD: AtomicBool = AtomicBool::new(false);
 /// Whether the shell thread is still busy with a forwarded menu message.
 pub fn forward_in_progress() -> bool {
     IN_FORWARD.load(Ordering::SeqCst)
+}
+
+/// A command picked from Windows' menu is running on the shell thread right now.
+static INVOKING: AtomicBool = AtomicBool::new(false);
+
+// ------------------------------------------------------------ Windows' work after the click
+
+/// Windows' commands that keep working after the click (Send to a drive, a copy or move done by
+/// Windows' own copy engine) hold Glint's process with a "process reference": they AddRef the
+/// object given to SHSetInstanceExplorer while they work and Release it when done, as they do in
+/// Explorer. Glint counts those references, so it can warn before ending the process under them.
+static PROCESS_REFS: AtomicU32 = AtomicU32::new(0);
+/// The references Windows keeps for itself once the object is handed over (not work).
+static PROCESS_REFS_BASE: AtomicU32 = AtomicU32::new(0);
+
+#[repr(C)]
+struct ProcessRef {
+    vtbl: *const windows_core::IUnknown_Vtbl,
+}
+// SAFETY: it only holds a pointer to a static, read-only vtable; the count is atomic.
+unsafe impl Sync for ProcessRef {}
+
+static PROCESS_REF_VTBL: windows_core::IUnknown_Vtbl = windows_core::IUnknown_Vtbl { QueryInterface: process_ref_qi, AddRef: process_ref_add, Release: process_ref_release };
+static PROCESS_REF: ProcessRef = ProcessRef { vtbl: &PROCESS_REF_VTBL };
+
+unsafe extern "system" fn process_ref_qi(this: *mut std::ffi::c_void, iid: *const windows_core::GUID, out: *mut *mut std::ffi::c_void) -> windows_core::HRESULT {
+    if out.is_null() || iid.is_null() {
+        return windows::Win32::Foundation::E_POINTER;
+    }
+    // SAFETY: COM hands valid pointers (checked non-null above).
+    unsafe {
+        if *iid == windows_core::IUnknown::IID {
+            *out = this;
+            process_ref_add(this);
+            windows::Win32::Foundation::S_OK
+        } else {
+            *out = std::ptr::null_mut();
+            windows::Win32::Foundation::E_NOINTERFACE
+        }
+    }
+}
+
+unsafe extern "system" fn process_ref_add(_this: *mut std::ffi::c_void) -> u32 {
+    PROCESS_REFS.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+unsafe extern "system" fn process_ref_release(_this: *mut std::ffi::c_void) -> u32 {
+    // (Never below 0: the object is static and is never freed.)
+    let mut n = PROCESS_REFS.load(Ordering::SeqCst);
+    while n > 0 {
+        match PROCESS_REFS.compare_exchange(n, n - 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return n - 1,
+            Err(now) => n = now,
+        }
+    }
+    0
+}
+
+/// Hands Windows the process reference (once, from the shell thread as it starts).
+fn hold_process_for_windows() {
+    let raw = &PROCESS_REF as *const ProcessRef as *mut std::ffi::c_void;
+    // SAFETY: `raw` is a static COM object (vtable first) that lives as long as the process; the
+    // IUnknown made from it is never released by us (ManuallyDrop).
+    unsafe {
+        let unknown = std::mem::ManuallyDrop::new(windows_core::IUnknown::from_raw(raw));
+        windows::Win32::UI::Shell::SHSetInstanceExplorer(&*unknown);
+    }
+    PROCESS_REFS_BASE.store(PROCESS_REFS.load(Ordering::SeqCst), Ordering::SeqCst);
+}
+
+/// Whether Windows is still doing something a command from its menu started (a copy in its own
+/// progress window, say): ending Glint now would cut it off partway.
+pub fn windows_work_running() -> bool {
+    INVOKING.load(Ordering::SeqCst) || PROCESS_REFS.load(Ordering::SeqCst) > PROCESS_REFS_BASE.load(Ordering::SeqCst)
+}
+
+/// What the status bar says when closing Glint is held back for that. (Not only copies: an open
+/// Properties window, or another window Windows opened for a command, counts too.)
+pub const CLOSE_HELD: &str = "Windows is still busy with a command from its menu (copying files, or a Properties window that is open). Close again to close anyway: that stops it.";
+
+/// How long after that note a second close goes through.
+const CLOSE_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// When closing was last held back ([`hold_close`]).
+static CLOSE_WARNED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Glint is being closed or quit: true while Windows' work is still running and the person hasn't
+/// just been told so (the window then says [`CLOSE_HELD`] instead). A second close within
+/// CLOSE_AGAIN goes through.
+pub fn hold_close() -> bool {
+    let mut warned = lock(&CLOSE_WARNED);
+    let now = std::time::Instant::now();
+    let hold = should_hold_close(windows_work_running(), *warned, now);
+    if hold {
+        *warned = Some(now);
+    }
+    hold
+}
+
+fn should_hold_close(busy: bool, warned: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    busy && warned.is_none_or(|w| now.saturating_duration_since(w) > CLOSE_AGAIN)
 }
 
 /// At most this many items are handed to Windows for one menu (Explorer has a similar limit: a
@@ -529,6 +630,7 @@ fn thread_main() {
         return;
     };
     THREAD_WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
+    hold_process_for_windows();
     run_jobs();
     let mut msg = MSG::default();
     // SAFETY: the standard message loop of this thread. It also serves windows that shell
@@ -657,7 +759,10 @@ fn run_jobs() {
                         let offset = (cmd - SHELL_FIRST) as usize;
                         let keys = Keys { point: Some(point), shift, ctrl };
                         let verb = verb(&s.menu, offset as u32);
-                        match invoke_command(&s, HWND(owner as *mut _), Verb::Offset(offset), keys) {
+                        INVOKING.store(true, Ordering::SeqCst);
+                        let ran = invoke_command(&s, HWND(owner as *mut _), Verb::Offset(offset), keys);
+                        INVOKING.store(false, Ordering::SeqCst);
+                        match ran {
                             Ok(()) => log::line(&format!("shell menu {session}: ran command {offset} (verb \"{verb}\")")),
                             // Cancelled by the person (a UAC prompt, say) is not worth a word.
                             Err(e) if e.code().0 as u32 == 0x800704C7 => {}
@@ -1101,6 +1206,34 @@ pub fn bitmap(h: isize) -> HBITMAP {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows' work after a click holds Glint's process with a reference; closing is held back
+    /// while it does, once (a second close soon after goes through).
+    #[test]
+    fn closing_while_windows_copies_for_its_menu_asks_for_a_second_close() {
+        let raw = &PROCESS_REF as *const ProcessRef as *mut std::ffi::c_void;
+        let base = PROCESS_REFS.load(Ordering::SeqCst);
+        PROCESS_REFS_BASE.store(base, Ordering::SeqCst);
+        assert!(!windows_work_running());
+        // SAFETY: the static object's own functions, as Windows would call them.
+        unsafe {
+            let mut out = std::ptr::null_mut();
+            assert_eq!(process_ref_qi(raw, &windows_core::IUnknown::IID, &mut out), windows::Win32::Foundation::S_OK);
+            assert_eq!(out, raw);
+            assert!(windows_work_running(), "a copy holds the process");
+            process_ref_release(raw);
+            assert!(!windows_work_running(), "done");
+            process_ref_release(raw);
+            process_ref_release(raw);
+            assert_eq!(PROCESS_REFS.load(Ordering::SeqCst), base.saturating_sub(2), "never below 0");
+            PROCESS_REFS.store(base, Ordering::SeqCst);
+        }
+        let now = std::time::Instant::now();
+        assert!(!should_hold_close(false, None, now));
+        assert!(should_hold_close(true, None, now));
+        assert!(!should_hold_close(true, Some(now - std::time::Duration::from_secs(3)), now));
+        assert!(should_hold_close(true, Some(now - std::time::Duration::from_secs(60)), now));
+    }
 
     #[test]
     fn verbs_are_found_only_for_top_level_commands() {

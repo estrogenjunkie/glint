@@ -1585,6 +1585,11 @@ impl Window {
             // (A pinned last tab stays: app.rs says why.)
             Command::CloseTab(_) if self.app.tabs.len() <= 1 && !self.app.tab().pinned => self.close_asked(true),
             Command::ForceCloseTab(_) if self.app.tabs.len() <= 1 => self.close_asked(true),
+            // (Ctrl+Q while Windows still copies for its own menu: said first, as for a close.)
+            Command::Quit if !self.bench && shellmenu::hold_close() => {
+                self.app.say(shellmenu::CLOSE_HELD);
+                self.invalidate();
+            }
             Command::Quit => self.quit(),
             Command::NewWindow => life::open_new_window(shell::Owner::new(self.hwnd), &self.app.tab().path),
             Command::ToggleTheme => {
@@ -1699,6 +1704,10 @@ impl Window {
         } else if by_person && !self.bench && crate::copyqueue::hold_close() {
             // Queued copies have no progress window of their own: closing would hide them.
             self.app.say(crate::copyqueue::CLOSE_HELD);
+            self.invalidate();
+        } else if by_person && !self.bench && shellmenu::hold_close() {
+            // A copy Windows runs for its own menu (Send to) would stop partway with the process.
+            self.app.say(shellmenu::CLOSE_HELD);
             self.invalidate();
         } else {
             self.deferred.push(Deferred::Close);
