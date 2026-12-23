@@ -1891,7 +1891,16 @@ impl Recipe {
     /// -and_subfolders that do. None: the rules for every folder decide. (So a folder's rules with
     /// just a view keep the order it would have without them.)
     fn block_for(&self, folder: &str, sorting: bool) -> Option<usize> {
-        let says = |r: &Rules| if sorting { r.sorts() } else { r.view.is_some() || r.grouping.is_some() };
+        if sorting {
+            self.block_saying(folder, Rules::sorts)
+        } else {
+            self.block_saying(folder, |r| r.view.is_some() || r.grouping.is_some())
+        }
+    }
+
+    /// The folder's own block where it `says` something (sorts, has a view…), else the nearest
+    /// one above it with -and_subfolders that does.
+    fn block_saying(&self, folder: &str, says: impl Fn(&Rules) -> bool) -> Option<usize> {
         if let Some(i) = self.folders.iter().position(|(p, _, r)| same_path(p, folder) && says(r)) {
             return Some(i);
         }
@@ -1980,7 +1989,8 @@ impl Recipe {
         if folder.is_empty() {
             return None;
         }
-        let own = self.block_for(folder, false).and_then(|i| self.folders[i].2.view);
+        // (A folder's own block with only a Group by keeps the view from above, and the other way round.)
+        let own = self.block_saying(folder, |r| r.view.is_some()).and_then(|i| self.folders[i].2.view);
         own.or(self.everywhere.view).map(|(v, _)| v)
     }
 
@@ -1990,7 +2000,7 @@ impl Recipe {
         if folder.is_empty() {
             return None;
         }
-        let own = self.block_for(folder, false).and_then(|i| self.folders[i].2.grouping);
+        let own = self.block_saying(folder, |r| r.grouping.is_some()).and_then(|i| self.folders[i].2.grouping);
         own.or(self.everywhere.grouping).map(|(g, _)| g)
     }
 
@@ -3741,6 +3751,18 @@ mod tests {
         assert!(r.messages.is_empty(), "{:?}", r.messages);
         assert_eq!((r.view_for("C:\\a\\x"), r.view_for("D:\\b\\y")), (Some(ViewMode::List), Some(ViewMode::List)));
         assert!(errors("-a_to_z\nand_subfolders").iter().any(|m| m.text.contains("folder's own rules")));
+    }
+
+    /// A subfolder's own block with only a Group by keeps the view it gets from above, and one with
+    /// only a view keeps the grouping from above.
+    #[test]
+    fn view_and_grouping_come_from_above_apart() {
+        let r = Recipe::parse("in C:\\nest (\n-and_subfolders\n-large_icons\n)\nin C:\\nest\\Sub (\n-group_by_type\n)");
+        assert_eq!(r.view_for("C:\\nest\\Sub"), Some(ViewMode::Large));
+        assert_eq!(r.grouping_for("C:\\nest\\Sub"), Some(crate::groups::GroupBy::Type));
+        let r = Recipe::parse("in C:\\nest (\n-and_subfolders\n-group_by_type\n)\nin C:\\nest\\Sub (\n-large_icons\n)");
+        assert_eq!(r.view_for("C:\\nest\\Sub"), Some(ViewMode::Large));
+        assert_eq!(r.grouping_for("C:\\nest\\Sub"), Some(crate::groups::GroupBy::Type));
     }
 
     #[test]
