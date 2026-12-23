@@ -87,6 +87,10 @@ pub struct Search {
     pub dupes: Option<crate::dupes::Summary>,
     /// Subfolders too (off: words in quotes looked for in the folder on screen only).
     pub deep: bool,
+    /// Run again quietly after a file job changed something under it (app.rs `refresh_search`):
+    /// the results on screen stay, the new ones update them in place, and once it's done the
+    /// ones it didn't find again (these are the paths it did find) leave the list.
+    pub refresh: Option<HashSet<String>>,
 }
 
 impl Search {
@@ -124,6 +128,7 @@ pub fn test_search(root: &str) -> Search {
         listing: Folder::default(),
         dupes: None,
         deep: true,
+        refresh: None,
     }
 }
 
@@ -244,7 +249,7 @@ pub fn start(ask: Ask, listing: Folder, mut send: impl FnMut(Batch) -> bool + Se
             return Err(listing);
         }
         let found = Some(crate::dupes::Summary::default());
-        return Ok(Search { root, query, generation, cancel, fresh: false, done: false, capped: false, started: Instant::now(), listing, dupes: found, deep });
+        return Ok(Search { root, query, generation, cancel, fresh: false, done: false, capped: false, started: Instant::now(), listing, dupes: found, deep, refresh: None });
     }
     let started = shell::quiet_background("search subfolders", move || {
         if pause && !wait(&flag, TYPING_PAUSE) {
@@ -310,7 +315,7 @@ pub fn start(ask: Ask, listing: Folder, mut send: impl FnMut(Batch) -> bool + Se
     if !started {
         return Err(listing);
     }
-    Ok(Search { root, query, generation, cancel, fresh: false, done: false, capped: false, started: Instant::now(), listing, dupes: None, deep })
+    Ok(Search { root, query, generation, cancel, fresh: false, done: false, capped: false, started: Instant::now(), listing, dupes: None, deep, refresh: None })
 }
 
 /// What the index gave that the walk didn't find again (`left`): gone since. When the walk

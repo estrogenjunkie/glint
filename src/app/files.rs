@@ -713,6 +713,9 @@ impl AppState {
         if outcome.ok && self.tags.deleted(&after.deleted) {
             self.tags_changed();
         }
+        // Whether the job may have put something new under a search (anything but a delete): the
+        // search then runs again (quietly) to find it.
+        let adds = outcome.created.is_some() || !outcome.moved_folders.is_empty() || outcome.undo.as_ref().is_some_and(|s| !matches!(s, crate::undo::Step::Recycled { .. }));
         // Ctrl+Z and Ctrl+Y (undo.rs): a new action can be undone; an undo or redo that worked moves
         // its step to the other list. (One that didn't work at all leaves it off both: what's on
         // disk is no longer what the step says.)
@@ -772,20 +775,22 @@ impl AppState {
         }
         let mut reread = Vec::new();
         let mut dupes = Vec::new();
+        let mut research = Vec::new();
         for (i, t) in self.tabs.iter_mut().enumerate() {
-            // Search results of a folder in which something changed (anywhere below it): the search
-            // runs again (start_load does that). Nothing is selected by name there - names repeat.
+            // Search results of a folder in which something changed (anywhere below it): what's
+            // gone leaves the list, and if something may have been added the search runs again
+            // quietly - without clearing the list, moving the scroll or picking another result
+            // (the next Del would delete that). Nothing is selected by name there - names repeat.
             // (This PC's search, of every drive, has everything below it.)
             if let Some(s) = &t.search {
                 let below = |f: &String| s.root.is_empty() || fileops::is_same_or_inside(f, &s.root);
-                if s.is_dupes() {
-                    // Duplicates: what's gone leaves the list (and a set left with one file goes
-                    // too), without looking through every file again.
-                    if outcome.changed.iter().any(below) {
-                        dupes.push(t.id);
+                if outcome.changed.iter().any(below) {
+                    // (Duplicates: and a set left with one file goes too, without looking
+                    // through every file again.)
+                    dupes.push(t.id);
+                    if adds && !s.is_dupes() {
+                        research.push(i);
                     }
-                } else if outcome.changed.iter().any(below) {
-                    reread.push(i);
                 }
                 continue;
             }
@@ -808,6 +813,9 @@ impl AppState {
         for id in dupes {
             self.check_duplicates(id);
         }
+        for i in research {
+            self.refresh_search(i);
+        }
         if !outcome.changed.is_empty() {
             self.refresh_drives(); // free space changed
         }
@@ -825,14 +833,14 @@ impl AppState {
         }
     }
 
-    /// Which files of a duplicates list are still there, looked at on a background thread: a list of
-    /// thousands, on a network drive, would hold the window up.
+    /// Which files of a duplicates list (or search results) are still there, looked at on a
+    /// background thread: a list of thousands, on a network drive, would hold the window up.
     fn check_duplicates(&mut self, tab_id: u64) {
         let Some(t) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
         let files: Vec<String> = t.folder.entries.iter().filter_map(|e| e.target.clone()).collect();
         let (tx, hwnd) = (self.tx.clone(), self.hwnd.clone());
         crate::shell::background("check duplicates", move || {
-            let gone = files.into_iter().filter(|p| !std::path::Path::new(p).exists()).collect();
+            let gone = files.into_iter().filter(|p| !fileops::exists(p)).collect();
             if tx.send(Loaded::DupesGone { tab_id, gone }).is_ok() {
                 wake(&hwnd);
             }
@@ -1450,6 +1458,73 @@ mod tests {
         a.run(Command::Undo);
         finish_job(&mut a);
         assert!(fileops::exists(&s.at("1.txt")) && !fileops::exists(&s.at("2.txt")));
+    }
+
+    /// Takes in what the background threads send until `done` says so (or panics after a while).
+    fn wait_until(a: &mut AppState, what: &str, done: impl Fn(&AppState) -> bool) {
+        for _ in 0..1000 {
+            a.receive();
+            if done(a) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{what} didn't happen in time");
+    }
+
+    fn result_paths(a: &AppState) -> Vec<String> {
+        let mut p: Vec<String> = a.tab().folder.entries.iter().filter_map(|e| e.target.clone()).collect();
+        p.sort();
+        p
+    }
+
+    /// Search results with Subfolders on; the third one is deleted. It just leaves the list:
+    /// the search doesn't start over (which cleared the list and picked the first result, so a
+    /// second Del deleted a file never picked). A rename (or anything else that may add a result)
+    /// runs it again quietly: the list isn't cleared and the scroll stays.
+    #[test]
+    fn a_file_job_under_search_results_changes_only_what_changed() {
+        let s = Scratch::new("search-job");
+        std::fs::create_dir_all(s.at("sub")).unwrap();
+        let (a_path, b_path, c_path) = (s.at("a report.txt"), join(&s.at("sub"), "b report.txt"), join(&s.at("sub"), "c report.txt"));
+        for p in [&a_path, &b_path, &c_path] {
+            std::fs::write(p, "x").unwrap();
+        }
+        let mut a = AppState::for_tests(crate::settings::Settings::default());
+        a.hidden = true; // (no folder watch in a test)
+        a.subfolders = true;
+        a.tabs[0].path = s.0.clone();
+        a.start_load(0);
+        wait_until(&mut a, "the folder read", |a| a.tab().loading.is_none());
+        a.set_filter("report".into());
+        wait_until(&mut a, "the search", |a| a.tab().search.as_ref().is_some_and(|s| s.done) && a.tab().folder.entries.len() == 3);
+        let generation = a.tab().search.as_ref().unwrap().generation;
+        let row = (0..a.tab().view.len()).find(|&r| a.tab().entry_at(r).is_some_and(|e| e.target.as_deref() == Some(c_path.as_str()))).unwrap();
+        a.tab_mut().select_only_row(row);
+        a.tab_mut().scroll = 7.0;
+        // Del on it (the job itself is stood in for).
+        std::fs::remove_file(&c_path).unwrap();
+        let id = a.tab().id;
+        let deleted = Outcome { ok: true, changed: vec![s.at("sub")], undo: Some(crate::undo::Step::Recycled { paths: vec![c_path.clone()] }), ..Default::default() };
+        a.after_file_op(AfterJob::new(id), deleted);
+        assert_eq!(a.tab().search.as_ref().unwrap().generation, generation, "not searched again");
+        assert_eq!(a.tab().folder.entries.len(), 3, "not cleared");
+        wait_until(&mut a, "the deleted result leaving", |a| a.tab().folder.entries.len() == 2);
+        assert_eq!(result_paths(&a), vec![a_path.clone(), b_path.clone()]);
+        assert!(a.tab().selected_entries().is_empty(), "nothing else is picked for the next Del");
+        assert_eq!(a.tab().scroll, 7.0);
+        // F2 on b report.txt: it's found again under its new name, and nothing jumps meanwhile.
+        let renamed = join(&s.at("sub"), "b report 2.txt");
+        std::fs::rename(&b_path, &renamed).unwrap();
+        let step = crate::undo::Step::Renamed { dir: s.at("sub"), from: "b report.txt".into(), to: "b report 2.txt".into() };
+        let done = Outcome { ok: true, changed: vec![s.at("sub")], created: Some((s.at("sub"), vec!["b report 2.txt".into()])), undo: Some(step), ..Default::default() };
+        a.after_file_op(AfterJob::new(id), done);
+        assert_ne!(a.tab().search.as_ref().unwrap().generation, generation, "searched again");
+        assert!(!a.tab().folder.entries.is_empty(), "the list isn't cleared meanwhile");
+        wait_until(&mut a, "the search again", |a| a.tab().search.as_ref().is_some_and(|s| s.done && s.refresh.is_none()) && a.tab().folder.entries.len() == 2 && result_paths(a).contains(&renamed));
+        assert_eq!(result_paths(&a), vec![a_path, renamed]);
+        assert!(a.tab().selected_entries().is_empty());
+        assert_eq!(a.tab().scroll, 7.0);
     }
 
     /// Ctrl+Shift+N, then files put in the new folder from elsewhere: Ctrl+Z asks before it sends

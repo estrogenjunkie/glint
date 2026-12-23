@@ -581,7 +581,8 @@ enum Loaded {
     Extracted { result: Result<Vec<String>, String>, then: Then, ask: Option<(crate::archive::Ask, String, Vec<String>)> },
     /// The total size of a folder in a tab's listing (foldersize.rs).
     FolderSize { tab_id: u64, dir: String, bytes: u64 },
-    /// The files of a tab's duplicates list that are gone after a file job (app/files.rs).
+    /// The files of a tab's duplicates list or search results that are gone after a file job
+    /// (app/files.rs).
     DupesGone { tab_id: u64, gone: std::collections::HashSet<String> },
     /// A look at a drive for Disk space finished (app/disk.rs); None when it couldn't be done.
     Disk { drive: String, result: Option<(crate::diskspace::Look, Option<crate::diskspace::Remembered>)> },
@@ -1821,8 +1822,14 @@ impl AppState {
                     changed |= self.folder_sized(tab_id, &dir, bytes);
                 }
                 Loaded::DupesGone { tab_id, gone } => {
-                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id && t.search.as_ref().is_some_and(|s| s.is_dupes())) {
-                        prune_duplicates(t, &gone);
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id && t.search.is_some()) {
+                        if t.search.as_ref().is_some_and(|s| s.is_dupes()) {
+                            prune_duplicates(t, &gone);
+                        } else {
+                            // Search results that are gone (deleted, moved away) just leave the list.
+                            update_results(t, Vec::new(), &gone.into_iter().collect::<Vec<_>>());
+                            t.rebuild_view();
+                        }
                         changed = true;
                     }
                 }
@@ -2404,6 +2411,22 @@ impl AppState {
         self.start_search_for(i, typing, dupes);
     }
 
+    /// A file job changed something under tab `i`'s search results (app/files.rs): the search runs
+    /// again quietly. The results stay on screen, with the scroll and the selection, and only what
+    /// changed changes (a whole-drive search would otherwise blank and start over for each rename
+    /// anywhere on the drive).
+    pub(crate) fn refresh_search(&mut self, i: usize) {
+        if self.tabs[i].search.as_ref().is_none_or(|s| s.is_dupes()) {
+            return;
+        }
+        // (As when typing: a short wait first, so a burst of jobs runs it once, and no clearing.)
+        self.start_search(i, true);
+        if let Some(s) = self.tabs[i].search.as_mut() {
+            s.refresh = Some(Default::default());
+            s.fresh = true;
+        }
+    }
+
     /// "Find duplicates" (right-click in a folder's empty space): files under the folder with the
     /// same content, in sets, shown like search results (dupes.rs). Del sends the ones picked to the
     /// Recycle Bin; Esc goes back to the folder.
@@ -2656,6 +2679,27 @@ fn one_folder(paths: Vec<String>) -> Vec<String> {
 /// the first match is, as when filtering.
 fn take_results(t: &mut Tab, batch: search::Batch) {
     let Some(s) = t.search.as_mut() else { return };
+    // Run again after a file job (`refresh_search`): the results on screen are updated in place,
+    // and nothing else moves.
+    if let Some(seen) = s.refresh.as_mut() {
+        seen.extend(batch.entries.iter().chain(&batch.changed).filter_map(|e| e.target.clone()));
+        (s.done, s.capped) = (batch.done, batch.capped);
+        let mut found = batch.changed;
+        found.extend(batch.entries);
+        update_results(t, found, &batch.gone);
+        // (Also when it stopped at the most it shows: the list is then what this run found, as a
+        // new search's would be, instead of growing by a different set each time.)
+        // A selected one stays then, though: that run may just not have got to it (its threads go
+        // in no fixed order), and what was deleted or moved away leaves the list anyway.
+        if batch.done {
+            let seen = t.search.as_mut().and_then(|s| s.refresh.take()).unwrap_or_default();
+            let kept = |i: usize| batch.capped && t.selected.get(i).copied().unwrap_or(false);
+            let gone: Vec<String> = t.folder.entries.iter().enumerate().filter(|&(i, _)| !kept(i)).filter_map(|(_, e)| e.target.clone()).filter(|p| !seen.contains(p)).collect();
+            update_results(t, Vec::new(), &gone);
+        }
+        t.rebuild_view();
+        return;
+    }
     let replace = !s.fresh;
     (s.fresh, s.done, s.capped) = (true, batch.done, batch.capped);
     if let Some(summary) = batch.summary {
@@ -3399,6 +3443,49 @@ mod tests {
 
     fn selected_paths(t: &Tab) -> Vec<String> {
         t.selected_entries().iter().map(|&i| t.folder.entries[i].path_in(&t.folder.path)).collect()
+    }
+
+    /// A search that stopped at the most it shows, run again quietly after a file job (which may
+    /// find a different set of that many): the list ends up as the new run found it, instead of
+    /// growing with every job.
+    #[test]
+    fn a_capped_search_run_again_doesnt_grow() {
+        let mut t = Tab::new(1, "C:\\x".into());
+        t.folder.path = "C:\\x".into();
+        t.search = Some(search::test_search("C:\\x"));
+        let paths = |names: &[&str]| names.iter().map(|n| result(&format!("C:\\x\\{n}"))).collect::<Vec<_>>();
+        take_results(&mut t, search::Batch { entries: paths(&["a", "b", "c"]), done: true, capped: true, ..Default::default() });
+        if let Some(s) = t.search.as_mut() {
+            s.refresh = Some(Default::default());
+        }
+        take_results(&mut t, search::Batch { entries: paths(&["a", "d", "e"]), done: true, capped: true, ..Default::default() });
+        let mut names: Vec<&str> = t.folder.entries.iter().map(|e| e.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["a", "d", "e"]);
+        assert!(t.search.as_ref().is_some_and(|s| s.refresh.is_none()));
+    }
+
+    /// The run again of a search that stopped at the most it shows may find another set of that
+    /// many (its threads go in no fixed order): a selected result it didn't get to stays.
+    #[test]
+    fn a_capped_search_run_again_keeps_the_selected_result() {
+        let mut t = Tab::new(1, "C:\\x".into());
+        t.folder.path = "C:\\x".into();
+        t.search = Some(search::test_search("C:\\x"));
+        let paths = |names: &[&str]| names.iter().map(|n| result(&format!("C:\\x\\{n}"))).collect::<Vec<_>>();
+        take_results(&mut t, search::Batch { entries: paths(&["a", "b", "c"]), done: true, capped: true, ..Default::default() });
+        let b = t.folder.entries.iter().position(|e| e.name == "b").unwrap();
+        t.selected.iter_mut().for_each(|s| *s = false);
+        t.selected[b] = true;
+        if let Some(s) = t.search.as_mut() {
+            s.refresh = Some(Default::default());
+        }
+        take_results(&mut t, search::Batch { entries: paths(&["a", "d", "e"]), done: true, capped: true, ..Default::default() });
+        let mut names: Vec<&str> = t.folder.entries.iter().map(|e| e.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["a", "b", "d", "e"]);
+        let picked: Vec<&str> = t.folder.entries.iter().enumerate().filter(|(i, _)| t.selected[*i]).map(|(_, e)| e.name.as_str()).collect();
+        assert_eq!(picked, ["b"]);
     }
 
     #[test]
