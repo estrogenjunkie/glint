@@ -29,7 +29,7 @@ use windows::Win32::System::Registry::{
     KEY_SET_VALUE, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, RRF_RT_REG_DWORD,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateEventW, WaitForSingleObject, INFINITE, GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow};
 
@@ -111,6 +111,41 @@ pub fn release() -> bool {
     taken
 }
 
+/// One round of the watch: the change notice is armed first, then the value is taken away, then
+/// the round waits for a change. So a value Explorer writes back between the two is always seen
+/// (taken away first, a write before the notice was armed went unnoticed until the next change).
+/// Whether the key was there to watch (else it's only taken away, if it can be).
+fn watch_round<W>(arm: impl FnOnce() -> Option<W>, release: impl FnOnce() -> bool, wait: impl FnOnce(W)) -> bool {
+    let armed = arm();
+    release();
+    match armed {
+        Some(w) => {
+            wait(w);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Opens the key at `path` and arms a notice of its next change (an event that is set then).
+fn arm(path: &str) -> Option<(HKEY, HANDLE)> {
+    let key = open(path, KEY_NOTIFY)?;
+    // SAFETY: a fresh manual-reset event and an asynchronous notice on a key we opened; on failure
+    // both are closed here.
+    unsafe {
+        let Ok(event) = CreateEventW(None, true, false, PCWSTR::null()) else {
+            let _ = RegCloseKey(key);
+            return None;
+        };
+        if RegNotifyChangeKeyValue(key, false, REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME, Some(event), true).is_err() {
+            let _ = RegCloseKey(key);
+            let _ = CloseHandle(event);
+            return None;
+        }
+        Some((key, event))
+    }
+}
+
 /// Whether this process watches already.
 static WATCHING: AtomicBool = AtomicBool::new(false);
 
@@ -125,26 +160,56 @@ pub fn keep_released(wanted: fn() -> bool) {
             if !wanted() {
                 break;
             }
-            release();
             let Some(path) = key_path() else { break };
-            match open(&path, KEY_NOTIFY) {
-                Some(key) => {
-                    // SAFETY: waits on a key we opened, until a value or subkey changes (or the
-                    // key goes, at sign-out); closed once afterwards.
-                    unsafe {
-                        let _ = RegNotifyChangeKeyValue(key, false, REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME, None, false);
-                        let _ = RegCloseKey(key);
-                    }
-                    // Explorer may write the value a moment after making the key.
-                    std::thread::sleep(std::time::Duration::from_millis(200));
+            let watched = watch_round(|| arm(&path), release, |(key, event)| {
+                // SAFETY: waits for the change armed in `arm` (or the key going, at sign-out);
+                // the key and the event are ours and closed once afterwards.
+                unsafe {
+                    WaitForSingleObject(event, INFINITE);
+                    let _ = RegCloseKey(key);
+                    let _ = CloseHandle(event);
                 }
+            });
+            if watched {
+                // Explorer may write the value a moment after making the key.
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            } else {
                 // Not there (yet): look again shortly.
-                None => std::thread::sleep(std::time::Duration::from_secs(2)),
+                std::thread::sleep(std::time::Duration::from_secs(2));
             }
         }
         WATCHING.store(false, Ordering::SeqCst);
     });
     if !started {
         WATCHING.store(false, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::watch_round;
+    use std::cell::RefCell;
+
+    /// The change notice is armed before the value is taken away, so a write in between is seen.
+    #[test]
+    fn the_watch_is_armed_before_the_value_is_taken_away() {
+        let steps = RefCell::new(Vec::new());
+        let watched = watch_round(
+            || {
+                steps.borrow_mut().push("arm");
+                Some(())
+            },
+            || {
+                steps.borrow_mut().push("release");
+                true
+            },
+            |()| steps.borrow_mut().push("wait"),
+        );
+        assert!(watched);
+        assert_eq!(*steps.borrow(), ["arm", "release", "wait"]);
+        // No key to watch: it's still taken away, and nothing waits.
+        steps.borrow_mut().clear();
+        assert!(!watch_round(|| None::<()>, || { steps.borrow_mut().push("release"); false }, |()| steps.borrow_mut().push("wait")));
+        assert_eq!(*steps.borrow(), ["release"]);
     }
 }
