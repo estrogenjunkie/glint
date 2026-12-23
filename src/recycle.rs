@@ -570,6 +570,10 @@ pub fn restore_paths(paths: &[String]) -> Outcome {
         }
     }
     let mut out = run(BinJob::Restore(items));
+    // What came back to its own place, for Ctrl+Z and Ctrl+Y (undo.rs): when only part of a step
+    // could come back, the rest stays on its list.
+    let back: Vec<String> = paths.iter().filter(|p| !taken.contains(p) && exists(p)).cloned().collect();
+    out.undo = (!back.is_empty()).then_some(crate::undo::Step::Made { paths: back, what: "restore" });
     if missing > 0 {
         out.ok = false;
         out.note = Some(if missing == paths.len() {

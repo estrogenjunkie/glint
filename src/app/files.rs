@@ -693,8 +693,8 @@ impl AppState {
             self.tags_changed();
         }
         // Ctrl+Z and Ctrl+Y (undo.rs): a new action can be undone; an undo or redo that worked moves
-        // its step to the other list. (One that didn't work leaves it off both: what's on disk is no
-        // longer what the step says.)
+        // its step to the other list. (One that didn't work at all leaves it off both: what's on
+        // disk is no longer what the step says.)
         if after.history.is_some() {
             self.history.busy = false;
         }
@@ -726,7 +726,19 @@ impl AppState {
                     self.history.undone(step);
                 }
             }
-            Some(_) => {}
+            // Only part of it could be turned around (an item's place is taken): what was goes on
+            // the other list, and what is left stays, to try again once its name is free.
+            Some((redo, step)) => {
+                if let Some((done, left)) = crate::undo::split_partial(&step, redo, outcome.undo.as_ref()) {
+                    if redo {
+                        self.history.redone(done);
+                        self.history.undone(left);
+                    } else {
+                        self.history.undone(done);
+                        self.history.redone(left);
+                    }
+                }
+            }
         }
         // Folder sizes (foldersize.rs) holding what changed are worked out again.
         for f in &outcome.changed {
@@ -1417,6 +1429,44 @@ mod tests {
         a.run(Command::Undo);
         finish_job(&mut a);
         assert!(fileops::exists(&s.at("1.txt")) && !fileops::exists(&s.at("2.txt")));
+    }
+
+    /// Three cut and pasted; one of them can't go back (its name is taken again). Ctrl+Z moves the
+    /// other two, Ctrl+Y can move them again, and the one left is still there to undo once the
+    /// name is free.
+    #[test]
+    fn a_partly_done_undo_keeps_what_is_left() {
+        use crate::ui::Command;
+        use crate::undo::Step;
+        let s = Scratch::new("undo-part");
+        let (src, dst) = (s.at("src"), s.at("dst"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let pair = |n: &str| (join(&src, n), join(&dst, n));
+        for n in ["one.txt", "two.txt", "three.txt"] {
+            std::fs::write(join(&dst, n), n).unwrap();
+        }
+        let mut a = AppState::for_tests(crate::settings::Settings::default());
+        a.hidden = true; // (no folder watch in a test)
+        a.history.done(Step::Moved { pairs: vec![pair("one.txt"), pair("two.txt"), pair("three.txt")] });
+        std::fs::write(join(&src, "two.txt"), "").unwrap();
+        a.run(Command::Undo);
+        finish_job(&mut a);
+        assert!(fileops::exists(&join(&src, "one.txt")) && fileops::exists(&join(&src, "three.txt")));
+        assert!(fileops::exists(&join(&dst, "two.txt")));
+        assert!(a.history.can_redo(), "what went back can be redone");
+        assert_eq!(a.history.next_undo(), Some(&Step::Moved { pairs: vec![pair("two.txt")] }), "what's left can still be undone");
+        std::fs::remove_file(join(&src, "two.txt")).unwrap();
+        a.run(Command::Undo);
+        finish_job(&mut a);
+        assert_eq!(std::fs::read_to_string(join(&src, "two.txt")).unwrap(), "two.txt");
+        assert!(!a.history.can_undo());
+        // Ctrl+Y twice: all three are in dst again.
+        for _ in 0..2 {
+            a.run(Command::Redo);
+            finish_job(&mut a);
+        }
+        assert!(["one.txt", "two.txt", "three.txt"].iter().all(|n| fileops::exists(&join(&dst, n))));
     }
 
     #[test]

@@ -88,6 +88,44 @@ impl Step {
     }
 }
 
+/// Ctrl+Z (`redo` false) or Ctrl+Y of `step` went only partly (one of three items couldn't go
+/// back: its place is taken). `did` is what that job itself recorded. Returns the part that was
+/// turned around (it goes on the other list) and the part left as it was (it stays, so it can be
+/// tried again once the name is free). None when it can't be told apart, or nothing (or
+/// everything) went.
+pub fn split_partial(step: &Step, redo: bool, did: Option<&Step>) -> Option<(Step, Step)> {
+    use crate::fileops::path_key;
+    use std::collections::HashSet;
+    let did = did?;
+    match step {
+        Step::Moved { pairs } => {
+            let Step::Moved { pairs: went } = did else { return None };
+            // As the step has them: (where it was, where it is now).
+            let went: HashSet<(String, String)> = went.iter().map(|(a, b)| if redo { (path_key(a), path_key(b)) } else { (path_key(b), path_key(a)) }).collect();
+            let key = |(a, b): &(String, String)| (path_key(a), path_key(b));
+            let (done, left): (Vec<_>, Vec<_>) = pairs.iter().cloned().partition(|p| went.contains(&key(p)));
+            // (Something went somewhere the step doesn't say: a name put aside on the way.)
+            if done.len() != went.len() || done.is_empty() || left.is_empty() {
+                return None;
+            }
+            Some((Step::Moved { pairs: done }, Step::Moved { pairs: left }))
+        }
+        Step::Made { paths, .. } | Step::Recycled { paths } => {
+            let (Step::Made { paths: went, .. } | Step::Recycled { paths: went }) = did else { return None };
+            let went: HashSet<String> = went.iter().map(|p| path_key(p)).collect();
+            let (done, left): (Vec<String>, Vec<String>) = paths.iter().cloned().partition(|p| went.contains(&path_key(p)));
+            if done.is_empty() || left.is_empty() {
+                return None;
+            }
+            Some(match step {
+                Step::Made { what, .. } => (Step::Made { paths: done, what: *what }, Step::Made { paths: left, what: *what }),
+                _ => (Step::Recycled { paths: done }, Step::Recycled { paths: left }),
+            })
+        }
+        Step::Renamed { .. } | Step::ArchiveChanged { .. } => None,
+    }
+}
+
 /// The undo and redo lists.
 #[derive(Default)]
 pub struct History {
@@ -229,6 +267,38 @@ mod tests {
         let d = Step::Recycled { paths: vec!["C:\\x\\a.txt".into()] };
         assert!(matches!(d.undo_job(), Job::Restore { .. }));
         assert!(matches!(d.redo_job(), Job::Delete { recycle: true, .. }));
+    }
+
+    /// Three moved, one of them can't go back: the two that did go on the redo list, the one
+    /// left stays to undo.
+    #[test]
+    fn a_partly_done_undo_is_split_into_what_went_and_what_is_left() {
+        let pair = |n: &str| (format!("C:\\src\\{n}"), format!("C:\\dst\\{n}"));
+        let step = Step::Moved { pairs: vec![pair("one"), pair("two"), pair("three")] };
+        let back = |n: &str| (format!("C:\\DST\\{n}"), format!("C:\\src\\{n}"));
+        let did = Step::Moved { pairs: vec![back("one"), back("three")] };
+        assert_eq!(split_partial(&step, false, Some(&did)), Some((Step::Moved { pairs: vec![pair("one"), pair("three")] }, Step::Moved { pairs: vec![pair("two")] })));
+        // Redo: the job's pairs go the step's way.
+        let did = Step::Moved { pairs: vec![pair("two")] };
+        assert_eq!(split_partial(&step, true, Some(&did)), Some((Step::Moved { pairs: vec![pair("two")] }, Step::Moved { pairs: vec![pair("one"), pair("three")] })));
+        // Nothing went, or something the step doesn't hold: no split.
+        assert_eq!(split_partial(&step, false, None), None);
+        assert_eq!(split_partial(&step, false, Some(&Step::Moved { pairs: vec![back("one"), ("C:\\x".into(), "C:\\y".into())] })), None);
+        // Copies sent back to the bin, and deleted items restored.
+        let made = Step::Made { paths: vec!["C:\\a".into(), "C:\\b".into()], what: "copy" };
+        let did = Step::Recycled { paths: vec!["C:\\a".into()] };
+        assert_eq!(split_partial(&made, false, Some(&did)), Some((Step::Made { paths: vec!["C:\\a".into()], what: "copy" }, Step::Made { paths: vec!["C:\\b".into()], what: "copy" })));
+        let binned = Step::Recycled { paths: vec!["C:\\a".into(), "C:\\b".into()] };
+        let did = Step::Made { paths: vec!["C:\\b".into()], what: "restore" };
+        assert_eq!(split_partial(&binned, false, Some(&did)), Some((Step::Recycled { paths: vec!["C:\\b".into()] }, Step::Recycled { paths: vec!["C:\\a".into()] })));
+        assert_eq!(split_partial(&binned, false, Some(&Step::Made { paths: binned_paths(&binned), what: "restore" })), None, "all went");
+    }
+
+    fn binned_paths(s: &Step) -> Vec<String> {
+        match s {
+            Step::Recycled { paths } => paths.clone(),
+            _ => Vec::new(),
+        }
     }
 
     #[test]
