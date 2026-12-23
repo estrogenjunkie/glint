@@ -1074,8 +1074,11 @@ impl PreviewPane {
         if mods.ctrl || mods.alt || mods.shift {
             return Effect::None;
         }
+        // In the Tree view Left and Right open and close folders: they stay the list's.
+        let tree = app.tab().view_mode == crate::settings::ViewMode::Tree;
         match windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(vk) {
             VK_ESCAPE => Effect::Command(Command::ClosePreview),
+            VK_LEFT | VK_RIGHT if tree => Effect::None,
             VK_LEFT => self.step(app, -1),
             VK_RIGHT => self.step(app, 1),
             _ => Effect::None,
@@ -1723,6 +1726,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// In the Tree view, Left and Right keep opening and closing folders with the preview open;
+    /// elsewhere they step through the files.
+    #[test]
+    fn the_preview_leaves_left_and_right_to_the_tree_view() {
+        let dir = temp_dir("tree-keys");
+        std::fs::write(dir.join("a.txt"), b"a").unwrap();
+        std::fs::write(dir.join("b.txt"), b"b").unwrap();
+        let mut app = app_with_selected(&dir, "a.txt");
+        let mut b = app.tabs[0].folder.entries[0].clone();
+        b.name = "b.txt".into();
+        b.lower = "b.txt".into();
+        let a = app.tabs[0].folder.entries[0].clone();
+        let path = app.tabs[0].path.clone();
+        crate::app::apply_listing(&mut app.tabs[0], folder::Folder { path, entries: vec![a, b], ..Default::default() });
+        app.tabs[0].select_only_row(0);
+        let mut pane = PreviewPane::new();
+        // In the Details view Right steps to the next file.
+        assert!(!matches!(pane.key_down(windows::Win32::UI::Input::KeyboardAndMouse::VK_RIGHT.0, crate::ui::Mods::default(), &mut app), Effect::None), "steps");
+        app.tabs[0].select_only_row(0);
+        let right = windows::Win32::UI::Input::KeyboardAndMouse::VK_RIGHT.0;
+        let none = crate::ui::Mods::default();
+        app.tabs[0].view_mode = crate::settings::ViewMode::Tree;
+        assert!(matches!(pane.key_down(right, none, &mut app), Effect::None), "the tree gets Right");
+        assert!(matches!(pane.key_down(windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE.0, none, &mut app), Effect::Command(Command::ClosePreview)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
