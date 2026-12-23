@@ -348,11 +348,15 @@ impl AppState {
             if let Some(v) = saved.view {
                 tab.set_own_view(v);
             }
+            // A tab pinned when the set was saved comes back pinned (after the pinned ones open).
+            tab.pinned = saved.pinned;
+            let id = tab.id;
             let len = self.tabs.len();
-            let at = self.insert_tab(len, tab);
-            first.get_or_insert(at);
+            self.insert_tab(len, tab);
+            // (By id: a pinned tab after it moves left, before it.)
+            first.get_or_insert(id);
         }
-        if let Some(at) = first {
+        if let Some(at) = first.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
             self.active = at;
             self.start_load(at);
         }

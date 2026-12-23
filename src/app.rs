@@ -4123,7 +4123,11 @@ mod tests {
         assert_eq!(app.tabs.len(), 1);
         app.run(Command::OpenTabSet(0));
         assert_eq!(app.tabs.len(), 3);
-        assert_eq!(app.tabs.iter().take_while(|t| t.pinned).count(), 1, "pinned tabs stay together at the left");
+        // The set's pinned tab comes back pinned, after the pinned one open; pinned tabs stay
+        // together at the left.
+        assert_eq!(app.tabs.iter().take_while(|t| t.pinned).count(), 2, "pinned tabs stay together at the left");
+        assert_eq!(app.tabs.iter().filter(|t| t.pinned).count(), 2);
+        assert!(app.tabs[1].pinned && !app.tabs[2].pinned, "pinned as when it was saved");
         assert_eq!(app.active, 1, "the first tab of the set is shown");
         // A set number that isn't there, and a set deleted twice.
         app.run(Command::OpenTabSet(7));
@@ -4131,6 +4135,20 @@ mod tests {
         app.run(Command::DeleteTabSet(0));
         assert!(app.settings.tab_sets.is_empty());
         assert_eq!(app.tabs.len(), 3);
+    }
+
+    /// A set whose pinned tab comes after an unpinned one (a hand-edited settings file): the pinned
+    /// tab moves left as it opens, and the set's first tab is still the one shown.
+    #[test]
+    fn a_tab_set_with_a_pinned_tab_last_shows_its_first_tab() {
+        let mut app = with_tabs(&["C:\\a"]);
+        let saved = |path: &str, pinned: bool| SavedTab { path: path.into(), sort_column: 0, sort_descending: false, view: None, pinned, back: Vec::new(), forward: Vec::new(), group: Default::default() };
+        app.settings.tab_sets.push(settings::TabSet { name: "Mixed".into(), tabs: vec![saved("C:\\first", false), saved("C:\\pinned", true)] });
+        let before = app.tabs.len();
+        app.run(Command::OpenTabSet(0));
+        assert_eq!(app.tabs.len(), before + 2);
+        assert!(app.tabs[0].pinned, "pinned tabs at the left");
+        assert_eq!(app.tab().path, "C:\\first", "the set's first tab is shown");
     }
 
     #[test]
