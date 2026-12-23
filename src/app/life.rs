@@ -60,7 +60,7 @@ impl AppState {
             let at_pinned = opened.and_then(|dir| self.tabs.iter().position(|t| crate::fileops::same_path(&t.path, dir)));
             let (fresh, active) = match at_pinned {
                 Some(i) => (Vec::new(), i),
-                None => settings::initial_tabs(&self.settings, opened, &self.settings.home_place()),
+                None => settings::opening_tabs(&self.settings, opened),
             };
             for saved in fresh.iter().filter(|t| !t.pinned) {
                 let mut tab = self.make_tab(saved.path.clone());

@@ -1739,6 +1739,12 @@ pub fn dark_for(mode: ThemeMode) -> bool {
     }
 }
 
+/// [`initial_tabs`] with the user folder (C:\Users\name) as "User folder": that's what the
+/// Startup row names, whatever the Home button opens.
+pub fn opening_tabs(s: &Settings, opened: Option<&str>) -> (Vec<SavedTab>, usize) {
+    initial_tabs(s, opened, &crate::shell::home())
+}
+
 /// The tabs to open at start and which one is active, from "When Glint starts, open" and the folder
 /// given on the command line (if any). A folder from outside opens on its own,
 /// except with "Tabs from last time", where last time's tabs come back too (like a browser), so
@@ -2268,6 +2274,15 @@ mod tests {
         let mut bytes = vec![0xFF, 0xFE];
         bytes.extend("{\"ShowHidden\": true}".encode_utf16().flat_map(|u| u.to_le_bytes()));
         assert!(matches!(parse(&decode(&bytes)), Parsed::Good(s) if s.show_hidden));
+    }
+
+    #[test]
+    fn user_folder_at_start_is_the_user_folder_whatever_home_opens() {
+        let s = Settings::default();
+        assert_eq!((s.startup, s.home), (Startup::Home, HomePage::Page));
+        let (tabs, _) = opening_tabs(&s, None);
+        assert_eq!(tabs[0].path, crate::shell::home());
+        assert_ne!(tabs[0].path, crate::recent::LOCATION);
     }
 
     #[test]
