@@ -295,6 +295,12 @@ impl Toolbar {
         if was_hidden { Effect::Redraw } else { Effect::None }
     }
 
+    /// After the search bar got the keyboard for a search picked elsewhere (the command box's
+    /// "Search for … here"): the cursor at the end of its text, so more words add to it.
+    pub fn filter_caret_to_end(&self) {
+        self.filter_box.caret_to_end();
+    }
+
     /// Back from typing to the steps. `focus_back`: give the keyboard back to the window (after
     /// Enter / Esc; not when the focus already went somewhere else).
     fn hide_path_box(&mut self, ctx: &Ctx, focus_back: bool) {

@@ -539,6 +539,15 @@ impl TextBox {
         }
     }
 
+    /// The cursor after the last character, nothing selected: what's typed next adds to the text.
+    pub fn caret_to_end(&self) {
+        // SAFETY: plain messages to our own child.
+        unsafe {
+            let len = GetWindowTextLengthW(self.hwnd).max(0) as usize;
+            SendMessageW(self.hwnd, EM_SETSEL, Some(WPARAM(len)), Some(LPARAM(len as isize)));
+        }
+    }
+
     /// Selects characters `start..end`, counted in UTF-16 units (a file name without its extension).
     pub fn select_range(&self, start: usize, end: usize) {
         // SAFETY: plain message to our own child.

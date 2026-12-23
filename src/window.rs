@@ -1500,6 +1500,8 @@ impl Window {
                 let now = self.now();
                 self.toolbar.tick(now, &mut self.app);
                 self.apply(Part::List, Effect::Command(Command::FocusFilter));
+                // (FocusFilter selects all of it, for Ctrl+F; here more words add to it.)
+                self.toolbar.filter_caret_to_end();
             }
         }
         self.invalidate();
