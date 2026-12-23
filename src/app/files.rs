@@ -58,11 +58,19 @@ pub(super) struct AfterJob {
     history: Option<(bool, crate::undo::Step)>,
     /// A delete for good: what it deletes, whose colour tags go once it's done (tags.rs).
     deleted: Vec<String>,
+    /// The undo list's [`crate::undo::History::changes`] when the job started (set by
+    /// `start_job`): a Ctrl+Z pressed while it ran keeps its redo.
+    history_at: u64,
 }
 
 impl AfterJob {
     pub(super) fn new(tab_id: u64) -> AfterJob {
-        AfterJob { tab_id, select_next: None, renamed_from: None, history: None, deleted: Vec::new() }
+        AfterJob { tab_id, select_next: None, renamed_from: None, history: None, deleted: Vec::new(), history_at: 0 }
+    }
+
+    /// The job starts now (see `history_at`).
+    pub(super) fn starting(self, history: &crate::undo::History) -> AfterJob {
+        AfterJob { history_at: history.changes(), ..self }
     }
 }
 
@@ -664,6 +672,7 @@ impl AppState {
     }
 
     pub(super) fn start_job(&mut self, job: Job, after: AfterJob) -> bool {
+        let after = after.starting(&self.history);
         let (tx, hwnd) = (self.tx.clone(), self.hwnd.clone());
         let started = fileops::start(job, move |outcome| {
             if tx.send(Loaded::FileOp { after, outcome }).is_ok() {
@@ -733,7 +742,7 @@ impl AppState {
                     if let crate::undo::Step::Recycled { paths } = &step {
                         binned = Some(format!("{} moved to the Recycle Bin.", items_text(paths)));
                     }
-                    self.history.done(step);
+                    self.history.done_since(step, after.history_at);
                 }
             }
             Some((redo, step)) if outcome.ok => {

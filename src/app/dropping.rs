@@ -56,6 +56,7 @@ impl AppState {
 
     /// Like `start_job`, but also tells `signal` when the job is done.
     fn start_drop_job(&mut self, job: Job, after: AfterJob, signal: Option<Signal>) -> bool {
+        let after = after.starting(&self.history);
         let (tx, hwnd) = (self.tx.clone(), self.hwnd.clone());
         let started = fileops::start(job, move |outcome| {
             let ok = outcome.ok;

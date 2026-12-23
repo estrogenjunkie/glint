@@ -149,6 +149,8 @@ pub struct History {
     pub busy: bool,
     /// Goes up whenever either list changes ([`History::changes`]).
     changes: u64,
+    /// `changes` when a step last went on the redo list ([`History::done_since`]).
+    turned: u64,
 }
 
 impl History {
@@ -175,9 +177,21 @@ impl History {
         self.redo.pop()
     }
 
+    /// A job that started when [`History::changes`] was `started` is done. If a Ctrl+Z went while
+    /// it ran (a long paste), what was undone meanwhile stays on the redo list:
+    /// the job was asked for before that, not instead of it. Otherwise as [`History::done`].
+    pub fn done_since(&mut self, step: Step, started: u64) {
+        if self.turned > started {
+            self.redone(step);
+        } else {
+            self.done(step);
+        }
+    }
+
     /// Ctrl+Z worked: Ctrl+Y can do it again.
     pub fn undone(&mut self, step: Step) {
         self.changes += 1;
+        self.turned = self.changes;
         self.redo.push(step);
     }
 
@@ -358,6 +372,51 @@ mod tests {
         assert!(h.can_redo());
         h.done(step(99));
         assert!(!h.can_redo(), "a new action ends what could be redone");
+    }
+
+    /// A rename, then a long paste starts; Ctrl+Z (of the rename) while it copies; the paste ends:
+    /// Ctrl+Y can still redo the rename.
+    #[test]
+    fn a_job_that_ends_after_an_undo_keeps_the_redo() {
+        let mut h = History::default();
+        let rename = Step::Renamed { dir: "C:\\x".into(), from: "x.txt".into(), to: "y.txt".into() };
+        h.done(rename.clone());
+        let started = h.changes();
+        let s = h.take_undo().unwrap();
+        h.undone(s);
+        let paste = Step::Made { paths: vec!["C:\\x\\big".into()], what: "copy" };
+        h.done_since(paste.clone(), started);
+        assert_eq!(h.next_undo(), Some(&paste));
+        assert_eq!(h.take_redo(), Some(rename.clone()), "the undone rename can still be redone");
+        // A job started after the undo is a new action as usual: redo goes.
+        h.undone(rename);
+        let started = h.changes();
+        h.done_since(paste, started);
+        assert!(!h.can_redo());
+    }
+
+    /// Ctrl+Z with nothing to undo (or one asked about and answered No) while a long paste runs:
+    /// nothing went on the redo list meanwhile, so the paste ends what could be redone before it,
+    /// as any new action does.
+    #[test]
+    fn a_ctrl_z_that_undid_nothing_doesnt_keep_the_old_redo() {
+        let mut h = History::default();
+        let rename = Step::Renamed { dir: "C:\\x".into(), from: "x.txt".into(), to: "y.txt".into() };
+        h.done(rename.clone());
+        let s = h.take_undo().unwrap();
+        h.undone(s);
+        let paste = Step::Made { paths: vec!["C:\\x\\big".into()], what: "copy" };
+        let started = h.changes();
+        assert!(h.take_undo().is_none(), "nothing to undo");
+        h.done_since(paste.clone(), started);
+        assert!(!h.can_redo(), "the rename was undone before the paste was asked for");
+        // Asked about and answered No: the step goes back, nothing was undone.
+        h.undone(rename);
+        let started = h.changes();
+        let s = h.take_undo().unwrap();
+        h.redone(s);
+        h.done_since(paste, started);
+        assert!(!h.can_redo());
     }
 
     #[test]
