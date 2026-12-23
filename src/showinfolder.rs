@@ -60,17 +60,36 @@ const WAIT: Duration = Duration::from_secs(5);
 const READY_WAIT: Duration = Duration::from_millis(1000);
 /// How long to look for the main Glint's door with the file to select (it may be starting).
 const SEND_WAIT: Duration = Duration::from_secs(10);
-/// The stand-in window's "Windows asked for a file" message (the file is in `ASKED`).
+/// The stand-in window's "Windows asked for a file" message (the files are in `ASKED`).
 const WM_ASKED: u32 = WM_APP + 1;
 const TIMER: usize = 1;
+/// After a question, the stand-in waits this long for more (a program that selects several files
+/// asks once for each), then hands them all over.
+const MORE_WAIT: Duration = Duration::from_millis(300);
+const MORE_TIMER: usize = 2;
 
-/// The file Windows asked the stand-in to select. (Windows may call from a thread of its own.)
-static ASKED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The files Windows asked the stand-in to select, in order. (Windows may call from a thread of
+/// its own.)
+static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// The stand-in, while it waits on its thread.
 pub struct StandIn {
     thread: JoinHandle<()>,
-    window: isize,
+    /// Its window (None while Windows hasn't let it in yet: `ready` brings it).
+    window: Option<isize>,
+    ready: Option<mpsc::Receiver<Option<isize>>>,
+}
+
+/// The names Windows asked for, as one `Target::select` (several joined by
+/// [`crate::life::SELECT_SEP`], which no Windows file name has). None for none.
+fn selection(names: Vec<String>) -> Option<String> {
+    let mut unique: Vec<String> = Vec::new();
+    for n in names {
+        if !unique.iter().any(|u| u.eq_ignore_ascii_case(&n)) {
+            unique.push(n);
+        }
+    }
+    (!unique.is_empty()).then(|| unique.join(&crate::life::SELECT_SEP.to_string()))
 }
 
 impl StandIn {
@@ -83,9 +102,13 @@ impl StandIn {
 
     /// The stand-in goes now (this glint.exe opens a window of its own: no main Glint to tell).
     pub fn cancel(self) {
-        // SAFETY: a post to a window of ours (fails harmlessly if it's gone already).
-        unsafe {
-            let _ = PostMessageW(Some(HWND(self.window as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+        // (Not in Windows' list yet: its window comes when it is, or it has ended.)
+        let window = self.window.or_else(|| self.ready.as_ref().and_then(|r| r.recv_timeout(WAIT).ok().flatten()));
+        if let Some(window) = window {
+            // SAFETY: a post to a window of ours (fails harmlessly if it's gone already).
+            unsafe {
+                let _ = PostMessageW(Some(HWND(window as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
         }
         let _ = self.thread.join();
     }
@@ -114,16 +137,17 @@ fn start_with(target: &Target, deliver: impl FnOnce(Target) + Send + 'static) ->
         .spawn(move || run(&dir, &ready_tx, deliver))
         .ok()?;
     match ready_rx.recv_timeout(READY_WAIT) {
-        Ok(Some(window)) => Some(StandIn { thread, window }),
+        Ok(Some(window)) => Some(StandIn { thread, window: Some(window), ready: None }),
         // It couldn't get in the list (no Explorer running, say): it has ended already.
         Ok(None) => {
             let _ = thread.join();
             None
         }
-        // Slow to get in: let it carry on by itself; the folder doesn't wait for it.
+        // Slow to get in: it carries on by itself and the folder doesn't wait for it - but this
+        // glint.exe still waits for it before it ends (`wait`), or the stand-in would go with it.
         Err(_) => {
             log::line("show in folder: Windows was slow to take the stand-in");
-            None
+            Some(StandIn { thread, window: None, ready: Some(ready_rx) })
         }
     }
 }
@@ -146,9 +170,9 @@ fn run(dir: &str, ready: &mpsc::Sender<Option<isize>>, deliver: impl FnOnce(Targ
     let _ = ready.send(listed.as_ref().map(|_| window.map_or(0, |w| w.0 as isize)));
     if let (Some(w), Some(list)) = (window, listed) {
         pump(w);
-        if let Some(name) = ASKED.lock().ok().and_then(|mut a| a.take()) {
-            log::line(&format!("show in folder: Windows asked for {name:?} in {dir:?} after {} ms", started.elapsed().as_millis()));
-            deliver(Target { folder: dir.to_string(), select: Some(name) });
+        if let Some(names) = ASKED.lock().ok().and_then(|mut a| selection(std::mem::take(&mut *a))) {
+            log::line(&format!("show in folder: Windows asked for {names:?} in {dir:?} after {} ms", started.elapsed().as_millis()));
+            deliver(Target { folder: dir.to_string(), select: Some(names) });
         }
         drop(list);
     }
@@ -215,18 +239,27 @@ fn pump(hwnd: HWND) {
             DispatchMessageW(&msg);
         }
         let _ = KillTimer(Some(hwnd), TIMER);
+        let _ = KillTimer(Some(hwnd), MORE_TIMER);
     }
 }
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
-        // Asked, out of time, or told to go: the loop ends (the window goes after it).
-        WM_ASKED | WM_CLOSE => {
+        // Asked: a moment more for further files (each question starts the moment again).
+        WM_ASKED => {
+            // SAFETY: a timer on our own window.
+            unsafe {
+                let _ = SetTimer(Some(hwnd), MORE_TIMER, MORE_WAIT.as_millis() as u32, None);
+            }
+            LRESULT(0)
+        }
+        // Out of time, no more questions, or told to go: the loop ends (the window goes after it).
+        WM_CLOSE => {
             // SAFETY: ends this thread's message loop.
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
-        WM_TIMER if wparam.0 == TIMER => {
+        WM_TIMER if wparam.0 == TIMER || wparam.0 == MORE_TIMER => {
             // SAFETY: as above.
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
@@ -384,7 +417,7 @@ impl IShellView_Impl for StandInView_Impl {
         }
         if let Some(name) = child_name(self.folder.0, item) {
             if let Ok(mut a) = ASKED.lock() {
-                *a = Some(name);
+                a.push(name);
             }
             // The main Glint is told from the message loop, not from inside Windows' call (the
             // program asking waits on it).
@@ -681,6 +714,38 @@ mod tests {
             assert_eq!(got, Target { folder, select: Some(name.to_string()) });
             stand_in.wait();
         }
+        // Several files at once (a download manager's "show in folder"): all of them reach Glint.
+        let folder = dir.to_string_lossy().into_owned();
+        let (tx, rx) = mpsc::channel();
+        let stand_in = start_with(&Target { folder: folder.clone(), select: None }, move |t| tx.send(t).unwrap()).expect("the stand-in");
+        // SAFETY: as above.
+        unsafe {
+            let dir_w = wide(&folder);
+            let folder_pidl = ILCreateFromPathW(PCWSTR(dir_w.as_ptr()));
+            let files: Vec<_> = names.iter().map(|n| ILCreateFromPathW(PCWSTR(wide(&dir.join(n).to_string_lossy()).as_ptr()))).collect();
+            assert!(!folder_pidl.is_null() && files.iter().all(|f| !f.is_null()));
+            let children: Vec<*const ITEMIDLIST> = files.iter().map(|&f| ILFindLastID(f) as *const ITEMIDLIST).collect();
+            let result = SHOpenFolderAndSelectItems(folder_pidl, Some(&children), 0);
+            ILFree(Some(folder_pidl));
+            for f in files {
+                ILFree(Some(f));
+            }
+            assert!(result.is_ok(), "SHOpenFolderAndSelectItems: {result:?}");
+        }
+        let got = rx.recv_timeout(Duration::from_secs(5)).expect("Windows asked for the files");
+        let mut picked: Vec<String> = got.select.unwrap_or_default().split(crate::life::SELECT_SEP).map(str::to_string).collect();
+        picked.sort();
+        let mut want: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        want.sort();
+        assert_eq!(picked, want);
+        stand_in.wait();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn several_names_asked_become_one_selection() {
+        assert_eq!(selection(Vec::new()), None);
+        assert_eq!(selection(vec!["a.txt".into()]).as_deref(), Some("a.txt"));
+        assert_eq!(selection(vec!["a.txt".into(), "B.txt".into(), "A.TXT".into()]).as_deref(), Some("a.txt|B.txt"));
     }
 }

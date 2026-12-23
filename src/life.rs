@@ -187,8 +187,12 @@ impl Switches {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Target {
     pub folder: String,
+    /// A file in it to select - or several, joined by SELECT_SEP ("Show in folder" for several).
     pub select: Option<String>,
 }
+
+/// Joins several names in `Target::select`: "|", which no Windows file name has.
+pub const SELECT_SEP: char = '|';
 
 /// What a folder argument means: relative paths ("glint ." in a terminal) are taken from `cwd`, and
 /// a file opens its folder with the file selected - but a zip or 7z file opens like a folder (they

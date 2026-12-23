@@ -2906,12 +2906,21 @@ pub(crate) fn apply_listing(t: &mut Tab, folder: Folder) {
         t.focus = find(&name);
         t.anchor = t.focus;
     }
-    if let Some(name) = t.select_after_load.take() {
-        if let Some(i) = find(&name) {
-            t.selected[i] = true;
-            t.focus = Some(i);
-            t.anchor = Some(i);
-            t.reveal_focus = true;
+    if let Some(names) = t.select_after_load.take() {
+        // (Several, from "Show in folder" for several files: each is selected, the first focused.)
+        let mut first = true;
+        // (A whole name that is there is one name, "|" and all: an item in a zip made elsewhere.)
+        let several: Vec<&str> = if find(&names).is_some() { vec![names.as_str()] } else { names.split(crate::life::SELECT_SEP).collect() };
+        for name in several {
+            if let Some(i) = find(name) {
+                t.selected[i] = true;
+                if first {
+                    t.focus = Some(i);
+                    t.anchor = Some(i);
+                    t.reveal_focus = true;
+                    first = false;
+                }
+            }
         }
     }
     // After a paste, rename or delete: the new items (app/files.rs).
@@ -4151,6 +4160,19 @@ mod tests {
         assert_eq!(app.tab().path, "C:\\first", "the set's first tab is shown");
     }
 
+    /// A name with "|" in it (an item inside a zip made elsewhere) is found again after going up,
+    /// not taken for two names.
+    #[test]
+    fn a_name_with_a_bar_is_selected_after_loading() {
+        let mut app = AppState::for_tests(Settings::default());
+        let entry = |n: &str| folder::Entry { name: n.into(), lower: n.to_lowercase(), kind: folder::EntryKind::File, size: 1, modified: 0, created: 0, attributes: 0, ext: folder::extension(n), type_name: std::sync::Arc::from("File"), target: None, free: 0 };
+        let t = &mut app.tabs[0];
+        t.select_after_load = Some("a|b.txt".into());
+        apply_listing(t, Folder { path: "C:\\in.zip".into(), entries: vec![entry("a"), entry("a|b.txt"), entry("b.txt")], ..Default::default() });
+        let picked: Vec<&str> = t.folder.entries.iter().enumerate().filter(|(i, _)| t.selected[*i]).map(|(_, e)| e.name.as_str()).collect();
+        assert_eq!(picked, ["a|b.txt"]);
+    }
+
     #[test]
     fn a_huge_tab_set_of_folders_that_are_gone_opens_without_reading_them_all() {
         let mut app = with_tabs(&[]);
@@ -4165,6 +4187,21 @@ mod tests {
         app.settings.tab_sets.push(settings::TabSet { name: "Empty".into(), tabs: Vec::new() });
         app.run(Command::OpenTabSet(1));
         assert_eq!((app.tabs.len(), app.active), (301, 1));
+    }
+
+    /// "Show in folder" for several files selects each of them once the folder is read.
+    #[test]
+    fn several_files_to_select_after_loading_are_all_selected() {
+        let mut app = AppState::for_tests(Settings::default());
+        let entry = |n: &str| folder::Entry { name: n.into(), lower: n.to_lowercase(), kind: folder::EntryKind::File, size: 1, modified: 0, created: 0, attributes: 0, ext: folder::extension(n), type_name: std::sync::Arc::from("File"), target: None, free: 0 };
+        let t = &mut app.tabs[0];
+        t.select_after_load = Some(format!("two.txt{}three.txt", crate::life::SELECT_SEP));
+        apply_listing(t, Folder { path: "C:\\multi".into(), entries: vec![entry("one.txt"), entry("three.txt"), entry("two.txt")], ..Default::default() });
+        let picked: Vec<&str> = t.folder.entries.iter().enumerate().filter(|(i, _)| t.selected[*i]).map(|(_, e)| e.name.as_str()).collect();
+        let mut picked = picked;
+        picked.sort();
+        assert_eq!(picked, ["three.txt", "two.txt"]);
+        assert_eq!(t.focus.map(|i| t.folder.entries[i].name.as_str()), Some("two.txt"), "the first named is focused");
     }
 
     #[test]
