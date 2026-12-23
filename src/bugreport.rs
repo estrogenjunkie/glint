@@ -106,11 +106,19 @@ pub fn errors_in(log: &str) -> (usize, Option<String>) {
     let starts: Vec<&str> = log
         .lines()
         .filter(|l| {
+            // "YYYY-MM-DD HH:MM:SS", every byte checked (so the slices below fall on characters).
             let b = l.as_bytes();
-            b.len() > 19 && b[4] == b'-' && b[7] == b'-' && b[10] == b' ' && b[13] == b':' && b[..4].iter().all(u8::is_ascii_digit) && l[19..].trim_start().starts_with("Glint")
+            b.len() > 19
+                && b[..19].iter().enumerate().all(|(i, c)| match i {
+                    4 | 7 => *c == b'-',
+                    10 => *c == b' ',
+                    13 | 16 => *c == b':',
+                    _ => c.is_ascii_digit(),
+                })
+                && l.get(19..).is_some_and(|rest| rest.trim_start().starts_with("Glint"))
         })
         .collect();
-    (starts.len(), starts.last().map(|l| l[..16].to_string()))
+    (starts.len(), starts.last().and_then(|l| l.get(..16)).map(str::to_string))
 }
 
 /// "Windows 11 24H2 (build 26100.2314)". Windows 11 still calls itself 10 in places, so the build
@@ -177,6 +185,13 @@ mod tests {
 
     fn values(json: &str) -> Map<String, Value> {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn error_lines_with_other_characters_never_crash_the_count() {
+        // (Made-up lines: multi-byte characters where the time would be.)
+        let log = "2026-12-01 10:\u{20ac}\u{20ac} Glint test\n2026-12-01 10:30:00  Glint 1.0\n2026-12-0\u{e9} 10:30:00  Glint\n2026-12-02 11:\u{e9}5:00  Glint x\n";
+        assert_eq!(errors_in(log), (1, Some("2026-12-01 10:30".to_string())));
     }
 
     #[test]
