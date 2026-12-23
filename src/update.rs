@@ -2053,7 +2053,10 @@ fn is_old_exe(ours: &Path) -> bool {
 pub fn previous_exe(ours: &Path) -> Option<PathBuf> {
     let stem = ours.file_stem()?.to_string_lossy().into_owned();
     let old = ours.with_file_name(format!("{stem}.old.exe"));
-    (old.is_file() && !old.as_os_str().eq_ignore_ascii_case(ours.as_os_str())).then_some(old)
+    // The note an update leaves names the version it put in place: a Glint of another version is
+    // the one from before itself (a quiet update renamed it while it ran), so it has none to offer.
+    let note_names_another = std::fs::read_to_string(keep_note(ours)).ok().and_then(|t| t.lines().next().map(|l| l.trim().to_string())).is_some_and(|v| !v.is_empty() && v != ours_version());
+    (old.is_file() && !old.as_os_str().eq_ignore_ascii_case(ours.as_os_str()) && !note_names_another).then_some(old)
 }
 
 /// The files next to `ours` that an update leaves: "<name>.old.exe", "<name>.old2.exe"... and
@@ -2752,6 +2755,26 @@ mod tests {
         assert!(give_up(min(25), min(3), DOWNLOAD_LIMIT, Some(DOWNLOAD_STALL)).is_some(), "nothing for 3 minutes");
         assert!(give_up(min(2), Duration::ZERO, CHECK_LIMIT, None).is_some(), "a check still has its minute");
         assert!(DOWNLOAD_LIMIT >= min(60));
+    }
+
+    #[test]
+    fn the_crash_message_offers_the_old_glint_only_to_the_new_one() {
+        let dir = std::env::temp_dir().join(format!("glint-previous-exe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ours = dir.join("Glint.exe");
+        std::fs::write(&ours, b"exe").unwrap();
+        std::fs::write(dir.join("Glint.old.exe"), b"old exe").unwrap();
+        // No note: as before.
+        assert_eq!(previous_exe(&ours), Some(dir.join("Glint.old.exe")));
+        // The note names this version: this is the new one, the old one is the way back.
+        std::fs::write(keep_note(&ours), format!("{}\r\n", ours_version())).unwrap();
+        assert_eq!(previous_exe(&ours), Some(dir.join("Glint.old.exe")));
+        // It names another (a quiet update put it in place while this one kept running, renamed to
+        // Glint.old.exe): this is the old one, and has nothing to point at.
+        std::fs::write(keep_note(&ours), "999.0.0\r\n").unwrap();
+        assert_eq!(previous_exe(&ours), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
