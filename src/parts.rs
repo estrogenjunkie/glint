@@ -485,10 +485,16 @@ impl Parts {
 pub fn read(own: &HashMap<String, (String, usize)>, base: &HashMap<String, String>, notes: &mut Vec<Note>) -> Parts {
     let mut parts = Parts::default();
     for (i, s) in SPECS.iter().enumerate() {
-        let theirs = base.get(s.key).and_then(|v| value(s, v).ok());
+        let theirs = base.get(s.key).and_then(|v| value(s, v).ok()).map(|(x, _)| x);
         parts.v[i] = match own.get(s.key) {
             Some((v, line)) => match value(s, v) {
-                Ok(x) => x,
+                Ok((x, said)) => {
+                    // A number past either end: kept to that end, and said.
+                    if let Some(text) = said {
+                        notes.push(Note { line: *line, text });
+                    }
+                    x
+                }
                 Err(why) => {
                     notes.push(Note { line: *line, text: why });
                     theirs.flatten()
@@ -501,23 +507,32 @@ pub fn read(own: &HashMap<String, (String, usize)>, base: &HashMap<String, Strin
 }
 
 /// What `v` means for setting `s`: its number (a word's place, a flag's 0 or 1), None for "auto",
-/// or why it can't be. A number past either end is kept to it, and that is said too.
-fn value(s: &Spec, v: &str) -> Result<Option<f32>, String> {
+/// or why it can't be. A number past either end is kept to it, and that is said too (the second
+/// part). A size may be written in pixels ("40" or "40px") or points ("30pt"), as the core sizes.
+fn value(s: &Spec, v: &str) -> Result<(Option<f32>, Option<String>), String> {
     let w = crate::skin::normalize_word(v);
     match s.kind {
         Kind::Num { min, max, auto, .. } => {
             if auto && (w == "auto" || w.is_empty()) {
-                return Ok(None);
+                return Ok((None, None));
             }
-            let x = v.trim().trim_end_matches("px").trim().parse::<f32>().ok().filter(|x| x.is_finite());
+            let t = v.trim().to_lowercase();
+            let (num, factor) = match t.strip_suffix("pt") {
+                Some(n) => (n, 96.0 / 72.0),
+                None => (t.strip_suffix("px").unwrap_or(&t), 1.0),
+            };
+            let x = num.trim().parse::<f32>().ok().filter(|x| x.is_finite()).map(|x| x * factor);
             match x {
-                Some(x) if (min..=max).contains(&x) => Ok(Some(x)),
-                Some(_) => Err(format!("{} goes from {} to {}.", s.key, show(min), show(max))),
+                Some(x) if (min..=max).contains(&x) => Ok((Some(x), None)),
+                Some(x) => {
+                    let kept = x.clamp(min, max);
+                    Ok((Some(kept), Some(format!("{} goes from {} to {}. Using {}.", s.key, show(min), show(max), show(kept)))))
+                }
                 None => Err(format!("{} is a number from {} to {} (not \u{201c}{}\u{201d}).", s.key, show(min), show(max), v.trim())),
             }
         }
         Kind::Words { words, .. } => match words.iter().position(|(word, _)| *word == w) {
-            Some(i) => Ok(Some(i as f32)),
+            Some(i) => Ok((Some(i as f32), None)),
             None => {
                 let all: Vec<&str> = words.iter().map(|(word, _)| *word).collect();
                 let list = match all.split_last() {
@@ -528,8 +543,8 @@ fn value(s: &Spec, v: &str) -> Result<Option<f32>, String> {
             }
         },
         Kind::Flag { .. } => match w.as_str() {
-            "true" | "yes" | "on" | "1" => Ok(Some(1.0)),
-            "false" | "no" | "off" | "0" => Ok(Some(0.0)),
+            "true" | "yes" | "on" | "1" => Ok((Some(1.0), None)),
+            "false" | "no" | "off" | "0" => Ok((Some(0.0), None)),
             _ => Err(format!("{} is true or false (not \u{201c}{}\u{201d}).", s.key, v.trim())),
         },
     }
@@ -571,6 +586,22 @@ mod tests {
         }
     }
 
+    /// A part's number past either end is kept to that end ("Using 64."), as the core sizes are,
+    /// and points are taken as they are there.
+    #[test]
+    fn a_part_number_past_the_end_is_kept_to_it() {
+        let own: HashMap<String, (String, usize)> = [("title-bar-height".to_string(), ("80".to_string(), 2))].into();
+        let mut notes = Vec::new();
+        let p = read(&own, &HashMap::new(), &mut notes);
+        assert_eq!(p.num(P::TitleH), 64.0);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].text, "title-bar-height goes from 28 to 64. Using 64.");
+        let own: HashMap<String, (String, usize)> = [("title-bar-height".to_string(), ("30pt".to_string(), 2))].into();
+        let mut notes = Vec::new();
+        assert_eq!(read(&own, &HashMap::new(), &mut notes).num(P::TitleH), 40.0);
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
     #[test]
     fn a_skin_sets_them_and_wrong_values_are_said() {
         let own: HashMap<String, (String, usize)> = [
@@ -592,8 +623,10 @@ mod tests {
         assert_eq!(p.select_look(), SelectLook::Rounded);
         assert!(p.on(P::TabBold));
         assert_eq!(p.get(P::Gap), None);
-        // Past the end: the base's.
-        assert_eq!(p.num(P::MenuRowH), 24.0);
+        // Past the end: kept to that end, and said.
+        let Kind::Num { max, .. } = SPECS[P::MenuRowH as usize].kind else { panic!() };
+        assert_eq!(p.num(P::MenuRowH), max);
+        assert!(notes.iter().any(|n| n.line == 5 && n.text.ends_with(&format!("Using {}.", show(max)))), "{notes:?}");
         assert_eq!(p.list_rows(), ListRows::Nothing);
         assert_eq!(notes.len(), 2, "{notes:?}");
         assert!(notes.iter().any(|n| n.line == 6 && n.text.contains("nothing, lines or stripes")));
