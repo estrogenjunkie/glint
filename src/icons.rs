@@ -31,7 +31,7 @@ use windows::Win32::Graphics::Imaging::{
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
 };
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES};
-use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{CoCreateInstance, CoGetApartmentType, CoTaskMemFree, APTTYPEQUALIFIER_IMPLICIT_MTA, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     SHGetFileInfoW, SHGetStockIconInfo, SHParseDisplayName, SHFILEINFOW, SHGFI_FLAGS, SHGFI_ICON, SHGFI_PIDL, SHGFI_SMALLICON,
@@ -120,8 +120,12 @@ impl Default for Icons {
 impl Icons {
     /// Needs COM on this thread (main.rs starts it before anything else).
     pub fn new() -> Icons {
+        // Only on a thread that started COM itself (the UI thread does, in main.rs). On one that
+        // didn't, the factory would come from Windows' implicit MTA, which shell calls on other
+        // threads start and end for a moment: it goes away under the factory, and letting go of
+        // the factory later is an access violation.
         // SAFETY: plain COM object creation; the factory is free-threaded and owned by us.
-        let wic = unsafe { CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok();
+        let wic = com_started_here().then(|| unsafe { CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok()).flatten();
         Icons {
             inner: RefCell::new(Inner {
                 wic,
@@ -594,6 +598,14 @@ fn shell_icon(path: &str, attrs: FILE_FLAGS_AND_ATTRIBUTES, made_up: bool, large
     (ok != 0 && !info.hIcon.is_invalid()).then_some(info.hIcon)
 }
 
+/// Whether this thread started COM itself (not just borrowing Windows' implicit MTA, which can
+/// end at any moment).
+fn com_started_here() -> bool {
+    let (mut kind, mut qualifier) = (Default::default(), Default::default());
+    // SAFETY: two out-values on the stack.
+    unsafe { CoGetApartmentType(&mut kind, &mut qualifier) }.is_ok() && qualifier != APTTYPEQUALIFIER_IMPLICIT_MTA
+}
+
 /// HICON -> premultiplied-BGRA WIC bitmap that owns its pixels.
 fn to_wic(wic: &IWICImagingFactory, icon: HICON) -> Option<IWICBitmap> {
     // SAFETY: `icon` is a valid icon handle; every WIC object is owned and released by its wrapper.
@@ -692,6 +704,20 @@ pub fn type_name(ext: &str, is_dir: bool) -> Arc<str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A thread that never started COM must not take a WIC factory from Windows' implicit MTA
+    /// (one that shell calls on another thread start and end for a moment): that MTA goes away
+    /// under the factory, and letting go of it later crashed the test run (access violation).
+    #[test]
+    fn no_wic_factory_on_a_thread_without_com_even_while_an_mta_is_up() {
+        use windows::Win32::System::Com::{CoDecrementMTAUsage, CoIncrementMTAUsage};
+        // SAFETY: an MTA kept up for the length of this test, let go below.
+        let cookie = unsafe { CoIncrementMTAUsage() }.expect("an MTA");
+        let wic = std::thread::spawn(|| Icons::new().inner.borrow().wic.is_some()).join().unwrap();
+        // SAFETY: the cookie from above, once.
+        let _ = unsafe { CoDecrementMTAUsage(cookie) };
+        assert!(!wic, "a factory from the implicit MTA");
+    }
 
     #[test]
     fn own_icons_are_looked_up_again_when_the_file_changes() {
