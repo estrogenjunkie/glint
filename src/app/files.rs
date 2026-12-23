@@ -621,7 +621,15 @@ impl AppState {
             _ => None,
         };
         let kept = step.clone();
+        // A new folder with things put in it since (or a new text file written in): they'd go to
+        // the Recycle Bin with it, so it's asked first. No puts the step back.
+        let grown = if redo { None } else { step.grown_since_made() };
         let after = AfterJob { renamed_from, history: Some((redo, step)), ..AfterJob::new(self.tab().id) };
+        if let Some(name) = grown {
+            let what = if matches!(kept, crate::undo::Step::Made { what: "new folder", .. }) { "Things were put in it since it was made. They go to the Recycle Bin with it." } else { "It was written in since it was made. It goes to the Recycle Bin as it is now." };
+            self.ask(format!("Move \u{201c}{name}\u{201d} to the Recycle Bin?"), what.into(), "DELETE", job, after);
+            return;
+        }
         self.history.busy = self.start_job(job, after);
         // Not started: the step goes back where it was (the next Ctrl+Z mustn't skip it).
         if !self.history.busy {
@@ -637,8 +645,21 @@ impl AppState {
     /// The person answered the question (ask.rs): yes does what was asked about.
     pub fn answer(&mut self, yes: bool) {
         let Some(q) = self.question.take() else { return };
+        let history = q.after.history.clone();
         if yes {
-            self.start_job(q.job, q.after);
+            let started = self.start_job(q.job, q.after);
+            if history.is_some() {
+                self.history.busy = started;
+            }
+            if started {
+                return;
+            }
+        }
+        // A Ctrl+Z or Ctrl+Y that was asked about and not done: its step goes back on its list.
+        match history {
+            Some((true, step)) => self.history.undone(step),
+            Some((false, step)) => self.history.redone(step),
+            None => {}
         }
     }
 
@@ -1429,6 +1450,30 @@ mod tests {
         a.run(Command::Undo);
         finish_job(&mut a);
         assert!(fileops::exists(&s.at("1.txt")) && !fileops::exists(&s.at("2.txt")));
+    }
+
+    /// Ctrl+Shift+N, then files put in the new folder from elsewhere: Ctrl+Z asks before it sends
+    /// them to the Recycle Bin with it, and No leaves it all as it is (still there to undo).
+    #[test]
+    fn undo_of_a_new_folder_that_isnt_empty_any_more_asks_first() {
+        use crate::ui::Command;
+        use crate::undo::Step;
+        let s = Scratch::new("undo-new");
+        let work = s.at("Work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(join(&work, "notes-test.txt"), "mine").unwrap();
+        let mut a = AppState::for_tests(crate::settings::Settings::default());
+        a.hidden = true; // (no folder watch in a test)
+        let made = Step::Made { paths: vec![work.clone()], what: "new folder" };
+        a.history.done(made.clone());
+        a.run(Command::Undo);
+        let q = a.question.as_ref().expect("asked first");
+        assert_eq!(q.title, "Move \u{201c}Work\u{201d} to the Recycle Bin?");
+        assert!(!a.history.busy);
+        a.answer(false);
+        assert!(fileops::exists(&join(&work, "notes-test.txt")), "nothing was deleted");
+        assert_eq!(a.history.next_undo(), Some(&made), "still there to undo");
+        assert!(!a.history.can_redo());
     }
 
     /// Three cut and pasted; one of them can't go back (its name is taken again). Ctrl+Z moves the

@@ -61,6 +61,19 @@ impl Step {
         }
     }
 
+    /// A new folder that isn't empty any more, or a new text file that has text in it now: its
+    /// name. Ctrl+Z of it would send what was put in it since to the Recycle Bin too, so the app
+    /// asks first (app/files.rs). None for anything else.
+    pub fn grown_since_made(&self) -> Option<String> {
+        let Step::Made { paths, what } = self else { return None };
+        let grown = |p: &String| match *what {
+            "new folder" => std::fs::read_dir(crate::fileops::std_path(p)).is_ok_and(|mut d| d.next().is_some()),
+            "new text file" => std::fs::metadata(crate::fileops::std_path(p)).is_ok_and(|m| m.len() > 0),
+            _ => false,
+        };
+        paths.iter().find(|p| grown(p)).map(|p| crate::folder::file_name(p).to_string())
+    }
+
     /// What this step moved or renamed, as (where it was, where it is now): what colour tags follow
     /// (tags.rs). Nothing for the others.
     pub fn moves(&self) -> Vec<(String, String)> {
@@ -299,6 +312,26 @@ mod tests {
             Step::Recycled { paths } => paths.clone(),
             _ => Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_new_folder_with_things_put_in_it_is_noticed() {
+        let dir = std::env::temp_dir().join(format!("glint-undo-test-grown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let work = dir.join("Work");
+        std::fs::create_dir_all(&work).unwrap();
+        let file = dir.join("New text file.txt");
+        std::fs::write(&file, "").unwrap();
+        let folder = Step::Made { paths: vec![work.to_string_lossy().into_owned()], what: "new folder" };
+        let text = Step::Made { paths: vec![file.to_string_lossy().into_owned()], what: "new text file" };
+        assert_eq!((folder.grown_since_made(), text.grown_since_made()), (None, None), "still empty");
+        std::fs::write(work.join("notes-test.txt"), "hello").unwrap();
+        std::fs::write(&file, "typed").unwrap();
+        assert_eq!(folder.grown_since_made().as_deref(), Some("Work"));
+        assert_eq!(text.grown_since_made().as_deref(), Some("New text file.txt"));
+        // A copy is as it was made: not asked about.
+        assert_eq!(Step::Made { paths: vec![work.to_string_lossy().into_owned()], what: "copy" }.grown_since_made(), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

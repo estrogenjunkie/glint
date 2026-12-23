@@ -1943,6 +1943,16 @@ pub fn is_full_item_path(path: &str) -> bool {
     full && parent(path).is_some_and(|p| !p.is_empty())
 }
 
+/// A path for Rust's own file calls (std::fs), spelled as Glint's Windows calls get it
+/// ([`crate::folder::wide_path`]): with the "\\?\" prefix when it's long or a name in it ends in a
+/// dot or a space ("notes."), which Windows would otherwise trim and then not find.
+pub fn std_path(path: &str) -> std::path::PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    let mut wide = crate::folder::wide_path(path);
+    wide.pop(); // (the NUL)
+    std::path::PathBuf::from(std::ffi::OsString::from_wide(&wide))
+}
+
 /// Whether two paths name the same folder (Windows ignores capitals).
 pub fn same_path(a: &str, b: &str) -> bool {
     path_key(a) == path_key(b)
