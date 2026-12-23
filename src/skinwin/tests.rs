@@ -793,3 +793,16 @@ fn an_import_finished_after_its_window_closed_is_still_taken() {
     assert_eq!(left.len(), 1);
     assert!(matches!(results.as_slice(), [(3, Bg::Open(_))]));
 }
+
+/// A popped-out Skins window saved mostly off screen comes back fully on the nearest screen.
+#[test]
+fn a_popped_out_window_comes_back_fully_on_screen() {
+    let work = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+    let r = pull_onto(RECT { left: 1900, top: -500, right: 2700, bottom: 100 }, work);
+    assert_eq!((r.left, r.top, r.right, r.bottom), (1120, 0, 1920, 600));
+    let inside = RECT { left: 100, top: 100, right: 900, bottom: 700 };
+    let r = pull_onto(inside, work);
+    assert_eq!((r.left, r.top, r.right, r.bottom), (100, 100, 900, 700), "already on screen: where it was");
+    let r = pull_onto(RECT { left: -3000, top: 0, right: 0, bottom: 2000 }, work);
+    assert_eq!((r.left, r.top, r.right, r.bottom), (0, 0, 1920, 1040), "too big: made to fit");
+}

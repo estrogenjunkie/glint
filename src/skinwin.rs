@@ -43,7 +43,7 @@ use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateSolidBrush, DeleteObject, GetMonitorInfoW, InvalidateRect, MonitorFromRect, MonitorFromWindow, RedrawWindow, ScreenToClient,
-    SetBkColor, SetTextColor, ValidateRect, COLOR_WINDOW, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, RDW_ALLCHILDREN,
+    SetBkColor, SetTextColor, ValidateRect, COLOR_WINDOW, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, RDW_ALLCHILDREN,
     RDW_INVALIDATE, RDW_UPDATENOW,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
@@ -1933,9 +1933,12 @@ fn beside(owner: HWND, w: i32) -> (i32, i32, i32, i32) {
 fn pop_rect(owner: HWND, bounds: Option<[i32; 4]>, scale: f32) -> RECT {
     if let Some([x, y, w, h]) = bounds {
         let r = RECT { left: x, top: y, right: x + w, bottom: y + h };
-        // SAFETY: a plain query.
-        if w > 0 && h > 0 && !unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONULL) }.is_invalid() {
-            return r;
+        // Where it was, pulled fully onto the nearest screen's work area (a monitor unplugged or
+        // moved since would leave its title bar out of reach).
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        // SAFETY: plain queries with a valid out-struct.
+        if w > 0 && h > 0 && unsafe { GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut info) }.as_bool() {
+            return pull_onto(r, info.rcWork);
         }
     }
     let main = visible_rect(owner);
@@ -1946,6 +1949,15 @@ fn pop_rect(owner: HWND, bounds: Option<[i32; 4]>, scale: f32) -> RECT {
     let w = ((POP_W * scale) as i32).min(ww * 19 / 20).max(1);
     let h = ((POP_H * scale) as i32).min(wh * 19 / 20).max(1);
     let (x, y) = (work.left + (ww - w) / 2, work.top + (wh - h) / 2);
+    RECT { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+/// `r` moved (and made smaller if it must) to lie fully inside `work`.
+fn pull_onto(r: RECT, work: RECT) -> RECT {
+    let w = (r.right - r.left).min(work.right - work.left).max(1);
+    let h = (r.bottom - r.top).min(work.bottom - work.top).max(1);
+    let x = r.left.clamp(work.left, (work.right - w).max(work.left));
+    let y = r.top.clamp(work.top, (work.bottom - h).max(work.top));
     RECT { left: x, top: y, right: x + w, bottom: y + h }
 }
 
