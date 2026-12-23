@@ -2040,12 +2040,28 @@ impl AppState {
             }
             // The custom sort order can have rules for one place and not the other: sorted again
             // now (the reading that follows finds the same items, and leaves the order alone).
+            // Its folded group headings stay folded.
+            if let Some(moved) = moved_path(&t.folded_in, from, to) {
+                t.folded_in = moved;
+            }
             if t.folder.path != shown {
                 t.rebuild_view();
             }
         }
         // So do the steps Ctrl+Z can undo.
         self.history.folder_moved(from, to);
+        // Pinned folders (and the names given to them) and Favorites follow it, in their places.
+        for p in self.settings.pinned.iter_mut().chain(self.settings.favorites.iter_mut()) {
+            if let Some(moved) = moved_path(p, from, to) {
+                *p = moved;
+            }
+        }
+        let names = std::mem::take(&mut self.settings.pin_names);
+        self.settings.pin_names = names.into_iter().map(|(p, n)| (moved_path(&p, from, to).unwrap_or(p), n)).collect();
+        // So do the view, icon size and Group by picked in it and in the folders inside it.
+        moved_keys(&self.folder_views, from, to);
+        moved_keys(&self.folder_sizes, from, to);
+        moved_keys(&self.folder_groups, from, to);
         // Its rules in the custom sort order (and those of the folders in it) follow it too.
         if let Some(text) = self.settings.sort_recipe.as_deref().and_then(|t| sortrecipe::moved(t, from, to)) {
             let on = self.settings.custom_sort;
@@ -2876,6 +2892,19 @@ pub(crate) fn moved_path(path: &str, from: &str, to: &str) -> Option<String> {
     (inside && head.to_lowercase() == from.to_lowercase()).then(|| format!("{to}{rest}"))
 }
 
+/// The entries of a by-folder map (keys as `folder_key` makes them) for `from` and the folders in
+/// it, put under `to`. One already there for the new path is replaced.
+fn moved_keys<V>(map: &Mutex<std::collections::BTreeMap<String, V>>, from: &str, to: &str) {
+    let Ok(mut m) = map.lock() else { return };
+    let (from, to) = (folder_key(from), folder_key(to));
+    let keys: Vec<String> = m.keys().filter(|k| moved_path(k, &from, &to).is_some()).cloned().collect();
+    for k in keys {
+        if let (Some(v), Some(new)) = (m.remove(&k), moved_path(&k, &from, &to)) {
+            m.insert(folder_key(&new), v);
+        }
+    }
+}
+
 /// Wakes the window: there is news in a channel (safe from any thread; a stale handle just fails).
 pub(crate) fn wake(hwnd: &AtomicIsize) {
     let h = hwnd.load(Ordering::SeqCst);
@@ -2936,6 +2965,33 @@ mod tests {
         t.view_mode = ViewMode::Details;
         t.set_group(GroupBy::Type);
         assert_eq!(t.group_by, GroupBy::Type);
+    }
+
+    /// A folder renamed in Glint takes its pin (and the pin's name), its Favorite, and the view,
+    /// icon size and Group by picked in it (and in the folders inside it) along.
+    #[test]
+    fn pins_favorites_and_picks_follow_a_renamed_folder() {
+        let mut app = AppState::for_tests(Settings {
+            pinned: vec!["C:\\pins\\Alpha".into(), "C:\\other".into()],
+            favorites: vec!["C:\\pins\\Alpha\\a.txt".into(), "C:\\pins\\Alphabet".into()],
+            ..Default::default()
+        });
+        app.settings.pin_names.insert("C:\\pins\\Alpha".into(), "Work".into());
+        app.folder_groups.lock().unwrap().insert("c:\\pins\\alpha".into(), GroupBy::Type);
+        app.folder_views.lock().unwrap().insert("c:\\pins\\alpha\\inner".into(), ViewMode::Large);
+        app.folder_sizes.lock().unwrap().insert("c:\\pins\\alphabet".into(), 64);
+        app.tabs[0].folded_in = "C:\\pins\\Alpha".into();
+        app.tabs[0].folder_groups = app.folder_groups.clone();
+        app.folder_moved("C:\\pins\\Alpha", "C:\\pins\\Beta");
+        assert_eq!(app.settings.pinned, vec!["C:\\pins\\Beta", "C:\\other"]);
+        assert_eq!(app.pin_name("C:\\pins\\Beta"), "Work");
+        assert_eq!(app.settings.favorites, vec!["C:\\pins\\Beta\\a.txt", "C:\\pins\\Alphabet"]);
+        assert_eq!(app.folder_groups.lock().unwrap().iter().collect::<Vec<_>>(), vec![(&"c:\\pins\\beta".to_string(), &GroupBy::Type)]);
+        assert!(app.folder_views.lock().unwrap().contains_key("c:\\pins\\beta\\inner"));
+        assert!(app.folder_sizes.lock().unwrap().contains_key("c:\\pins\\alphabet"), "a folder whose name only starts the same stays");
+        assert_eq!(app.tabs[0].folded_in, "C:\\pins\\Beta");
+        assert_eq!(app.tabs[0].group_for("C:\\pins\\Beta"), GroupBy::Type);
+        assert_eq!(app.tabs[0].group_for("C:\\pins\\Alpha"), GroupBy::None);
     }
 
     #[test]
