@@ -133,6 +133,41 @@ pub(crate) fn col_of(text: &str, pos: usize) -> usize {
     text[start..pos].chars().count()
 }
 
+/// Whether a character is drawn wide in a monospaced font: CJK letters, Hangul, full-width forms
+/// and most emoji take about two narrow characters' room.
+pub(crate) fn is_wide(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xA000..=0xA4CF
+        | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1F64F | 0x1F900..=0x1F9FF | 0x20000..=0x3FFFD)
+}
+
+/// How wide `s` is drawn, in narrow characters, when a wide one ([`is_wide`]) is `wide` of them.
+pub(crate) fn cols(s: &str, wide: f32) -> f32 {
+    s.chars().map(|c| if is_wide(c) { wide } else { 1.0 }).sum()
+}
+
+/// How far into its line `pos` is drawn, in narrow characters (see [`cols`]).
+pub(crate) fn x_cols(text: &str, pos: usize, wide: f32) -> f32 {
+    let (start, _) = line_of(text, pos);
+    cols(&text[start..pos], wide)
+}
+
+/// The byte offset in the line starting at `start` nearest to `x` narrow characters in (see
+/// [`cols`]); the line's end past it.
+pub(crate) fn at_x_cols(text: &str, start: usize, x: f32, wide: f32) -> usize {
+    let end = line_end(text, start);
+    let mut at = 0.0;
+    for (i, c) in text[start..end].char_indices() {
+        let w = if is_wide(c) { wide } else { 1.0 };
+        if x < at + w / 2.0 {
+            return start + i;
+        }
+        at += w;
+    }
+    end
+}
+
 pub(crate) fn prev_char(text: &str, pos: usize) -> usize {
     text[..pos].char_indices().next_back().map_or(0, |(i, _)| i)
 }
@@ -165,5 +200,28 @@ pub(crate) fn swap_lines(text: &str, first: usize, last: usize, up: bool) -> Opt
         let end = line_end(text, last + 1);
         let other = &text[last + 1..end];
         Some(((first, end), format!("{other}\n{lines}"), (other.len() + 1) as isize))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Wide characters (CJK, emoji) take the room they're drawn in, so the cursor and clicks after
+    /// them land where the text is.
+    #[test]
+    fn wide_characters_take_their_room() {
+        let text = "in X:\\\u{5199}\u{771f} (\nab";
+        let open = text.find('(').unwrap();
+        assert_eq!(x_cols(text, open, 2.0), 6.0 + 4.0 + 1.0);
+        assert_eq!(x_cols(text, open, 1.0), 9.0, "narrow: as many as there are characters");
+        // A click just after the "(": the end of the line, not two characters short.
+        assert_eq!(at_x_cols(text, 0, 12.0, 2.0), open + 1);
+        // A click on the right half of a wide letter: after it.
+        let wide_at = text.find('\u{5199}').unwrap();
+        assert_eq!(at_x_cols(text, 0, 7.2, 2.0), wide_at + 3);
+        assert_eq!(at_x_cols(text, 0, 6.4, 2.0), wide_at);
+        assert_eq!(at_x_cols(text, open + 2, 1.0, 2.0), open + 3);
+        assert!(!is_wide('a') && is_wide('\u{5199}') && is_wide('\u{1F600}'));
     }
 }

@@ -78,7 +78,7 @@ use crate::skinwin::{caption_icon, Glyph, TOP_BTN_W};
 use crate::sortrecipe::{self, Message, Recipe, Source, Written};
 use crate::theme::{size, Color, Theme};
 use crate::ui::{Menu, MenuItem, Point, Rect};
-use crate::codebox::{at_col, clipboard_text, col_of, key_down, line_end, line_of, next_char, prev_char, swap_lines, whole_lines, Track};
+use crate::codebox::{at_col, at_x_cols, clipboard_text, col_of, cols, key_down, line_end, line_of, next_char, prev_char, swap_lines, whole_lines, x_cols, Track};
 use crate::winutil::{hi_word, lo_word};
 
 pub const TITLE: &str = "Folder rules";
@@ -315,6 +315,9 @@ pub struct SortWindow {
     here_words: Rect,
     here_link: Rect,
     char_w: f32,
+    /// How many narrow characters a wide one (CJK, emoji) takes in the rules box (measured with
+    /// `char_w`).
+    wide: f32,
     recipe: Recipe,
     completion: Completion,
     pick: usize,
@@ -580,6 +583,7 @@ pub fn create(owner: HWND, app: &mut AppState) -> Option<SortWindow> {
             here_words: Rect::default(),
             here_link: Rect::default(),
             char_w: 0.0,
+            wide: 2.0,
             completion: Completion::default(),
             pick: 0,
             list_closed: true,
@@ -1503,7 +1507,7 @@ impl SortWindow {
         } else if y + self.s.line_h > self.scroll.1 + vh {
             self.scroll.1 = y + self.s.line_h - vh;
         }
-        let x = col_of(&self.text, self.caret) as f32 * self.char_w;
+        let x = x_cols(&self.text, self.caret, self.wide) * self.char_w;
         if x < self.scroll.0 {
             self.scroll.0 = (x - 40.0).max(0.0);
         } else if x + 2.0 > self.scroll.0 + vw {
@@ -1515,7 +1519,7 @@ impl SortWindow {
     fn pos_at(&self, p: Point) -> usize {
         let e = self.lay.editor;
         let line = ((p.y - e.y - BOX_PAD + self.scroll.1) / self.s.line_h).floor().max(0.0) as usize;
-        let col = ((p.x - e.x - BOX_PAD - self.gutter_w() + self.scroll.0) / self.char_w.max(1.0)).round().max(0.0) as usize;
+        let col = ((p.x - e.x - BOX_PAD - self.gutter_w() + self.scroll.0) / self.char_w.max(1.0)).max(0.0);
         let mut start = 0;
         for _ in 0..line {
             let end = line_end(&self.text, start);
@@ -1524,14 +1528,14 @@ impl SortWindow {
             }
             start = end + 1;
         }
-        at_col(&self.text, start, col)
+        at_x_cols(&self.text, start, col, self.wide)
     }
 
     /// The cursor's place on screen (the top of its line).
     fn caret_point(&self, pos: usize) -> Point {
         let e = self.lay.editor;
         let (_, line) = line_of(&self.text, pos);
-        Point::new(e.x + BOX_PAD + self.gutter_w() + col_of(&self.text, pos) as f32 * self.char_w - self.scroll.0, e.y + BOX_PAD + line as f32 * self.s.line_h - self.scroll.1)
+        Point::new(e.x + BOX_PAD + self.gutter_w() + x_cols(&self.text, pos, self.wide) * self.char_w - self.scroll.0, e.y + BOX_PAD + line as f32 * self.s.line_h - self.scroll.1)
     }
 
     // ------------------------------------------------------------ using the rules
@@ -1749,6 +1753,7 @@ impl SortWindow {
     fn paint(&mut self, app: &mut AppState) {
         if self.char_w <= 0.0 {
             self.char_w = self.renderer.mono_char_width(self.s.mono);
+            self.wide = self.renderer.mono_wide_char_width(self.s.mono).map_or(2.0, |w| (w / self.char_w.max(1.0)).clamp(1.0, 3.0));
         }
         self.layout(app);
         let now = self.now();
@@ -1889,7 +1894,8 @@ impl SortWindow {
         let ghost = if list_open { self.completion.ghost(&self.text) } else { None };
         let gutter = self.gutter_w();
         let (caret_start, caret_line) = line_of(&self.text, self.caret);
-        let caret_row_chars = self.text[caret_start..line_end(&self.text, self.caret)].chars().count();
+        let wide = self.wide;
+        let caret_row_cols = cols(&self.text[caret_start..line_end(&self.text, self.caret)], wide);
         let (sel_a, sel_b) = self.selection();
         // The lines with a mistake, and with a tip (numbered from 0).
         let marks = line_marks(&self.recipe.messages);
@@ -1948,7 +1954,7 @@ impl SortWindow {
                 r.push_clip(text_area);
                 let row = &self.text[start..end];
                 let x0 = text_area.x - self.scroll.0;
-                let col = |pos: usize| self.text[start..pos.clamp(start, end)].chars().count() as f32;
+                let col = |pos: usize| cols(&self.text[start..pos.clamp(start, end)], wide);
                 // The selection.
                 if sel_a != sel_b && sel_a <= end && sel_b >= start {
                     let (a, b) = (col(sel_a.max(start)), col(sel_b.min(end)) + if sel_b > end { 0.5 } else { 0.0 });
@@ -1960,7 +1966,8 @@ impl SortWindow {
                 if let Some((open, close)) = brackets {
                     let at = if line + 1 == open { open_bracket(row) } else if line + 1 == close { close_bracket(row) } else { None };
                     if let Some(c) = at {
-                        let cell = Rect::new(x0 + c as f32 * cw - 1.0, y + 1.5, cw + 2.0, self.s.line_h - 3.0);
+                        let c = cols(&row[..row.char_indices().nth(c).map_or(row.len(), |(i, _)| i)], wide);
+                        let cell = Rect::new(x0 + c * cw - 1.0, y + 1.5, cw + 2.0, self.s.line_h - 3.0);
                         r.fill_rect(cell, theme.accent.with_alpha(0.14));
                         r.stroke_rect(cell, 1.0, theme.accent.with_alpha(0.85));
                     }
@@ -1986,13 +1993,13 @@ impl SortWindow {
                     let x = x0 + col(at) * cw;
                     if !word.is_empty() {
                         let color = word_color(theme, word, in_note, is_in);
-                        r.mono_text(word, Rect::new(x, y, word.chars().count() as f32 * cw + cw, self.s.line_h), self.s.mono, color);
+                        r.mono_text(word, Rect::new(x, y, cols(word, wide) * cw + cw, self.s.line_h), self.s.mono, color);
                     }
                     // The comma or semicolon after it.
                     let mark = piece[word.len()..].trim_end();
                     if !mark.is_empty() {
-                        let mx = x + word.chars().count() as f32 * cw;
-                        r.mono_text(mark, Rect::new(mx, y, mark.chars().count() as f32 * cw + cw, self.s.line_h), self.s.mono, if in_note { theme.muted } else { theme.text });
+                        let mx = x + cols(word, wide) * cw;
+                        r.mono_text(mark, Rect::new(mx, y, cols(mark, wide) * cw + cw, self.s.line_h), self.s.mono, if in_note { theme.muted } else { theme.text });
                     }
                 }
                 // A red line under words Glint doesn't know.
@@ -2017,9 +2024,9 @@ impl SortWindow {
             let c = caret_at;
             if let Some(ghost) = ghost {
                 let ghost: String = ghost.chars().take(80).collect();
-                r.mono_text(&ghost, Rect::new(c.x, c.y, ghost.chars().count() as f32 * cw + cw, self.s.line_h), self.s.mono, theme.muted.with_alpha(0.75));
+                r.mono_text(&ghost, Rect::new(c.x, c.y, cols(&ghost, wide) * cw + cw, self.s.line_h), self.s.mono, theme.muted.with_alpha(0.75));
             } else if let Some((said, mistake)) = explained {
-                let x = text_area.x - self.scroll.0 + (caret_row_chars + 3) as f32 * cw;
+                let x = text_area.x - self.scroll.0 + (caret_row_cols + 3.0) * cw;
                 let room = text_area.right() - x - if self.vtrack.is_some() { self.bar.w + 2.0 * self.bar.margin } else { 0.0 };
                 if room >= 90.0 {
                     let color = if mistake { PROBLEM_RED.with_alpha(0.85) } else { theme.muted.with_alpha(0.7) };
@@ -2041,8 +2048,8 @@ impl SortWindow {
 
     /// How far the rules box's text reaches across (its longest line, and a little room after it).
     fn widest(&self) -> f32 {
-        let chars = self.text.split('\n').map(|l| l.chars().count()).max().unwrap_or(0);
-        chars as f32 * self.char_w + 48.0
+        let widest = self.text.split('\n').map(|l| cols(l, self.wide)).fold(0.0, f32::max);
+        widest * self.char_w + 48.0
     }
 
     /// Every problem, scrolled when there are more than fit.

@@ -1835,16 +1835,24 @@ impl Renderer {
 
     /// How wide one character of monospaced text is at `size` (they're all the same).
     pub fn mono_char_width(&mut self, size: f32) -> f32 {
-        let Some(format) = self.mono_format(size) else { return size * 0.6 };
-        let wide: Vec<u16> = "0000000000".encode_utf16().collect();
+        self.mono_width_of("0000000000", size).map_or(size * 0.6, |w| w / 10.0)
+    }
+
+    /// How wide a CJK letter is drawn in the monospaced font (about two narrow characters; the
+    /// font that fills it in decides): `wide` for codebox's columns. None when it can't be measured.
+    pub fn mono_wide_char_width(&mut self, size: f32) -> Option<f32> {
+        self.mono_width_of("\u{5199}\u{5199}\u{5199}\u{5199}\u{5199}\u{5199}\u{5199}\u{5199}\u{5199}\u{5199}", size).map(|w| w / 10.0).filter(|w| *w > 0.0)
+    }
+
+    fn mono_width_of(&mut self, text: &str, size: f32) -> Option<f32> {
+        let format = self.mono_format(size)?;
+        let wide: Vec<u16> = text.encode_utf16().collect();
         // SAFETY: the buffer and format live across the calls; `m` is a valid out-pointer.
         unsafe {
-            let Ok(layout) = self.dwrite.CreateTextLayout(&wide, &format, 10_000.0, 1_000.0) else { return size * 0.6 };
+            let layout = self.dwrite.CreateTextLayout(&wide, &format, 10_000.0, 1_000.0).ok()?;
             let mut m = DWRITE_TEXT_METRICS::default();
-            if layout.GetMetrics(&mut m).is_err() {
-                return size * 0.6;
-            }
-            m.widthIncludingTrailingWhitespace / 10.0
+            layout.GetMetrics(&mut m).ok()?;
+            Some(m.widthIncludingTrailingWhitespace)
         }
     }
 
