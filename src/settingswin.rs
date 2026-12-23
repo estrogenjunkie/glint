@@ -2476,10 +2476,7 @@ impl SettingsWindow {
     /// Saves the changed shortcuts (settings.json's "Shortcuts"): they work at once.
     fn set_shortcuts(&mut self, app: &mut AppState, saved: std::collections::BTreeMap<String, String>) -> Vec<Ask> {
         let map: Map<String, Value> = saved.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
-        let asks = self.set_value(app, "Shortcuts", Value::Object(map));
-        // The messages that name a shortcut follow too.
-        crate::keymap::remember(&app.settings.shortcuts);
-        asks
+        self.set_value(app, "Shortcuts", Value::Object(map))
     }
 
     /// Gives `key` a new value in `app.settings`, then does what that setting does right away.
@@ -2496,6 +2493,10 @@ impl SettingsWindow {
         asks.extend(pages::after_change(key, &before, app).map(Ask::Command));
         if key == "SettingsSearch" && !app.settings.settings_search {
             self.clear_search();
+        }
+        // The messages that name a shortcut follow too (a change here, or RESET THIS PAGE).
+        if key == "Shortcuts" {
+            crate::keymap::remember(&app.settings.shortcuts);
         }
         let list = app.settings.settings_pages == settings::SettingsPages::List;
         if list != LIST.with(Cell::get) {
