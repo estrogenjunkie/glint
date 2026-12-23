@@ -369,6 +369,11 @@ struct Band {
     now: Point,
     /// What was selected before (with Ctrl, the rectangle adds to it), by entry.
     base: Vec<bool>,
+    /// The same by item (full path, lower case), to find them again when the listing is read
+    /// again under the rectangle (the entries' order or names change).
+    base_keys: std::collections::HashSet<String>,
+    /// Which listing `base` is for (its entries' address).
+    base_of: usize,
     /// The mouse moved past Windows' drag distance: it's a rectangle, not a click.
     active: bool,
     /// The last frame's time, for scrolling near the edges.
@@ -2425,9 +2430,12 @@ impl ListView {
             self.band = None;
             return;
         }
-        if b.base.len() != tab.folder.entries.len() {
-            // The listing changed under the rectangle (the folder watch): start from nothing.
-            b.base = vec![false; tab.folder.entries.len()];
+        if b.base.len() != tab.folder.entries.len() || b.base_of != tab.folder.entries.as_ptr() as usize {
+            // The listing was read again under the rectangle (the folder watch): what was selected
+            // before is found again by item, not by its old place.
+            let dir = tab.folder.path.clone();
+            b.base = tab.folder.entries.iter().map(|e| !b.base_keys.is_empty() && b.base_keys.contains(&e.path_in(&dir).to_lowercase())).collect();
+            b.base_of = tab.folder.entries.as_ptr() as usize;
         }
         let base = b.base.clone();
         let Some(b) = self.band.as_ref() else { return };
@@ -2447,6 +2455,12 @@ impl ListView {
             tab.anchor = Some(i);
         }
     }
+}
+
+/// The items selected in `base` (by entry of `tab`'s listing), by full path in lower case.
+fn band_keys(tab: &Tab, base: &[bool]) -> std::collections::HashSet<String> {
+    let dir = &tab.folder.path;
+    base.iter().zip(&tab.folder.entries).filter(|(on, _)| **on).map(|(_, e)| e.path_in(dir).to_lowercase()).collect()
 }
 
 /// How a scrollbar's thumb looks: at rest, with the mouse near it, or being dragged.
@@ -3150,7 +3164,8 @@ impl Component for ListView {
                 if !tab.waiting_long() && !self.home_on {
                     let start = if self.flow == Flow::Columns { Point::new(e.pos.x + tab.scroll, e.pos.y) } else { Point::new(e.pos.x, e.pos.y + tab.scroll) };
                     let base = if e.mods.ctrl { tab.selected.clone() } else { vec![false; tab.folder.entries.len()] };
-                    self.band = Some(Band { tab_id: tab.id, start, now: e.pos, base, active: false, at: ctx.now });
+                    let base_keys = band_keys(tab, &base);
+                    self.band = Some(Band { tab_id: tab.id, start, now: e.pos, base, base_keys, base_of: tab.folder.entries.as_ptr() as usize, active: false, at: ctx.now });
                 }
                 Effect::Redraw
             }

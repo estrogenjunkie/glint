@@ -405,10 +405,10 @@ fn hovering_redraws_only_when_the_highlight_changes() {
     paint(&mut list, &app);
     assert!(!redraws(&mut list, &mut app, 101.0, y0));
     // A press that becomes a band, and a column edge dragged: every move draws.
-    list.band = Some(Band { tab_id: app.tabs[0].id, start: Point::new(500.0, y0), now: Point::new(500.0, y0), base: vec![false; 200], active: false, at: 0.0 });
+    list.band = Some(Band { tab_id: app.tabs[0].id, start: Point::new(500.0, y0), now: Point::new(500.0, y0), base: vec![false; 200], base_keys: Default::default(), base_of: 0, active: false, at: 0.0 });
     assert!(!matches!(list.mouse_move(&ctx, &ev(501.0, y0), &mut app), Effect::None));
     app.tabs[0].scroll = 0.0;
-    list.band = Some(Band { tab_id: app.tabs[0].id, start: Point::new(500.0, y0), now: Point::new(500.0, y0), base: vec![false; 200], active: false, at: 0.0 });
+    list.band = Some(Band { tab_id: app.tabs[0].id, start: Point::new(500.0, y0), now: Point::new(500.0, y0), base: vec![false; 200], base_keys: Default::default(), base_of: 0, active: false, at: 0.0 });
     assert!(redraws(&mut list, &mut app, 501.0, y0), "a press not yet a band");
     assert!(matches!(list.mouse_move(&ctx, &ev(560.0, y0 + 60.0), &mut app), Effect::Animate), "a band");
     list.band = None;
@@ -848,4 +848,36 @@ fn enter_in_the_rename_box_with_nothing_typed_keeps_the_name() {
     assert_eq!(super::name_from_box("  ", "draft .txt", ".txt"), "");
     // No hidden extension: what was typed is used as it is.
     assert_eq!(super::name_from_box("new.txt", "old.txt", ""), "new.txt");
+}
+
+/// A Ctrl+drag rectangle keeps what was selected before by item: when the folder is read again
+/// under it (a.txt renamed to z.txt elsewhere), b.txt and c.txt stay selected, not what moved
+/// into their places.
+#[test]
+fn a_ctrl_drag_keeps_the_items_selected_before_when_the_folder_is_read_again() {
+    let _turn = media::test_turn();
+    let mut app = AppState::for_tests(crate::settings::Settings::default());
+    let names: Vec<String> = (b'a'..=b't').map(|c| format!("{}.txt", c as char)).collect();
+    let folder = crate::folder::Folder { path: "C:\\band".into(), entries: names.iter().map(|n| file(n)).collect(), ..Default::default() };
+    crate::app::apply_listing(&mut app.tabs[0], folder);
+    let mut list = ListView::new();
+    let ctx = Ctx { hwnd: HWND::default(), scale: 1.0, now: 0.0, maximized: false, active: true };
+    list.layout(Rect::new(0.0, 0.0, 600.0, 2000.0), &ctx, &app);
+    list.tick(0.0, &mut app);
+    let tab = app.tab_mut();
+    tab.selected = vec![false; 20];
+    tab.selected[1] = true;
+    tab.selected[2] = true;
+    let base = tab.selected.clone();
+    let base_keys = band_keys(tab, &base);
+    // A rectangle over empty space far below the rows: it touches nothing.
+    list.band = Some(Band { tab_id: tab.id, start: Point::new(500.0, 1900.0), now: Point::new(520.0, 1950.0), base, base_keys, base_of: tab.folder.entries.as_ptr() as usize, active: true, at: 0.0 });
+    let mut renamed: Vec<String> = names[1..].to_vec();
+    renamed.push("z.txt".into());
+    let folder = crate::folder::Folder { path: "C:\\band".into(), entries: renamed.iter().map(|n| file(n)).collect(), ..Default::default() };
+    crate::app::apply_listing(&mut app.tabs[0], folder);
+    list.band_select(&mut app);
+    let tab = app.tab();
+    let picked: Vec<&str> = tab.folder.entries.iter().enumerate().filter(|(i, _)| tab.selected.get(*i) == Some(&true)).map(|(_, e)| e.name.as_str()).collect();
+    assert_eq!(picked, ["b.txt", "c.txt"]);
 }
