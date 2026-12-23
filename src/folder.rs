@@ -1444,6 +1444,12 @@ pub fn resolve(input: &str, base: &str) -> String {
 /// PC.
 pub fn normalize(input: &str) -> String {
     let mut s = input.trim().trim_matches('"').trim().replace('/', "\\");
+    // A folder whose name really ends in a space ("draft ", made on another system) keeps it: only
+    // asked about when the full path ends in one, which typing rarely does.
+    let untrimmed = input.trim_start().replace('/', "\\");
+    if untrimmed.len() > s.len() && untrimmed.ends_with(' ') && !untrimmed.contains('"') && is_absolute(&untrimmed) && odd_name_in(&untrimmed) && (is_dir(&untrimmed) || is_file(&untrimmed)) {
+        s = untrimmed;
+    }
     if s.is_empty() || s.eq_ignore_ascii_case("this pc") || s.eq_ignore_ascii_case("computer") {
         return String::new();
     }
@@ -1474,8 +1480,9 @@ pub fn normalize(input: &str) -> String {
         s.push('\\');
     }
     // Resolve "." and ".." for absolute paths (never relative ones: those would depend on the
-    // process's current directory).
-    if is_absolute(&s) {
+    // process's current directory). Not for a path with a name that ends in a dot or a space
+    // ("notes."), which Windows would trim off (to another folder, or none); it has no "." or "..".
+    if is_absolute(&s) && !odd_name_in(&s) {
         let w = wide(&s);
         let mut buf = vec![0u16; 32768];
         // SAFETY: `w` is NUL-terminated; `buf` is writable and its length passed.
@@ -2166,6 +2173,34 @@ mod tests {
         assert_eq!(paths(&view)[..4], ["C:\\x\\alpha\\a.txt", "C:\\x\\folder9\\a.txt", "C:\\x\\folder10\\a.txt", "C:\\x\\Zed\\a.txt"]);
         assert_eq!(result_folder(&entries[2]), "C:\\x");
         assert_eq!(result_folder(&entry("plain", EntryKind::File, 0)), "");
+    }
+
+    /// Folders whose names end in a dot or a space (from WSL, a Mac or a zip) open as themselves,
+    /// not as the folder without it.
+    #[test]
+    fn names_ending_in_a_dot_or_space_keep_it() {
+        let dir = std::env::temp_dir().join(format!("glint-odd-names-{}", std::process::id()));
+        let d = dir.to_string_lossy().to_string();
+        for name in ["notes.", "draft ", "notes"] {
+            let p = wide_path(&format!("{d}\\{name}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            // SAFETY: a NUL-terminated path that outlives the call.
+            let _ = unsafe { windows::Win32::Storage::FileSystem::CreateDirectoryW(PCWSTR(p.as_ptr()), None) };
+        }
+        assert_eq!(normalize(&format!("{d}\\notes.")), format!("{d}\\notes."));
+        assert_eq!(normalize(&format!("{d}\\draft ")), format!("{d}\\draft "));
+        assert_eq!(normalize(&format!("{d}\\notes.\\")), format!("{d}\\notes."));
+        assert_eq!(resolve("notes.", &d), format!("{d}\\notes."));
+        assert_eq!(real_case(&format!("{d}\\NOTES.")), real_case(&format!("{d}\\notes.")));
+        // Typed with a space too many, a path still goes where it says.
+        assert_eq!(normalize(&format!("{d}\\notes ")), format!("{d}\\notes"));
+        assert_eq!(normalize(&format!("{d}\\notes\\..\\notes")), format!("{d}\\notes"));
+        for name in ["notes.", "draft ", "notes"] {
+            let p = wide_path(&format!("{d}\\{name}"));
+            // SAFETY: as above.
+            let _ = unsafe { windows::Win32::Storage::FileSystem::RemoveDirectoryW(PCWSTR(p.as_ptr())) };
+        }
+        let _ = std::fs::remove_dir(&dir);
     }
 
     #[test]
