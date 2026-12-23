@@ -705,21 +705,15 @@ impl Toolbar {
         Effect::Menu(Menu {
             tag: MENU_SORT,
             at: Point::new(b.x, b.bottom() + 2.0),
-            items: vec![
-                key(1, "Name", SortKey::Name),
-                // (In the Recycle Bin that date is the date deleted, as its column says.)
-                key(2, if bin { "Date deleted" } else { "Date modified" }, SortKey::Date),
-                key(7, "Date created", SortKey::Created),
-                key(3, "Type", SortKey::Type),
-                key(4, "Size", SortKey::Size),
-                key(10, "Image dimensions", SortKey::Dimensions),
-                key(11, "Duration", SortKey::Length),
-                MenuItem::separator(),
-                MenuItem::new(5, "Ascending").checked(!t.descending && !here),
-                MenuItem::new(6, "Descending").checked(t.descending && !here),
-                MenuItem::separator(),
-            ]
-            .into_iter()
+            items: sort_keys(bin)
+                .into_iter()
+                .map(|(id, label, k)| key(id, label, k))
+                .chain([
+                    MenuItem::separator(),
+                    MenuItem::new(5, "Ascending").checked(!t.descending && !here),
+                    MenuItem::new(6, "Descending").checked(t.descending && !here),
+                    MenuItem::separator(),
+                ])
             // Group by: not on This PC or Home, which have their own layout (as the right-click menu).
             .chain(t.can_group().then(|| [crate::menu::group_menu(t.group_by, [12, 13, 14], bin), MenuItem::separator()]).into_iter().flatten())
             .chain([
@@ -1475,8 +1469,33 @@ fn refresh_head(c: Point, rad: f32, end_deg: f32) -> [Point; 3] {
     ]
 }
 
+/// The sorts SORT offers, as (menu id, words, key). In the Recycle Bin only those its items have,
+/// as its right-click Sort by (deleted items have no created date, dimensions or duration); there
+/// the date is the date deleted, as its column says.
+fn sort_keys(bin: bool) -> Vec<(u32, &'static str, SortKey)> {
+    let all = [
+        (1, "Name", SortKey::Name),
+        (2, if bin { "Date deleted" } else { "Date modified" }, SortKey::Date),
+        (7, "Date created", SortKey::Created),
+        (3, "Type", SortKey::Type),
+        (4, "Size", SortKey::Size),
+        (10, "Image dimensions", SortKey::Dimensions),
+        (11, "Duration", SortKey::Length),
+    ];
+    all.into_iter().filter(|(_, _, k)| !bin || matches!(k, SortKey::Name | SortKey::Date | SortKey::Type | SortKey::Size)).collect()
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// In the Recycle Bin SORT offers what its right-click Sort by does.
+    #[test]
+    fn the_bins_sort_menu_has_only_its_own_sorts() {
+        let words = |bin| sort_keys(bin).into_iter().map(|(_, w, _)| w).collect::<Vec<_>>();
+        assert_eq!(words(true), ["Name", "Date deleted", "Type", "Size"]);
+        assert_eq!(words(false), ["Name", "Date modified", "Date created", "Type", "Size", "Image dimensions", "Duration"]);
+    }
+
     use super::*;
 
     #[test]
