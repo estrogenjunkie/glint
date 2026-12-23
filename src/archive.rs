@@ -2255,8 +2255,11 @@ fn pack_zip_at_once<W: Write + io::Seek>(plan: &Packing, zip: &mut zip::ZipWrite
     use std::sync::atomic::AtomicUsize;
     use std::sync::{mpsc, Condvar};
     let order: Vec<&Packed> = plan.items.iter().filter(|p| !p.is_dir).collect();
-    // How far ahead of the writer the packers may get: two pieces a core.
+    // How far ahead of the writer the packers may get: two pieces a core, and not much more than
+    // BIG_AHEAD bytes of big files (packed into hidden files next to the zip) at once.
     let ahead = workers * 2;
+    let sizes: Vec<u64> = order.iter().map(|p| p.size).collect();
+    let big = big_ahead_sums(&sizes);
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
     // (How many pieces are in the zip; the packers wait on it when far enough ahead.)
@@ -2267,7 +2270,7 @@ fn pack_zip_at_once<W: Write + io::Seek>(plan: &Packing, zip: &mut zip::ZipWrite
     let result = std::thread::scope(|s| {
         for _ in 0..workers {
             let tx = tx.clone();
-            let (order, next, stop, written, task, tag) = (&order, &next, &stop, &written, &task, &tag);
+            let (order, next, stop, written, task, tag, big) = (&order, &next, &stop, &written, &task, &tag, &big);
             s.spawn(move || {
                 task.enter();
                 let mut buf = vec![0u8; 256 * 1024];
@@ -2279,7 +2282,7 @@ fn pack_zip_at_once<W: Write + io::Seek>(plan: &Packing, zip: &mut zip::ZipWrite
                     {
                         let (lock, turn) = written;
                         let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        while k >= *done + ahead && !stop.load(Ordering::SeqCst) {
+                        while !may_pack(k, *done, ahead, big) && !stop.load(Ordering::SeqCst) {
                             done = turn.wait(done).unwrap_or_else(|e| e.into_inner());
                         }
                     }
@@ -2357,6 +2360,37 @@ fn pack_zip_at_once<W: Write + io::Seek>(plan: &Packing, zip: &mut zip::ZipWrite
 }
 
 /// Packs the file `p` (the `k`th) on its own: see [`Piece`].
+/// About how many bytes of big files (over [`PIECE_IN_MEMORY`], each packed into a hidden file
+/// next to the zip) may be packed at once, the one going into the zip next included.
+const BIG_AHEAD: u64 = 2 * 1024 * 1024 * 1024;
+
+/// For each place `i` in the files to pack, how many bytes the big files before it hold (one more
+/// than there are files: the last is all of them).
+fn big_ahead_sums(sizes: &[u64]) -> Vec<u64> {
+    let mut sums = Vec::with_capacity(sizes.len() + 1);
+    let mut total = 0u64;
+    sums.push(0);
+    for &size in sizes {
+        if size > PIECE_IN_MEMORY {
+            total = total.saturating_add(size);
+        }
+        sums.push(total);
+    }
+    sums
+}
+
+/// Whether a packer may start on file `k` while `done` files are in the zip: the next one always
+/// may; another only within `ahead` files, and while the big ones from `done` to it hold at most
+/// [`BIG_AHEAD`] bytes (`big`: [`big_ahead_sums`]), so a folder of huge videos doesn't need many
+/// extra copies' worth of room.
+fn may_pack(k: usize, done: usize, ahead: usize, big: &[u64]) -> bool {
+    if k <= done {
+        return true;
+    }
+    let held = big.get(k + 1).zip(big.get(done)).map_or(0, |(to, from)| to.saturating_sub(*from));
+    k < done + ahead && held <= BIG_AHEAD
+}
+
 fn pack_piece(p: &Packed, k: usize, tag: &str, out: &Path, password: Option<&str>, meter: &Meter, buf: &mut [u8]) -> Result<Piece, String> {
     if p.size <= PIECE_IN_MEMORY {
         let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::with_capacity(p.size as usize / 2 + 1024)));

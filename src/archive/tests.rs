@@ -2343,3 +2343,19 @@ fn a_small_file_late_in_a_split_or_solid_rar_counts_what_comes_before_it() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn multi_core_zip_packs_big_files_only_a_little_ahead_of_the_writer() {
+    let gb = 1024 * 1024 * 1024u64;
+    // 16 files of 2 GB: one being written, nothing more packed ahead on the disk.
+    let big = big_ahead_sums(&[2 * gb; 16]);
+    assert!(may_pack(0, 0, 16, &big));
+    assert!(!may_pack(1, 0, 16, &big), "a second 2 GB copy would sit next to the zip");
+    assert!(may_pack(5, 5, 16, &big), "the next one to go in always may");
+    // Small files (packed in memory): as far ahead as before.
+    let small = big_ahead_sums(&[1024; 40]);
+    assert!(may_pack(15, 0, 16, &small) && !may_pack(16, 0, 16, &small));
+    // Middling ones: a few at once.
+    let mid = big_ahead_sums(&[300 * 1024 * 1024; 20]);
+    assert!(may_pack(5, 0, 16, &mid) && !may_pack(7, 0, 16, &mid));
+}
