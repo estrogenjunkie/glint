@@ -102,6 +102,8 @@ pub fn change(archive: &str, change: &Change, stop: &AtomicBool) -> Result<Optio
     }
     let mut disk = Packing { items: Vec::new(), total: 0 };
     let Some((outs, made)) = plan(&items, change, &mut disk, stop)? else { return Ok(None) };
+    // (Said before the new archive is written, not after.)
+    room_for_backup(archive)?;
     let new = new_file_beside(archive)?;
     let written = File::options().write(true).open(&new).map_err(|e| write_error(&new, &e)).and_then(|file| match kind {
         Kind::Zip => match &mut opened {
@@ -449,6 +451,40 @@ fn backup_path(archive: &Path) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join("Glint").join("archives").join("before").join(format!("{key:016x}"));
     std::fs::create_dir_all(&dir).map_err(|e| write_error(&dir, &e))?;
     Ok(dir.join(archive.file_name().unwrap_or_default()))
+}
+
+/// Whether the archive as it was fits in Glint's temporary folder ([`backup_path`]): on another
+/// drive it's copied there, and a full drive would only fail after the whole new archive was
+/// written. Ok when it's on the same drive (one rename) or Windows can't say.
+fn room_for_backup(archive: &str) -> Result<(), String> {
+    let temp = std::env::temp_dir().to_string_lossy().into_owned();
+    let dir = Path::new(archive).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    if crate::fileops::volume_of(&dir) == crate::fileops::volume_of(&temp) {
+        return Ok(());
+    }
+    let size = std::fs::metadata(archive).map_or(0, |m| m.len());
+    let free = {
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let w = folder::wide_path(&temp);
+        let mut free = 0u64;
+        // SAFETY: `w` is NUL-terminated and outlives the call; a valid out-pointer.
+        unsafe { GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free), None, None) }.ok().map(|()| free)
+    };
+    backup_fits(size, free, &temp)
+}
+
+/// [`room_for_backup`]'s answer for an archive of `size` bytes and `free` bytes free where the
+/// temporary folder `temp` is (with room to spare).
+fn backup_fits(size: u64, free: Option<u64>, temp: &str) -> Result<(), String> {
+    const SPARE: u64 = 64 * 1024 * 1024;
+    match free {
+        Some(free) if free < size.saturating_add(SPARE) => {
+            let drive: String = temp.chars().take(2).collect();
+            Err(format!("Glint keeps the archive as it was on {drive} (so Ctrl+Z can bring it back), and there isn't room there for it ({}). Free some space on {drive} and try again.", folder::format_size(size)))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// How long the archive as it was before a change is kept at most (Ctrl+Z forgets it sooner, after 30
@@ -856,6 +892,15 @@ mod tests {
         assert_eq!(outs.iter().filter(|o| o.path.starts_with("elsewhere\\")).count(), 4_000);
         assert!(outs.iter().any(|o| o.path == "elsewhere\\file00005.txt"));
         assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_change_is_refused_up_front_when_the_old_archive_wont_fit_where_its_kept() {
+        let gb = 1024 * 1024 * 1024;
+        let why = backup_fits(10 * gb, Some(4 * gb), "C:\\Users\\me\\AppData\\Local\\Temp").expect_err("no room");
+        assert!(why.contains("C:") && why.contains("Ctrl+Z"), "{why}");
+        assert!(backup_fits(10 * gb, Some(20 * gb), "C:\\Temp").is_ok());
+        assert!(backup_fits(10 * gb, None, "C:\\Temp").is_ok(), "Windows can't say: tried");
     }
 
     #[test]
