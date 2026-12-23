@@ -2359,3 +2359,23 @@ fn multi_core_zip_packs_big_files_only_a_little_ahead_of_the_writer() {
     let mid = big_ahead_sums(&[300 * 1024 * 1024; 20]);
     assert!(may_pack(5, 0, 16, &mid) && !may_pack(7, 0, 16, &mid));
 }
+
+#[test]
+fn a_stray_later_part_doesnt_block_a_complete_split_archive() {
+    let dir = scratch("stray-part");
+    let a = dir.join("Holiday.7z");
+    let noise: Vec<u8> = (0..20_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    archive_with(&a, &[("photo.bin", &noise), ("note.txt", b"sun")]);
+    let len = std::fs::metadata(&a).unwrap().len();
+    let parts = cut_by_size(&s(&a), len * 2 / 3).expect("cut");
+    assert_eq!(parts.len(), 2);
+    std::fs::write(dir.join("Holiday.7z.004"), b"old leftover").unwrap();
+    let first = s(&dir.join("Holiday.7z.001"));
+    let listed = read(&first, "", &first);
+    assert!(listed.error.is_none(), "{:?}", listed.error);
+    assert_eq!(listed.entries.len(), 2);
+    // A part really missing in the middle is still named.
+    std::fs::rename(dir.join("Holiday.7z.002"), dir.join("Holiday.7z.003")).unwrap();
+    assert_eq!(read(&first, "", &first).error.as_deref(), Some("\u{201c}Holiday.7z.002\u{201d} is missing."));
+    let _ = std::fs::remove_dir_all(&dir);
+}

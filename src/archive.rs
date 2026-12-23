@@ -117,7 +117,14 @@ fn open_source(archive: &str) -> Result<Source, String> {
             n += 1;
         }
         if let Some(gap) = (1..last).find(|&n| !there(n)) {
-            return Err(format!("\u{201c}{}\u{201d} is missing.", folder::file_name(&part(gap))));
+            // The parts before the gap are a whole set when the last of them is smaller than the
+            // first (cutting makes every part as big but the last): a part after it is a leftover
+            // from another set, and isn't read (Source::open stops at the gap).
+            let size = |n: usize| std::fs::metadata(part(n)).map_or(0, |m| m.len());
+            let whole = gap > 2 && size(gap - 1) < size(1) && (2..gap - 1).all(|n| size(n) == size(1));
+            if !whole {
+                return Err(format!("\u{201c}{}\u{201d} is missing.", folder::file_name(&part(gap))));
+            }
         }
     }
     Source::open(archive).map_err(|e| open_error(&e))
