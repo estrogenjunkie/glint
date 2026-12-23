@@ -356,7 +356,7 @@ fn look(ask: &Ask, wic: Option<&windows::Win32::Graphics::Imaging::IWICImagingFa
         What::File => {
             shell_facts(&ask.path, &mut facts);
             if facts.dims.is_none() && here && thumbs::is_picture(&ask.ext) {
-                facts.dims = wic.and_then(|w| thumbs::picture_size(w, &ask.path));
+                facts.dims = wic.and_then(|w| thumbs::upright_picture_size(w, &ask.path, facts.orientation));
             }
             if here && thumbs::is_picture(&ask.ext) {
                 if let Some(w) = wic {
@@ -446,7 +446,7 @@ fn size_and_length(item: &IShellItem2) -> (Option<(u32, u32)>, Option<u64>) {
 pub fn size_and_length_of(path: &str, picture: bool, wic: Option<&windows::Win32::Graphics::Imaging::IWICImagingFactory>) -> (Option<(u32, u32)>, Option<u64>) {
     let (mut dims, length) = shell_item(path).map_or((None, None), |item| size_and_length(&item));
     if dims.is_none() && picture {
-        dims = wic.and_then(|w| thumbs::picture_size(w, path));
+        dims = wic.and_then(|w| thumbs::upright_picture_size(w, path, 0));
     }
     (dims, length)
 }

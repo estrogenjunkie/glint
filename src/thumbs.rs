@@ -949,17 +949,12 @@ pub fn upright((w, h): (u32, u32), orientation: u32) -> (u32, u32) {
     }
 }
 
-/// A picture file's size in pixels, from its header only (nothing is decoded).
-pub fn picture_size(wic: &IWICImagingFactory, path: &str) -> Option<(u32, u32)> {
-    let wide = wide_path(path);
-    // SAFETY: as in `decode`.
-    unsafe {
-        let decoder = wic.CreateDecoderFromFilename(PCWSTR(wide.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
-        let frame = decoder.GetFrame(0).ok()?;
-        let (mut w, mut h) = (0u32, 0u32);
-        frame.GetSize(&mut w, &mut h).ok()?;
-        (w > 0 && h > 0).then_some((w, h))
-    }
+/// A picture file's size in pixels as it shows (turned upright the way EXIF says: `orientation`
+/// when Windows knows it, else the file's own), from its header only. Used when Windows has no size
+/// for it, so a photo stored on its side is never drawn into a sideways box.
+pub fn upright_picture_size(wic: &IWICImagingFactory, path: &str, orientation: u32) -> Option<(u32, u32)> {
+    let (size, own) = picture_header(wic, path)?;
+    Some(upright(size, if (1..=8).contains(&orientation) { orientation } else { own }))
 }
 
 /// WIC's turn for an EXIF orientation (1 upright, 3 upside down, 6 and 8 on their side, 2/4/5/7
@@ -1693,6 +1688,9 @@ mod tests {
         let wic = wic_factory().expect("WIC");
         let ((w, h), o) = picture_header(&wic, &path).expect("its header");
         assert_eq!((w, h), (4, 2), "the header says the size as stored");
+        // Told by Windows, its orientation is used; else the file's own.
+        assert_eq!(upright_picture_size(&wic, &path, 6), Some((2, 4)), "the size as it shows");
+        assert_eq!(upright_picture_size(&wic, &path, 1), Some((4, 2)));
         if o == 0 {
             // (This WIC can't read a TIFF's orientation: nothing more to see here.)
             eprintln!("WIC read no orientation here");
@@ -1700,6 +1698,7 @@ mod tests {
             return;
         }
         assert_eq!(o, 6);
+        assert_eq!(upright_picture_size(&wic, &path, 0), Some((2, 4)), "the file's own orientation");
         // Told outright, the file's own orientation isn't looked at (the Space preview's way).
         let as_told = decode(&wic, &path, 64, 64 * 64, 1).expect("decoded as stored");
         assert_eq!((as_told.width, as_told.height), (4, 2));
