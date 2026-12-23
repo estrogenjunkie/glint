@@ -15,7 +15,7 @@
 //! - A newer release without its Glint.exe yet (still being built) isn't offered.
 //! - No release yet, or GitHub's limit on checks reached: About says Glint couldn't check right
 //!   now, and nothing else nags.
-//! - GitHub answers "too many requests" (403/429) to any question: Glint waits as long as GitHub
+//! - GitHub answers "too many requests" (429, or 403 with its rate headers) to any question: Glint waits as long as GitHub
 //!   says (Retry-After, x-ratelimit-reset), or else an hour, doubling up to a day (`RateGate`) - no
 //!   peek, check or download before then.
 //!
@@ -137,8 +137,11 @@ const PEEK_EVERY: Duration = Duration::from_secs(10 * 60);
 const PEEK_JITTER: Duration = Duration::from_secs(2 * 60);
 /// How long one question to GitHub may take, all in all (the newest release; the changelog).
 const CHECK_LIMIT: Duration = Duration::from_secs(60);
-/// How long downloading the new Glint.exe may take, all in all.
-const DOWNLOAD_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// How long downloading the new Glint.exe may take, all in all: long, so a slow line (a phone's
+/// hotspot) gets there too, as long as data keeps coming (`DOWNLOAD_STALL`).
+const DOWNLOAD_LIMIT: Duration = Duration::from_secs(3 * 60 * 60);
+/// The download stops when no data came for this long.
+const DOWNLOAD_STALL: Duration = Duration::from_secs(2 * 60);
 /// WinHTTP's time limits for each step, in milliseconds: finding the server, connecting, sending,
 /// and each wait for more of the answer.
 const STEP_LIMITS: [i32; 4] = [15_000, 15_000, 30_000, 30_000];
@@ -843,6 +846,33 @@ unsafe fn note_limit(request: *mut c_void, status: u32) -> NetError {
     NetError::Limited(status)
 }
 
+/// Whether a 403 answer is GitHub's "too many requests" (its rate headers say so), not a "no" from
+/// a proxy or a firewall: only that one makes Glint wait.
+///
+/// SAFETY: `request` is an open WinHTTP request whose answer has been received.
+unsafe fn says_limited(request: *mut c_void) -> bool {
+    let retry_after = unsafe { header(request, WINHTTP_QUERY_RETRY_AFTER, None) };
+    let remaining = unsafe { header(request, WINHTTP_QUERY_CUSTOM, Some(w!("x-ratelimit-remaining"))) };
+    is_rate_limit(retry_after.as_deref(), remaining.as_deref())
+}
+
+/// [`says_limited`] from the two headers.
+fn is_rate_limit(retry_after: Option<&str>, remaining: Option<&str>) -> bool {
+    retry_after.is_some_and(|r| !r.trim().is_empty()) || remaining.is_some_and(|r| r.trim() == "0")
+}
+
+/// Why a request gives up now, if it does: it took longer than `limit` all in all, or (`stall`)
+/// no data came for that long.
+fn give_up(elapsed: Duration, since_data: Duration, limit: Duration, stall: Option<Duration>) -> Option<String> {
+    if elapsed > limit {
+        return Some(format!("it took longer than {} seconds", limit.as_secs()));
+    }
+    match stall {
+        Some(stall) if since_data > stall => Some(format!("no data came for {} seconds", stall.as_secs())),
+        _ => None,
+    }
+}
+
 /// One header of a received answer, as text (`name` for WINHTTP_QUERY_CUSTOM). None when it isn't there.
 ///
 /// SAFETY: `request` is an open WinHTTP request whose answer has been received.
@@ -914,7 +944,7 @@ fn target(host: &str, path: &str) -> (Vec<u16>, Vec<u16>, u16, bool) {
 /// more request headers ("Name: value" lines), besides "User-Agent: Glint/<version>". All of it
 /// may take at most `limit`. Redirects are followed (never from HTTPS to plain HTTP); an answer
 /// other than 200 in the end is `NetError::Status`.
-fn get(url: &str, headers: &str, limit: Duration, mut take: impl FnMut(&[u8]) -> Result<(), String>) -> Result<(), NetError> {
+fn get(url: &str, headers: &str, limit: Duration, stall: Option<Duration>, mut take: impl FnMut(&[u8]) -> Result<(), String>) -> Result<(), NetError> {
     let (host, path) = split_https(url).ok_or_else(|| NetError::Failed(format!("\"{url}\" isn't an https:// address")))?;
     let started = Instant::now();
     let agent = wide(&format!("Glint/{}", log::VERSION));
@@ -944,7 +974,7 @@ fn get(url: &str, headers: &str, limit: Duration, mut take: impl FnMut(&[u8]) ->
         let mut len = std::mem::size_of::<u32>() as u32;
         WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut u32 as *mut c_void), &mut len, std::ptr::null_mut())
             .map_err(net_failed)?;
-        if status == 403 || status == 429 {
+        if status == 429 || (status == 403 && says_limited(request.0)) {
             return Err(note_limit(request.0, status));
         }
         if status != 200 {
@@ -952,15 +982,17 @@ fn get(url: &str, headers: &str, limit: Duration, mut take: impl FnMut(&[u8]) ->
         }
         RATE.lock().unwrap_or_else(PoisonError::into_inner).answered();
         let mut buffer = vec![0u8; 64 * 1024];
+        let mut last_data = Instant::now();
         loop {
-            if started.elapsed() > limit {
-                return Err(NetError::Failed(format!("it took longer than {} seconds", limit.as_secs())));
+            if let Some(why) = give_up(started.elapsed(), last_data.elapsed(), limit, stall) {
+                return Err(NetError::Failed(why));
             }
             let mut read = 0u32;
             WinHttpReadData(request.0, buffer.as_mut_ptr() as *mut c_void, buffer.len() as u32, &mut read).map_err(net_failed)?;
             if read == 0 {
                 return Ok(());
             }
+            last_data = Instant::now();
             take(&buffer[..read as usize]).map_err(NetError::Failed)?;
         }
     }
@@ -991,7 +1023,7 @@ fn points_to(url: &str) -> Result<Option<String>, NetError> {
         let mut len = std::mem::size_of::<u32>() as u32;
         WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut u32 as *mut c_void), &mut len, std::ptr::null_mut())
             .map_err(net_failed)?;
-        if status == 403 || status == 429 {
+        if status == 429 || (status == 403 && says_limited(request.0)) {
             return Err(note_limit(request.0, status));
         }
         if !(300..400).contains(&status) {
@@ -1028,7 +1060,7 @@ fn newest_version(repo: &str) -> Result<Option<Version>, NetError> {
 /// The body of the answer to `url` (see `get`), at most MAX_ANSWER bytes.
 fn fetch(url: &str, headers: &str) -> Result<Vec<u8>, NetError> {
     let mut body = Vec::new();
-    get(url, headers, CHECK_LIMIT, |piece| {
+    get(url, headers, CHECK_LIMIT, None, |piece| {
         if body.len() + piece.len() > MAX_ANSWER {
             return Err("GitHub's answer was far too long".into());
         }
@@ -1496,7 +1528,7 @@ fn download(release: &Release, cache: &Path) -> Result<PathBuf, String> {
     let mut written = 0u64;
     let mut fingerprint = Sha256::new();
     status_lock().downloading = Some((0, release.size));
-    let got = get(&release.url, "", DOWNLOAD_LIMIT, |piece| {
+    let got = get(&release.url, "", DOWNLOAD_LIMIT, Some(DOWNLOAD_STALL), |piece| {
         if STOP.load(Ordering::SeqCst) {
             return Err("Glint was closed before it was done".into());
         }
@@ -2703,6 +2735,23 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing left behind");
         assert!(can_write_beside(&dir.join("gone").join("Glint.exe")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_403_with_githubs_rate_headers_makes_glint_wait() {
+        assert!(!is_rate_limit(None, None), "a proxy's plain 403");
+        assert!(!is_rate_limit(None, Some("57")));
+        assert!(is_rate_limit(None, Some("0")));
+        assert!(is_rate_limit(Some("60"), None));
+    }
+
+    #[test]
+    fn a_slow_download_goes_on_while_data_keeps_coming() {
+        let min = |m: u64| Duration::from_secs(m * 60);
+        assert_eq!(give_up(min(25), Duration::from_secs(1), DOWNLOAD_LIMIT, Some(DOWNLOAD_STALL)), None, "25 minutes on a slow line");
+        assert!(give_up(min(25), min(3), DOWNLOAD_LIMIT, Some(DOWNLOAD_STALL)).is_some(), "nothing for 3 minutes");
+        assert!(give_up(min(2), Duration::ZERO, CHECK_LIMIT, None).is_some(), "a check still has its minute");
+        assert!(DOWNLOAD_LIMIT >= min(60));
     }
 
     #[test]
