@@ -9,8 +9,8 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::sync::mpsc::channel;
-use std::sync::{Arc, OnceLock};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::core::PCWSTR;
@@ -359,28 +359,95 @@ pub fn read_drives() -> Vec<Drive> {
         .collect();
 
     let (tx, rx) = channel();
+    let mut answered = vec![false; drives.len()];
     for (i, d) in drives.iter().enumerate() {
-        let (tx, root) = (tx.clone(), d.root.clone());
-        // If no thread can be had, that drive just stays without its details.
-        let _ = std::thread::Builder::new().name("drive info".into()).spawn(move || {
-            let _ = tx.send((i, volume_info(&root)));
-        });
+        // A drive still being asked from before (a network drive that's away) isn't asked again:
+        // this read waits for that answer instead.
+        let _ = ask_drive(i, &d.root, &tx);
     }
     drop(tx);
     let deadline = Instant::now() + DRIVE_WAIT;
     // Ends when every drive has answered (all senders gone) or the time is up.
     while let Ok((i, info)) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        answered[i] = true;
         let (Some(d), Some((label, total, free))) = (drives.get_mut(i), info) else { continue };
         if !label.is_empty() {
             d.name = format!("{label} ({})", &d.root[..2]);
         }
         (d.total, d.free, d.ready) = (total, free, true);
     }
+    // A drive that didn't answer in time keeps the name it had when it last did.
+    let known = drives_known();
+    for (d, _) in drives.iter_mut().zip(&answered).filter(|(_, a)| !**a) {
+        if let Some((label, ..)) = known.get(&d.root).filter(|(l, ..)| !l.is_empty()) {
+            d.name = format!("{label} ({})", &d.root[..2]);
+        }
+    }
     drives
 }
 
+/// The drives being asked for their details right now (their threads may be stuck on a network
+/// drive that's away), each with when it was asked and the reads waiting for its answer, and each
+/// drive's last answer.
+type DriveAnswer = (usize, Option<(String, u64, u64)>);
+type DriveWaiters = (Instant, Vec<(usize, Sender<DriveAnswer>)>);
+static DRIVES_ASKED: Mutex<Option<HashMap<String, DriveWaiters>>> = Mutex::new(None);
+static DRIVES_KNOWN: Mutex<Option<HashMap<String, (String, u64, u64)>>> = Mutex::new(None);
+
+fn drives_known() -> HashMap<String, (String, u64, u64)> {
+    DRIVES_KNOWN.lock().map(|m| m.clone().unwrap_or_default()).unwrap_or_default()
+}
+
+/// Asks drive `root` for its details on a thread of its own, which sends them as (i, details).
+/// False when it's still being asked from before (or no thread can be had): it isn't asked twice,
+/// but this read gets the answer too when it comes - unless it was asked longer ago than a read
+/// waits (it hangs: a network drive that's away), so this read isn't held up by it as well.
+fn ask_drive(i: usize, root: &str, tx: &Sender<DriveAnswer>) -> bool {
+    {
+        let Ok(mut asked) = DRIVES_ASKED.lock() else { return false };
+        let asked = asked.get_or_insert_with(Default::default);
+        if let Some((since, waiting)) = asked.get_mut(root) {
+            if since.elapsed() < DRIVE_WAIT {
+                waiting.push((i, tx.clone()));
+            }
+            return false;
+        }
+        asked.insert(root.to_string(), (Instant::now(), vec![(i, tx.clone())]));
+    }
+    let r = root.to_string();
+    let started = std::thread::Builder::new().name("drive info".into()).spawn(move || {
+        let info = volume_info(&r);
+        if let (Ok(mut known), Some(info)) = (DRIVES_KNOWN.lock(), &info) {
+            known.get_or_insert_with(Default::default).insert(r.clone(), info.clone());
+        }
+        let waiting = DRIVES_ASKED.lock().ok().and_then(|mut a| a.get_or_insert_with(Default::default).remove(&r)).map(|(_, w)| w).unwrap_or_default();
+        for (i, tx) in waiting {
+            let _ = tx.send((i, info.clone()));
+        }
+    });
+    if started.is_err() {
+        if let Ok(mut asked) = DRIVES_ASKED.lock() {
+            asked.get_or_insert_with(Default::default).remove(root);
+        }
+        return false;
+    }
+    true
+}
+
+/// For tests: drive roots that take this long to answer.
+#[cfg(test)]
+static SLOW_DRIVE: Mutex<Vec<(String, std::time::Duration)>> = Mutex::new(Vec::new());
+
 /// A drive's label, total and free bytes - or None when it isn't ready (an empty DVD drive).
 fn volume_info(root: &str) -> Option<(String, u64, u64)> {
+    #[cfg(test)]
+    {
+        let slow = SLOW_DRIVE.lock().unwrap().iter().find(|(r, _)| r == root).cloned();
+        if let Some((r, wait)) = slow {
+            std::thread::sleep(wait);
+            return Some((format!("label of {r}"), 1, 1));
+        }
+    }
     let root_w = wide(root);
     let mut label = [0u16; 261];
     // SAFETY: `root_w` outlives the call; `label` is a writable buffer of the given length.
@@ -2291,6 +2358,56 @@ mod tests {
         *SLOW_PART.lock().unwrap() = None;
         assert_eq!(real_case_within(&typed, Duration::from_secs(5)), format!("{d}\\Sleepy"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A drive that is slow to answer (a network drive that's away) isn't asked again while it's
+    /// still being asked: refreshing doesn't pile up threads.
+    #[test]
+    fn a_drive_still_being_asked_isnt_asked_again() {
+        SLOW_DRIVE.lock().unwrap().push(("Q:\\".into(), std::time::Duration::from_millis(400)));
+        let (tx, rx) = channel();
+        assert!(ask_drive(0, "Q:\\", &tx));
+        assert!(!ask_drive(0, "Q:\\", &tx), "still being asked");
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok());
+        assert_eq!(drives_known().get("Q:\\").map(|k| k.0.as_str()), Some("label of Q:\\"));
+        assert!(ask_drive(0, "Q:\\", &tx), "answered: asked again next time");
+        let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
+        SLOW_DRIVE.lock().unwrap().retain(|(r, _)| r != "Q:\\");
+    }
+
+    /// Two drive-list reads at once (This PC read while the sidebar's list is read, F5 twice) both
+    /// get the drive's answer: the second waits for the thread already asking instead of going
+    /// without.
+    #[test]
+    fn a_second_read_at_once_gets_the_same_answer() {
+        SLOW_DRIVE.lock().unwrap().push(("P:\\".into(), std::time::Duration::from_millis(300)));
+        let (tx1, rx1) = channel();
+        let (tx2, rx2) = channel();
+        assert!(ask_drive(3, "P:\\", &tx1));
+        ask_drive(5, "P:\\", &tx2);
+        drop((tx1, tx2));
+        let first = rx1.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let second = rx2.recv_timeout(std::time::Duration::from_secs(5)).expect("the second read is answered too");
+        assert_eq!(first.0, 3);
+        assert_eq!(second.0, 5, "with its own index");
+        assert_eq!(second.1.map(|i| i.0), Some("label of P:\\".to_string()));
+        SLOW_DRIVE.lock().unwrap().retain(|(r, _)| r != "P:\\");
+    }
+
+    /// A drive that has been hanging longer than a read waits (a network drive that's away): a
+    /// new read doesn't wait for it too, so This PC's F5 isn't held up each time while it hangs.
+    #[test]
+    fn a_read_doesnt_wait_for_a_drive_that_hangs_from_before() {
+        SLOW_DRIVE.lock().unwrap().push(("O:\\".into(), DRIVE_WAIT + Duration::from_millis(1500)));
+        let (tx1, rx1) = channel();
+        assert!(ask_drive(0, "O:\\", &tx1));
+        std::thread::sleep(DRIVE_WAIT + Duration::from_millis(200));
+        let (tx2, rx2) = channel();
+        assert!(!ask_drive(0, "O:\\", &tx2), "still being asked: not asked twice");
+        drop((tx1, tx2));
+        assert_eq!(rx2.recv_timeout(Duration::from_millis(500)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected), "the late read goes on at once");
+        let _ = rx1.recv_timeout(Duration::from_secs(5));
+        SLOW_DRIVE.lock().unwrap().retain(|(r, _)| r != "O:\\");
     }
 
     #[test]
