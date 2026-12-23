@@ -398,25 +398,38 @@ pub fn rows_for(all: &[Item], text: &str) -> Vec<Item> {
     if t.is_empty() {
         return all.iter().take(MAX_ROWS).cloned().collect();
     }
-    let rank = |it: &Item| {
-        let by_name = score(&it.name, t).map(|s| (s, !FIRST_AMONG_EQUALS.contains(&it.name.as_str())));
-        let by_others = by_other_words(it, t).map(|whole| if whole { (0, false) } else { (2, true) });
-        match (by_name, by_others) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+    let ranked = |t: &str| -> Vec<(u32, usize)> {
+        let rank = |it: &Item| {
+            let by_name = score(&it.name, t).map(|s| (s, !FIRST_AMONG_EQUALS.contains(&it.name.as_str())));
+            let by_others = by_other_words(it, t).map(|whole| if whole { (0, false) } else { (2, true) });
+            match (by_name, by_others) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            }
+        };
+        let mut found: Vec<(u32, bool, usize)> = all.iter().enumerate().filter_map(|(i, it)| rank(it).map(|(s, later)| (s, later, i))).collect();
+        found.sort();
+        found.into_iter().map(|(s, _, i)| (s, i)).collect()
     };
-    let mut found: Vec<(u32, bool, usize)> = all.iter().enumerate().filter_map(|(i, it)| rank(it).map(|(s, later)| (s, later, i))).collect();
-    found.sort();
-    let found: Vec<(u32, usize)> = found.into_iter().map(|(s, _, i)| (s, i)).collect();
+    let found = ranked(t);
     if looks_like_path(t) {
         let go = Item::new(&format!("Go to {t}"), "", Action::Run(Command::Navigate(t.to_string())));
         let best = found.into_iter().take(MAX_ROWS - 1).map(|(_, i)| all[i].clone());
         return std::iter::once(go).chain(best).collect();
     }
     let search = Item::new(&format!("Search for \u{201c}{t}\u{201d} here"), "", Action::Search(t.to_string()));
-    if is_pattern(t) {
+    // (Not with words in quotes: Select goes by names only, so it would pick files without them.)
+    if is_pattern(t) && NameFilter::new(t).inside().is_empty() {
         let select = Item::new(&format!("Select {t}"), "", Action::SelectPattern(t.to_string()));
+        // A word asked about ("split?"): the commands it names come first, Select after them.
+        let asked = t.trim_end_matches('?').trim_end();
+        if asked.len() < t.len() && !asked.is_empty() && !asked.contains(['*', '?']) && !t.to_lowercase().contains("tag:") {
+            let commands = ranked(asked);
+            if !commands.is_empty() {
+                let best = commands.into_iter().take(MAX_ROWS - 2).map(|(_, i)| all[i].clone());
+                return best.chain([select, search]).collect();
+            }
+        }
         let best = found.into_iter().take(MAX_ROWS - 2).map(|(_, i)| all[i].clone());
         return std::iter::once(select).chain(best).chain(std::iter::once(search)).collect();
     }
@@ -1229,6 +1242,23 @@ mod tests {
         assert_eq!(rows_for(&all, "SPLIT VIEW")[0].name, "Split view");
         assert!(score("Caf\u{e9} menu", "CAF\u{c9}").is_some());
         assert!(score("Cafe menu", "caf\u{e9}").is_none());
+    }
+
+    #[test]
+    fn a_question_mark_after_a_command_still_finds_it_and_quotes_offer_no_select() {
+        let app = AppState::for_tests(crate::settings::Settings::default());
+        let all = actions(&app);
+        let rows = rows_for(&all, "split?");
+        assert!(!matches!(rows[0].action, Action::SelectPattern(_)), "{}", rows[0].name);
+        assert_eq!(rows[0].name, rows_for(&all, "split")[0].name);
+        assert!(rows.iter().any(|r| matches!(r.action, Action::SelectPattern(_))), "still there, after the commands");
+        // A real pattern still starts with Select.
+        assert!(matches!(rows_for(&all, "report-??.txt")[0].action, Action::SelectPattern(_)));
+        assert!(matches!(rows_for(&all, "??")[0].action, Action::SelectPattern(_)));
+        // Words in quotes: Select can't look inside files, so it isn't offered; Search is.
+        let rows = rows_for(&all, "\"hello\" *.md");
+        assert!(!rows.iter().any(|r| matches!(r.action, Action::SelectPattern(_))));
+        assert!(matches!(rows.last().unwrap().action, Action::Search(_)));
     }
 
     #[test]
