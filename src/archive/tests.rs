@@ -2,7 +2,7 @@ use super::*;
 
 fn scratch(name: &str) -> PathBuf {
     // (Its own per process: two test runs at once never share a folder.)
-    let dir = std::env::temp_dir().join("glint-archive-tests").join(format!("{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join("glint-archive-tests").join(std::process::id().to_string()).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     dir
@@ -2378,6 +2378,26 @@ fn a_stray_later_part_doesnt_block_a_complete_split_archive() {
     // A part really missing in the middle is still named.
     std::fs::rename(dir.join("Holiday.7z.002"), dir.join("Holiday.7z.003")).unwrap();
     assert_eq!(read(&first, "", &first).error.as_deref(), Some("\u{201c}Holiday.7z.002\u{201d} is missing."));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_that_was_empty_when_found_but_grew_is_packed_as_it_is_now() {
+    let dir = scratch("grew");
+    let top = dir.join("Logs");
+    std::fs::create_dir_all(&top).unwrap();
+    std::fs::write(top.join("log.txt"), b"").unwrap();
+    std::fs::write(top.join("other.txt"), b"x").unwrap();
+    let plan = plan_pack(&[s(&top)], &AtomicBool::new(false)).expect("plan").expect("not stopped");
+    std::fs::write(top.join("log.txt"), b"hello").unwrap();
+    for format in [Format::Zip, Format::SevenZ] {
+        let out = dir.join(format!("Logs{}", format.ext()));
+        pack(&plan, &s(&out), format).expect("pack");
+        let back = dir.join(format!("back{}", format.ext().replace('.', "")));
+        std::fs::create_dir_all(&back).unwrap();
+        extract_all(&s(&out), &s(&back), &mut Vec::new()).expect("extract");
+        assert_eq!(std::fs::read(back.join("Logs").join("log.txt")).unwrap(), b"hello", "{format:?}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

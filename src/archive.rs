@@ -2448,7 +2448,10 @@ fn pack_7z(plan: &Packing, file: File, out: &Path, password: Option<&str>, meter
     let mut packed: (Vec<&Packed>, u64) = (Vec::new(), 0);
     let mut stored: (Vec<&Packed>, u64) = (Vec::new(), 0);
     for p in &plan.items {
-        if p.is_dir || p.size == 0 {
+        // (A file that was empty when found but has something in it now is packed as it is now,
+        // like a file whose size changed otherwise.)
+        let empty = p.size == 0 && std::fs::metadata(&p.path).map_or(true, |m| m.len() == 0);
+        if p.is_dir || empty {
             w.push_archive_entry::<&[u8]>(sevenz_entry(p), None).map_err(seven_error)?;
             continue;
         }
