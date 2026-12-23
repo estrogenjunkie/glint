@@ -1891,6 +1891,8 @@ struct Packed {
     modified: Option<SystemTime>,
     created: Option<SystemTime>,
     accessed: Option<SystemTime>,
+    /// Windows' attributes to store (7z only): those a 7z being changed had for it.
+    attributes: Option<u32>,
 }
 
 /// The name a new archive of `paths` gets, without .zip / .7z: one file's name without its
@@ -1940,7 +1942,7 @@ impl Packing {
     fn add(&mut self, path: &Path, name: String, meta: &std::fs::Metadata) {
         let size = if meta.is_dir() { 0 } else { meta.len() };
         self.total += size;
-        self.items.push(Packed { path: path.to_path_buf(), name, is_dir: meta.is_dir(), size, modified: meta.modified().ok(), created: meta.created().ok(), accessed: meta.accessed().ok() });
+        self.items.push(Packed { path: path.to_path_buf(), name, is_dir: meta.is_dir(), size, modified: meta.modified().ok(), created: meta.created().ok(), accessed: meta.accessed().ok(), attributes: None });
     }
 }
 
@@ -2493,6 +2495,10 @@ fn sevenz_entry(p: &Packed) -> sevenz_rust2::ArchiveEntry {
     if let Some(t) = time(p.accessed) {
         entry.access_date = t;
         entry.has_access_date = true;
+    }
+    if let Some(a) = p.attributes {
+        entry.windows_attributes = a;
+        entry.has_windows_attributes = true;
     }
     entry
 }

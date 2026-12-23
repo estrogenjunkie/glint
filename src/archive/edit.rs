@@ -691,6 +691,20 @@ fn write_7z(archive: &str, opened: &mut Opened, items: &[Item], outs: &[Out], di
     // The names the 7z stores, and its entries Glint doesn't list (names that climb out, like
     // "a/../b.txt", or are only dots): no change is about those, so they're packed again as they
     // were, under a made-up name while unpacked.
+    // Each entry's created and accessed times and attributes, kept for what stays.
+    type Kept7z = (Option<SystemTime>, Option<SystemTime>, Option<u32>);
+    let kept_meta: Vec<Kept7z> = match opened {
+        Opened::SevenZ(a, _) => a
+            .files
+            .iter()
+            .map(|f| {
+                let time = |has: bool, t: sevenz_rust2::NtTime| (has && u64::from(t) > 0).then(|| SystemTime::from(t));
+                (time(f.has_creation_date, f.creation_date), time(f.has_access_date, f.access_date), f.has_windows_attributes.then_some(f.windows_attributes))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let meta_of = |index: usize| kept_meta.get(index).copied().unwrap_or((None, None, None));
     let (stored, unlisted): (Vec<String>, Vec<Item>) = match opened {
         Opened::SevenZ(a, _) => {
             let listed: HashSet<usize> = items.iter().map(|i| i.index).collect();
@@ -742,12 +756,16 @@ fn write_7z(archive: &str, opened: &mut Opened, items: &[Item], outs: &[Out], di
                 _ => o.path.replace('\\', "/"),
             };
             let packed = match o.source {
-                Source::Kept(i) if !o.is_dir => Packed { path: unpacked[&i].clone(), name, is_dir: false, size: items[i].size, modified: o.modified, created: None, accessed: None },
+                Source::Kept(i) => {
+                    let (created, accessed, attributes) = meta_of(items[i].index);
+                    let path = if o.is_dir { PathBuf::new() } else { unpacked[&i].clone() };
+                    Packed { path, name, is_dir: o.is_dir, size: if o.is_dir { 0 } else { items[i].size }, modified: o.modified, created, accessed, attributes }
+                }
                 Source::Disk(at) => {
                     let p = &disk.items[at];
-                    Packed { path: p.path.clone(), name, is_dir: p.is_dir, size: p.size, modified: p.modified, created: p.created, accessed: p.accessed }
+                    Packed { path: p.path.clone(), name, is_dir: p.is_dir, size: p.size, modified: p.modified, created: p.created, accessed: p.accessed, attributes: None }
                 }
-                _ => Packed { path: PathBuf::new(), name, is_dir: o.is_dir, size: 0, modified: o.modified, created: None, accessed: None },
+                _ => Packed { path: PathBuf::new(), name, is_dir: o.is_dir, size: 0, modified: o.modified, created: None, accessed: None, attributes: None },
             };
             plan.total += packed.size;
             plan.items.push(packed);
@@ -756,7 +774,8 @@ fn write_7z(archive: &str, opened: &mut Opened, items: &[Item], outs: &[Out], di
             let name = stored.get(item.index).cloned().unwrap_or_default();
             let path = if item.is_dir { PathBuf::new() } else { unpacked[&(first_unlisted + k)].clone() };
             plan.total += item.size;
-            plan.items.push(Packed { path, name, is_dir: item.is_dir, size: item.size, modified: filetime_to_system(item.modified), created: None, accessed: None });
+            let (created, accessed, attributes) = meta_of(item.index);
+            plan.items.push(Packed { path, name, is_dir: item.is_dir, size: item.size, modified: filetime_to_system(item.modified), created, accessed, attributes });
         }
         super::pack_7z(&plan, file, out, None, &meter)
     })();
@@ -952,6 +971,30 @@ mod tests {
         forget_old_in(&root, std::time::Duration::from_millis(10));
         assert!(!root.join("abc").exists() && !root.join("def").exists(), "{:?}", names_in(&root));
         assert!(root.join("before").exists() && names_in(&root.join("before")).is_empty());
+    }
+
+    #[test]
+    fn a_change_to_a_7z_keeps_the_other_files_dates_and_attributes() {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter, NtTime};
+        let t = Scratch::new("dates7z");
+        let a = t.join("dates.7z");
+        let made = NtTime::from(132_000_000_000_000_000u64);
+        let seen = NtTime::from(133_000_000_000_000_000u64);
+        let mut w = ArchiveWriter::create(&a).expect("create");
+        for name in ["a.txt", "b.txt"] {
+            let mut e = ArchiveEntry::new_file(name);
+            (e.creation_date, e.has_creation_date, e.access_date, e.has_access_date) = (made, true, seen, true);
+            (e.windows_attributes, e.has_windows_attributes) = (0x21, true);
+            w.push_archive_entry(e, Some(&b"data"[..])).expect("file");
+        }
+        w.finish().expect("finish");
+        edit(&a, Change::Rename { from: "a.txt".into(), name: "c.txt".into() });
+        let r = sevenz_rust2::Archive::open(&a).expect("open");
+        for f in &r.files {
+            assert!(f.has_creation_date && u64::from(f.creation_date) == u64::from(made), "{}", f.name);
+            assert!(f.has_access_date && u64::from(f.access_date) == u64::from(seen), "{}", f.name);
+            assert!(f.has_windows_attributes && f.windows_attributes == 0x21, "{}", f.name);
+        }
     }
 
     #[test]
