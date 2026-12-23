@@ -495,13 +495,27 @@ const KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(2 * 24 * 60
 
 /// Removes the versions of archives kept for Ctrl+Z ([`backup_path`]) that are older than
 /// `KEPT_FOR`: a Glint closed since can't undo them any more (one still open keeps them that long).
+/// Files taken out of archives to open, copy or drag ([`super::temp_dir_for`]) go after as long too:
+/// Windows doesn't clear %TEMP% by itself unless Storage Sense is set up for it.
 pub fn forget_old_versions() {
-    let dir = std::env::temp_dir().join("Glint").join("archives").join("before");
-    let Ok(list) = std::fs::read_dir(&dir) else { return };
-    for e in list.flatten() {
-        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > KEPT_FOR);
-        if old {
-            let _ = std::fs::remove_dir_all(e.path());
+    forget_old_in(&std::env::temp_dir().join("Glint").join("archives"), KEPT_FOR);
+}
+
+/// [`forget_old_versions`] in `root` (%TEMP%\Glint\archives): "before"'s folders, and each
+/// archive's numbered take-out folders, older than `kept_for` (a file still open stays).
+fn forget_old_in(root: &Path, kept_for: std::time::Duration) {
+    let old = |e: &std::fs::DirEntry| e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > kept_for);
+    let Ok(list) = std::fs::read_dir(root) else { return };
+    for archive in list.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+        let Ok(inside) = std::fs::read_dir(archive.path()) else { continue };
+        for e in inside.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+            if old(&e) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+        // An archive's folder with nothing left in it goes too ("before" stays).
+        if archive.file_name() != "before" {
+            let _ = std::fs::remove_dir(archive.path());
         }
     }
 }
@@ -921,6 +935,23 @@ mod tests {
         assert_eq!(notes.len(), 1, "{got:?}");
         assert_eq!(notes[0].1.as_deref(), Some(&b"A"[..]), "the dotted file's own data");
         let _ = std::fs::remove_file(&dotted);
+    }
+
+    #[test]
+    fn old_take_outs_are_cleared_like_old_versions() {
+        let t = Scratch::new("forget");
+        let root = t.dir("archives");
+        for d in ["before\\0123", "abc\\1", "abc\\2", "def\\1"] {
+            let dir = root.join(d);
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            std::fs::write(dir.join("video.bin"), b"taken out").expect("write");
+        }
+        forget_old_in(&root, std::time::Duration::from_secs(3600));
+        assert_eq!(names_in(&root.join("abc")).len(), 2, "new ones stay");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        forget_old_in(&root, std::time::Duration::from_millis(10));
+        assert!(!root.join("abc").exists() && !root.join("def").exists(), "{:?}", names_in(&root));
+        assert!(root.join("before").exists() && names_in(&root.join("before")).is_empty());
     }
 
     #[test]

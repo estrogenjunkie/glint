@@ -2725,14 +2725,25 @@ impl Read for Feed<'_> {
 /// folders of the same name from different places in the archive aren't mixed together, and a
 /// file still open from an earlier take-out isn't in the way.
 pub fn temp_dir_for(archive: &str) -> Result<String, String> {
-    let dir = temp_home(archive)?;
-    // The earlier take-outs stay (Windows clears %TEMP% in time), so counting starts past them.
-    let mut n = std::fs::read_dir(&dir).map_or(0, |d| d.count()) + 1;
+    fresh_folder_in(&temp_home(archive)?)
+}
+
+/// A new numbered folder (1, 2...) in `dir`, for [`temp_dir_for`].
+fn fresh_folder_in(dir: &Path) -> Result<String, String> {
+    // The earlier take-outs stay (for two days: `forget_old_versions`), so counting starts past them.
+    let mut n = std::fs::read_dir(dir).map_or(0, |d| d.count()) + 1;
+    let mut remade = false;
     loop {
         let fresh = dir.join(n.to_string());
         match std::fs::create_dir(&fresh) {
             Ok(()) => return Ok(fresh.to_string_lossy().into_owned()),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
+            // (The start-up clean-up removes an archive's folder once it's empty, and may just have
+            // removed this one: made again, once.)
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !remade => {
+                remade = true;
+                std::fs::create_dir_all(dir).map_err(|e| write_error(dir, &e))?;
+            }
             Err(e) => return Err(write_error(&fresh, &e)),
         }
     }

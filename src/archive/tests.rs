@@ -2379,3 +2379,17 @@ fn a_stray_later_part_doesnt_block_a_complete_split_archive() {
     assert_eq!(read(&first, "", &first).error.as_deref(), Some("\u{201c}Holiday.7z.002\u{201d} is missing."));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_take_out_folder_is_made_even_when_its_archives_folder_was_just_cleared_away() {
+    // The start-up clean-up (`forget_old_versions`, on its own thread, or another Glint starting)
+    // removes an archive's folder once it's empty: one just made for a take-out can go before its
+    // numbered folder is made in it.
+    let dir = scratch("take-out-race");
+    let home = dir.join("0123456789ab");
+    let _ = std::fs::remove_dir_all(&home);
+    let made = fresh_folder_in(&home).expect("a folder all the same");
+    assert!(Path::new(&made).is_dir(), "{made}");
+    assert_eq!(crate::folder::file_name(&made), "1");
+    let _ = std::fs::remove_dir_all(&dir);
+}
