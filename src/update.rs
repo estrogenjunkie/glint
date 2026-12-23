@@ -1422,10 +1422,34 @@ fn may_replace(ours: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a file can be made next to `ours` (the copy of the new exe goes there first): tried
+/// with a file named like that copy, removed at once.
+fn can_write_beside(ours: &Path) -> Result<(), String> {
+    let dir = ours.parent().ok_or("glint.exe has no folder")?;
+    let stem = ours.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Glint".into());
+    let probe = dir.join(format!("{stem}.update-{}.exe", std::process::id()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        // (One left by an earlier try: it can be written, then.)
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(format!(
+            "Glint can't write to its own folder ({}), so it can't update itself there. Move the Glint folder somewhere you can write to (your Documents, say), or download the new Glint.exe and put it there yourself.",
+            dir.display()
+        )),
+        Err(e) => Err(format!("Glint can't write to its own folder ({}): {e}", dir.display())),
+    }
+}
+
 /// Puts the new Glint.exe in place of ours (see the module comment). Returns the exe now in place.
 fn install(release: &Release) -> Result<PathBuf, String> {
     let ours = std::env::current_exe().map_err(|e| format!("Failed to find Glint.exe ({e})"))?;
     may_replace(&ours)?;
+    // (A folder Glint can't write to is found before the whole download, not after it.)
+    can_write_beside(&ours)?;
     let expected = Version::parse(&release.version).ok_or("the new version number can't be read")?;
     let downloaded = download(release, &settings::folders().cache)?;
     if STOP.load(Ordering::SeqCst) {
@@ -2667,6 +2691,18 @@ mod tests {
         assert!(!worth_a_check(&new, &ours, &s, &st, 100));
         let s = Settings::default();
         assert!(!worth_a_check(&new, &ours, &s, &st, 100));
+    }
+
+    #[test]
+    fn a_folder_glint_cant_write_to_is_found_before_downloading() {
+        let dir = std::env::temp_dir().join(format!("glint-update-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("Glint.exe");
+        assert_eq!(can_write_beside(&exe), Ok(()));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing left behind");
+        assert!(can_write_beside(&dir.join("gone").join("Glint.exe")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
