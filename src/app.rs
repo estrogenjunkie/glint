@@ -1440,8 +1440,9 @@ impl AppState {
     }
 
     fn go(&mut self, input: &str) {
-        // (Typed in other capitals: the folder's real names show.)
-        let path = folder::real_case(&folder::resolve(input, &self.tab().path));
+        // (Typed in other capitals: the folder's real names show. Not waited for long: a disk
+        // that has spun down, or a link to a server that's away, would freeze the window.)
+        let path = folder::real_case_within(&folder::resolve(input, &self.tab().path), folder::REAL_CASE_WAIT);
         let t = self.tab_mut();
         if path == t.path {
             self.refresh();

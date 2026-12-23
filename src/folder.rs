@@ -1405,8 +1405,71 @@ pub fn real_case(path: &str) -> String {
     out
 }
 
+/// How long `go` waits for [`real_case`] before it goes with the path as typed.
+pub const REAL_CASE_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// [`real_case`] on a thread of its own, waiting at most `wait` for it: a disk that has spun down,
+/// or a link to a server that's away, gives the path as it is instead of freezing the window.
+/// A disk still being asked by a [`real_case_within`] thread that wasn't waited for to the end is
+/// not asked again until that one ends: each Go on a disk that hangs would leave one more thread.
+pub fn real_case_within(path: &str, wait: std::time::Duration) -> String {
+    let Some(disk) = real_case_disk(path) else { return path.to_string() };
+    {
+        let mut busy = REAL_CASE_BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        if busy.contains(&disk) {
+            return path.to_string();
+        }
+        busy.push(disk.clone());
+    }
+    let done = |disk: &str| REAL_CASE_BUSY.lock().unwrap_or_else(|e| e.into_inner()).retain(|d| d != disk);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let p = path.to_string();
+    let d = disk.clone();
+    let started = std::thread::Builder::new().name("real case".into()).spawn(move || {
+        let found = real_case(&p);
+        // (Before the answer goes: once it's in, the disk is free to be asked again.)
+        done(&d);
+        let _ = tx.send(found);
+    });
+    if started.is_err() {
+        done(&disk);
+        return path.to_string();
+    }
+    rx.recv_timeout(wait).unwrap_or_else(|_| path.to_string())
+}
+
+/// Disks a [`real_case_within`] thread is asking right now.
+static REAL_CASE_BUSY: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The disk [`real_case`] would ask for `path` ("C:"), or None if it asks none (not a drive path).
+fn real_case_disk(path: &str) -> Option<String> {
+    let b = path.as_bytes();
+    if !(b.len() >= 3 && b[1] == b':' && b[2] == b'\\' && b[0].is_ascii_alphabetic()) {
+        return None;
+    }
+    #[allow(unused_mut)]
+    let mut disk = format!("{}:", (b[0] as char).to_ascii_uppercase());
+    // (Tests: a made-slow path counts as a disk of its own, so other tests on the same drive go on.)
+    #[cfg(test)]
+    if let Some(part) = SLOW_PART.lock().unwrap().clone().filter(|part| path.contains(part.as_str())) {
+        disk.push_str(&part);
+    }
+    Some(disk)
+}
+
+/// For tests: a path part that is slow to answer (like a disk spinning up).
+#[cfg(test)]
+pub static SLOW_PART: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// The name of the one item at `path`, as the disk spells it.
 fn found_name(path: &str) -> Option<String> {
+    #[cfg(test)]
+    {
+        let slow = SLOW_PART.lock().unwrap().clone();
+        if slow.is_some_and(|part| path.contains(&part)) {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+    }
     let w = wide_path(path);
     let mut data = WIN32_FIND_DATAW::default();
     // SAFETY: `w` is NUL-terminated and outlives the call; `data` is a valid WIN32_FIND_DATAW.
@@ -2201,6 +2264,33 @@ mod tests {
             let _ = unsafe { windows::Win32::Storage::FileSystem::RemoveDirectoryW(PCWSTR(p.as_ptr())) };
         }
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// Fixing a path's capitals never holds the window up on a disk that is slow to answer.
+    #[test]
+    fn real_case_gives_up_on_a_slow_disk() {
+        let dir = std::env::temp_dir().join(format!("glint-slow-case-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Sleepy")).unwrap();
+        let d = dir.to_string_lossy().to_string();
+        assert_eq!(real_case_within(&format!("{d}\\SLEEPY"), Duration::from_secs(5)), format!("{d}\\Sleepy"));
+        *SLOW_PART.lock().unwrap() = Some("glint-slow-case".into());
+        let started = std::time::Instant::now();
+        let typed = format!("{d}\\SLEEPY");
+        assert_eq!(real_case_within(&typed, REAL_CASE_WAIT), typed, "as typed");
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        // Asked again while that thread still hangs: no second thread, no second wait.
+        let again = std::time::Instant::now();
+        assert_eq!(real_case_within(&typed, REAL_CASE_WAIT), typed, "as typed");
+        assert!(again.elapsed() < REAL_CASE_WAIT / 2, "waited again: {:?}", again.elapsed());
+        assert_eq!(REAL_CASE_BUSY.lock().unwrap().iter().filter(|d| d.contains("glint-slow-case")).count(), 1);
+        // Once it ends, the disk is asked again.
+        let slow_disk = real_case_disk(&typed).unwrap();
+        while REAL_CASE_BUSY.lock().unwrap().contains(&slow_disk) && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        *SLOW_PART.lock().unwrap() = None;
+        assert_eq!(real_case_within(&typed, Duration::from_secs(5)), format!("{d}\\Sleepy"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
