@@ -501,6 +501,10 @@ fn write_zip(archive: &str, zip: &mut zip::ZipArchive<BufReader<super::Source>>,
             None => zip.by_index_data(i.index).map_or(i.size, |e| e.compressed_size()),
         })
         .collect();
+    // Entries Glint doesn't list (names that climb out, like "a/../b.txt", or are only dots): no
+    // change is about them, so they're copied as they are, never left out.
+    let listed: HashSet<usize> = items.iter().filter(|i| i.hidden.is_none()).map(|i| i.index).collect();
+    let unlisted: Vec<usize> = (0..zip.len()).filter(|&i| !listed.contains(&i) && zip.by_index_data(i).is_ok_and(|e| super::clean_name(&super::zip_name(e.name_raw())).is_none())).collect();
     let total: u64 = outs
         .iter()
         .map(|o| match o.source {
@@ -508,7 +512,8 @@ fn write_zip(archive: &str, zip: &mut zip::ZipArchive<BufReader<super::Source>>,
             Source::Disk(at) => disk.items[at].size,
             _ => 0,
         })
-        .sum();
+        .sum::<u64>()
+        + unlisted.iter().map(|&i| zip.by_index_data(i).map_or(0, |e| e.compressed_size())).sum::<u64>();
     let meter = Meter::new(total);
     let comment = zip.comment().to_vec();
     let mut w = zip::ZipWriter::new(BufWriter::new(file)).set_auto_large_file();
@@ -516,14 +521,33 @@ fn write_zip(archive: &str, zip: &mut zip::ZipArchive<BufReader<super::Source>>,
     // For entries the zip library has no index for: the file, read from each one's own header.
     let mut direct: Option<BufReader<super::Source>> = None;
     let mut buf = vec![0u8; 256 * 1024];
+    // Names written so far, as stored.
+    let mut written: HashSet<String> = HashSet::new();
     for o in outs {
         let name = o.path.replace('\\', "/");
         let mut opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).compression_level(Some(6));
         if let Some(t) = o.modified.and_then(dos_time) {
             opts = opts.last_modified_time(t);
         }
+        // An item that stays where it was keeps the name it's stored under ("10:30.log", "aux.txt"),
+        // not the one Glint shows for it.
+        let unchanged = matches!(o.source, Source::Kept(i) if items[i].hidden.is_none() && items[i].path == o.path);
+        if !unchanged {
+            written.insert(if o.is_dir { format!("{name}/") } else { name.clone() });
+        }
         if o.is_dir {
-            w.add_directory(name.as_str(), opts).map_err(zip_error)?;
+            match o.source {
+                Source::Kept(i) if unchanged => {
+                    let entry = zip.by_index_raw(items[i].index).map_err(|_| format!("\u{201c}{}\u{201d} is damaged in this zip file.", folder::file_name(&items[i].path)))?;
+                    if entry.name().is_ok_and(|n| written.insert(n.into_owned())) {
+                        w.raw_copy_file(entry).map_err(zip_error)?;
+                    } else {
+                        written.insert(name.clone());
+                        w.raw_copy_file_rename(entry, name.as_str()).map_err(zip_error)?;
+                    }
+                }
+                _ => w.add_directory(name.as_str(), opts).map_err(zip_error)?,
+            }
             continue;
         }
         match o.source {
@@ -533,7 +557,14 @@ fn write_zip(archive: &str, zip: &mut zip::ZipArchive<BufReader<super::Source>>,
                 match item.hidden {
                     None => {
                         let entry = zip.by_index_raw(item.index).map_err(damaged)?;
-                        w.raw_copy_file_rename(entry, name.as_str()).map_err(zip_error)?;
+                        // (The same name twice can't be written: the second keeps Glint's
+                        // numbered name, "notes (2).txt".)
+                        if unchanged && entry.name().is_ok_and(|n| written.insert(n.into_owned())) {
+                            w.raw_copy_file(entry).map_err(zip_error)?;
+                        } else {
+                            written.insert(name.clone());
+                            w.raw_copy_file_rename(entry, name.as_str()).map_err(zip_error)?;
+                        }
                     }
                     Some(at) => {
                         if direct.is_none() {
@@ -568,6 +599,14 @@ fn write_zip(archive: &str, zip: &mut zip::ZipArchive<BufReader<super::Source>>,
             }
         }
     }
+    for i in unlisted {
+        let entry = zip.by_index_raw(i).map_err(|e| format!("Glint can't change this zip without losing an item it can't show ({e})."))?;
+        let size = entry.compressed_size();
+        w.raw_copy_file(entry).map_err(zip_error)?;
+        if !meter.add(size.max(1)) {
+            return Err(CANCELLED.to_string());
+        }
+    }
     let mut f = w.finish().map_err(zip_error)?;
     f.flush().map_err(|e| write_error(out, &e))
 }
@@ -576,8 +615,35 @@ fn write_zip(archive: &str, zip: &mut zip::ZipArchive<BufReader<super::Source>>,
 /// as Compress to 7z packs it.
 fn write_7z(archive: &str, opened: &mut Opened, items: &[Item], outs: &[Out], disk: &Packing, file: File, out: &Path) -> Result<(), String> {
     let tmp = PathBuf::from(temp_dir_for(archive)?);
+    // The names the 7z stores, and its entries Glint doesn't list (names that climb out, like
+    // "a/../b.txt", or are only dots): no change is about those, so they're packed again as they
+    // were, under a made-up name while unpacked.
+    let (stored, unlisted): (Vec<String>, Vec<Item>) = match opened {
+        Opened::SevenZ(a, _) => {
+            let listed: HashSet<usize> = items.iter().map(|i| i.index).collect();
+            let unlisted = a
+                .files
+                .iter()
+                .enumerate()
+                .filter(|(index, f)| !f.is_anti_item && !listed.contains(index))
+                .map(|(index, f)| Item {
+                    path: format!(".glint-unlisted\\{index}"),
+                    is_dir: f.is_directory,
+                    size: if f.is_directory { 0 } else { f.size },
+                    modified: if f.has_last_modified_date { u64::from(f.last_modified_date) } else { 0 },
+                    locked: false,
+                    index,
+                    hidden: None,
+                })
+                .collect();
+            (a.files.iter().map(|f| f.name.clone()).collect(), unlisted)
+        }
+        _ => (Vec::new(), Vec::new()),
+    };
+    let all: Vec<Item> = items.iter().cloned().chain(unlisted.iter().cloned()).collect();
+    let items = all.as_slice();
     let result = (|| {
-        let kept: Vec<(usize, PathBuf)> = outs
+        let mut kept: Vec<(usize, PathBuf)> = outs
             .iter()
             .filter(|o| !o.is_dir)
             .filter_map(|o| match o.source {
@@ -585,6 +651,10 @@ fn write_7z(archive: &str, opened: &mut Opened, items: &[Item], outs: &[Out], di
                 _ => None,
             })
             .collect::<Result<_, _>>()?;
+        let first_unlisted = items.len() - unlisted.len();
+        for (k, item) in unlisted.iter().enumerate().filter(|(_, u)| !u.is_dir) {
+            kept.push((first_unlisted + k, tmp.join(".glint-unlisted").join(item.index.to_string())));
+        }
         let kept_bytes: u64 = kept.iter().map(|(i, _)| items[*i].size).sum();
         // Unpacking and packing both count.
         let meter = Meter::new(kept_bytes * 2 + disk.total);
@@ -592,7 +662,12 @@ fn write_7z(archive: &str, opened: &mut Opened, items: &[Item], outs: &[Out], di
         let unpacked: HashMap<usize, &PathBuf> = kept.iter().map(|(i, p)| (*i, p)).collect();
         let mut plan = Packing { items: Vec::with_capacity(outs.len()), total: 0 };
         for o in outs {
-            let name = o.path.replace('\\', "/");
+            // An item that stays where it was keeps the name it's stored under ("10:30.log",
+            // "aux.txt"), not the one Glint shows for it.
+            let name = match o.source {
+                Source::Kept(i) if items[i].path == o.path => stored.get(items[i].index).cloned().unwrap_or_else(|| o.path.replace('\\', "/")),
+                _ => o.path.replace('\\', "/"),
+            };
             let packed = match o.source {
                 Source::Kept(i) if !o.is_dir => Packed { path: unpacked[&i].clone(), name, is_dir: false, size: items[i].size, modified: o.modified, created: None, accessed: None },
                 Source::Disk(at) => {
@@ -603,6 +678,12 @@ fn write_7z(archive: &str, opened: &mut Opened, items: &[Item], outs: &[Out], di
             };
             plan.total += packed.size;
             plan.items.push(packed);
+        }
+        for (k, item) in unlisted.iter().enumerate() {
+            let name = stored.get(item.index).cloned().unwrap_or_default();
+            let path = if item.is_dir { PathBuf::new() } else { unpacked[&(first_unlisted + k)].clone() };
+            plan.total += item.size;
+            plan.items.push(Packed { path, name, is_dir: item.is_dir, size: item.size, modified: filetime_to_system(item.modified), created: None, accessed: None });
         }
         super::pack_7z(&plan, file, out, None, &meter)
     })();
@@ -681,6 +762,56 @@ mod tests {
             );
             // Nothing left behind next to it.
             assert!(!names_in(&t.0).iter().any(|n| n.ends_with(".tmp")), "{ext}: {:?}", names_in(&t.0));
+        }
+    }
+
+    /// Every name stored in the archive, as stored, sorted (with its contents for files).
+    fn stored(archive: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut v = Vec::new();
+        if archive.extension().is_some_and(|e| e == "zip") {
+            let mut z = zip::ZipArchive::new(File::open(archive).expect("open")).expect("zip");
+            for i in 0..z.len() {
+                let mut e = z.by_index(i).expect("entry");
+                let mut data = Vec::new();
+                e.read_to_end(&mut data).expect("read");
+                v.push((String::from_utf8_lossy(e.name_raw()).into_owned(), data));
+            }
+        } else {
+            let mut r = sevenz_rust2::ArchiveReader::open(archive, sevenz_rust2::Password::empty()).expect("7z");
+            r.for_each_entries(|e, rd| {
+                let mut data = Vec::new();
+                rd.read_to_end(&mut data)?;
+                v.push((e.name.clone(), data));
+                Ok(true)
+            })
+            .expect("entries");
+        }
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn items_glint_cant_show_are_kept_as_they_were_by_any_change() {
+        for ext in [".zip", ".7z"] {
+            let t = Scratch::new(&format!("odd{}", ext.replace('.', "")));
+            let a = t.join(&format!("linux{ext}"));
+            archive_with(&a, &[("10:30.log", b"time"), ("notes.", b"dot"), ("aux.txt", b"aux"), ("...", b"dots"), ("a/../b.txt", b"climb"), ("readme.txt", b"hello"), ("keep.txt", b"keep")]);
+            edit(&a, Change::Remove(vec!["readme.txt".into()]));
+            let want: Vec<(String, Vec<u8>)> = vec![
+                ("...".into(), b"dots".to_vec()),
+                ("10:30.log".into(), b"time".to_vec()),
+                ("a/../b.txt".into(), b"climb".to_vec()),
+                ("aux.txt".into(), b"aux".to_vec()),
+                ("keep.txt".into(), b"keep".to_vec()),
+                ("notes.".into(), b"dot".to_vec()),
+            ];
+            assert_eq!(stored(&a), want, "{ext}");
+            // A rename of one item leaves the others' names alone too.
+            edit(&a, Change::Rename { from: "keep.txt".into(), name: "kept.txt".into() });
+            let mut want = want;
+            want[4].0 = "kept.txt".into();
+            want.sort();
+            assert_eq!(stored(&a), want, "{ext}");
         }
     }
 
