@@ -753,7 +753,7 @@ fn file_code(path: &str, kind: Kind, stop: &AtomicBool, read: &mut (dyn FnMut(u6
         // (When it's for want of the password, `take_ask` on this thread says so.)
         return (result.is_ok() && ok).then(|| hasher.finish()).flatten();
     }
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = std::fs::File::open(crate::fileops::std_path(path)).ok()?;
     let mut chunk = vec![0u8; CHUNK];
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -1630,6 +1630,19 @@ mod tests {
         assert_eq!(fit_code("0123456789abcdef", 9.0, &mut chars), "0123\u{2026}cdef");
         assert_eq!(fit_code(SHA256_ABC, 21.0, &mut chars), "ba7816bf8f\u{2026}61f20015ad");
         assert_eq!(fit_code("0123456789", 0.0, &mut chars), "\u{2026}");
+    }
+
+    /// A name ending in a dot or a space ("notes.", made by WSL or an archive) gets its fingerprint
+    /// too: it's read with the "\\?\" prefix, as the rest of Glint reads it.
+    #[test]
+    fn a_name_ending_in_a_dot_gets_its_fingerprint() {
+        let dir = std::env::temp_dir().join(format!("glint-fingerprint-odd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = format!("{}\\notes.", dir.display());
+        std::fs::write(crate::fileops::std_path(&path), b"abc").unwrap();
+        assert_eq!(file_code(&path, Kind::Sha256, &AtomicBool::new(false), &mut |_| {}), Some(SHA256_ABC.to_string()));
+        let _ = std::fs::remove_file(crate::fileops::std_path(&path));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

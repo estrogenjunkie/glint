@@ -32,6 +32,7 @@ use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFMediaEngine, IMFMediaEngineClassFactory, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl, MFCreateAttributes, MFStartup,
     CLSID_MFMediaEngineClassFactory, MFSTARTUP_LITE, MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR,
     MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA, MF_MEDIA_ENGINE_EVENT_SEEKED, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION,
+    IMFByteStream, IMFMediaEngineEx, MFCreateFile, MF_ACCESSMODE_READ, MF_FILEFLAGS_NONE, MF_OPENMODE_FAIL_IF_NOT_EXIST,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::Foundation::CloseHandle;
@@ -225,7 +226,7 @@ impl Video {
             // Silent until play is pressed (then it fades in).
             let _ = engine.SetVolume(0.0);
             let _ = engine.SetMuted(muted);
-            if engine.SetSource(&BSTR::from(path)).is_err() {
+            if set_source(&engine, path).is_err() {
                 let _ = engine.Shutdown();
                 return None;
             }
@@ -679,9 +680,54 @@ pub fn clock(secs: f64) -> String {
     crate::details::duration_text((secs * 10_000_000.0) as u64)
 }
 
+/// Gives the engine its file. A name ending in a dot or a space ("clip.mp4.", from WSL or an
+/// archive) would be trimmed by Windows and not found: it goes as a byte stream opened with the
+/// "\\?\" prefix instead, named without that dot for the engine's guess at its kind.
+///
+/// # Safety
+/// A plain COM call on a live engine, on the thread that made it.
+unsafe fn set_source(engine: &IMFMediaEngine, path: &str) -> windows::core::Result<()> {
+    if crate::folder::odd_name_in(path) {
+        if let (Some(stream), Ok(ex)) = (odd_name_stream(path), windows::core::Interface::cast::<IMFMediaEngineEx>(engine)) {
+            // SAFETY: as the caller promises.
+            return unsafe { ex.SetSourceFromByteStream(&stream, &BSTR::from(path.trim_end_matches(['.', ' ']))) };
+        }
+    }
+    // SAFETY: as the caller promises.
+    unsafe { engine.SetSource(&BSTR::from(path)) }
+}
+
+/// The file at `path` as a byte stream, opened with the "\\?\" prefix (see `set_source`).
+fn odd_name_stream(path: &str) -> Option<IMFByteStream> {
+    let wide = crate::folder::wide_path(path);
+    // SAFETY: `wide` is a NUL-terminated path that outlives the call; MF must be started.
+    unsafe {
+        if !STARTED.with(|s| s.get()) {
+            MFStartup(MF_VERSION, MFSTARTUP_LITE).ok()?;
+            STARTED.with(|s| s.set(true));
+        }
+        MFCreateFile(MF_ACCESSMODE_READ, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_FILEFLAGS_NONE, windows::core::PCWSTR(wide.as_ptr())).ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A video whose name ends in a dot is opened with the "\\?\" prefix (Windows would trim the
+    /// dot from a plain path and not find it).
+    #[test]
+    fn a_video_whose_name_ends_in_a_dot_can_be_opened() {
+        let _com = crate::shell::ComGuard::init();
+        let dir = std::env::temp_dir().join(format!("glint-video-odd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = format!("{}\\clip.mp4.", dir.display());
+        std::fs::write(crate::fileops::std_path(&path), b"not really a video").unwrap();
+        assert!(odd_name_stream(&path).is_some(), "found with the prefix");
+        assert!(odd_name_stream(&format!("{}\\gone.mp4.", dir.display())).is_none());
+        let _ = std::fs::remove_file(crate::fileops::std_path(&path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Settings' frame rates as repaint times: 30 fps keeps the old 30 ms, 60, 120 and 240 are exact,
     /// and a number from a hand-edited file goes to the nearest choice.

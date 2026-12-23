@@ -112,6 +112,8 @@ pub struct Text {
     pub lines: Vec<String>,
     /// The file goes on after what was read.
     pub cut: bool,
+    /// It was cut at the line limit (not at the byte limit): the note says lines, not KB.
+    pub cut_at_lines: bool,
 }
 
 /// What was found out about an item. Anything unknown is None.
@@ -605,7 +607,7 @@ fn count_items(path: &str, show_hidden: bool, show_system: bool) -> Option<(usiz
 /// The start of a file as text, or None when it isn't text (or can't be read). `sniff`: the name
 /// doesn't say it's text, so it must be small and look like text.
 fn read_text(path: &str, limits: TextLimits, sniff: bool) -> Option<Text> {
-    let mut file = File::open(path).ok()?;
+    let mut file = File::open(crate::fileops::std_path(path)).ok()?;
     let length = file.metadata().ok()?.len();
     if sniff && length > SNIFF_LIMIT {
         return None;
@@ -669,10 +671,12 @@ pub fn decode_text(bytes: &[u8], whole: bool, sniff: bool, limits: TextLimits) -
     };
     let mut lines = Vec::new();
     let mut cut = !whole;
+    let mut cut_at_lines = false;
     let mut rest = text.as_str();
     loop {
         if lines.len() >= limits.lines {
-            cut = cut || !rest.is_empty();
+            cut_at_lines = !rest.is_empty();
+            cut = cut || cut_at_lines;
             break;
         }
         let (line, next) = match rest.find(['\r', '\n']) {
@@ -695,7 +699,7 @@ pub fn decode_text(bytes: &[u8], whole: bool, sniff: bool, limits: TextLimits) -
     while lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }
-    Some(Text { lines, cut })
+    Some(Text { lines, cut, cut_at_lines })
 }
 
 /// How many of `bytes` hold whole UTF-8 characters (the last one may have been cut off), or all of
@@ -731,6 +735,33 @@ mod tests {
     use super::*;
 
     const L: TextLimits = TextLimits { bytes: 1 << 20, lines: 100, line_chars: 50 };
+
+    /// A name ending in a dot or a space ("notes.") shows its text: it's read with the "\\?\"
+    /// prefix, as the rest of Glint reads it.
+    #[test]
+    fn a_name_ending_in_a_dot_shows_its_text() {
+        let dir = std::env::temp_dir().join(format!("glint-peek-odd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = format!("{}\\notes.", dir.display());
+        std::fs::write(crate::fileops::std_path(&path), b"hello\nthere\n").unwrap();
+        let t = read_text(&path, L, true).expect("its text");
+        assert_eq!(t.lines, vec!["hello", "there"]);
+        let _ = std::fs::remove_file(crate::fileops::std_path(&path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file cut at the line limit says so, not that only its first KB are shown.
+    #[test]
+    fn text_cut_at_the_line_limit_knows_it() {
+        let many = "abc\n".repeat(150);
+        let t = decode_text(many.as_bytes(), true, false, L).unwrap();
+        assert!(t.cut && t.cut_at_lines, "150 lines, 100 shown");
+        let t = decode_text(b"abc\n", false, false, L).unwrap();
+        assert!(t.cut && !t.cut_at_lines, "cut at the byte limit");
+        assert_eq!(super::super::preview::cut_note(&t), "Only the first 200 KB is shown");
+        let t = decode_text("abc\n".repeat(150).as_bytes(), true, false, L).unwrap();
+        assert_eq!(super::super::preview::cut_note(&t), "Only the first 100 lines are shown");
+    }
 
     #[test]
     fn plain_text_becomes_lines() {

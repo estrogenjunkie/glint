@@ -907,7 +907,7 @@ impl PreviewPane {
                         at += width(run);
                     }
                 }
-                None => r.text("Only the first 200 KB is shown", Rect::new(area.x, y, area.w, MONO_LINE), &TextStyle::new(theme.muted).size(11.5)),
+                None => r.text(&cut_note(text), Rect::new(area.x, y, area.w, MONO_LINE), &TextStyle::new(theme.muted).size(11.5)),
             }
         }
         r.pop_clip();
@@ -1535,6 +1535,15 @@ fn slider_share(area: Rect, x: f32) -> f32 {
     ((x - area.x - 6.0) / w).clamp(0.0, 1.0)
 }
 
+/// The note under a text file that was cut short: at the line limit or at 200 KB.
+pub fn cut_note(text: &peek::Text) -> String {
+    if text.cut_at_lines {
+        format!("Only the first {} lines are shown", crate::folder::format_count(text.lines.len()))
+    } else {
+        "Only the first 200 KB is shown".to_string()
+    }
+}
+
 /// The info strip's lines for a picture, GIF or video: the size and format first, then the camera
 /// and when it was taken. `gif`: an animation's frame count and how long one loop plays (ms);
 /// `duration`: a video's length (100-nanosecond steps); `taken`: the date already written out.
@@ -1807,7 +1816,7 @@ mod tests {
     #[test]
     fn the_preview_keeps_a_few_big_text_files_not_32() {
         let mut c = FactsCache::with_budget(32, 2 * 1024 * 1024);
-        let big = || peek::Facts { text: Some(Arc::new(peek::Text { lines: vec!["x".repeat(40); 5000], cut: true })), ..Default::default() };
+        let big = || peek::Facts { text: Some(Arc::new(peek::Text { lines: vec!["x".repeat(40); 5000], cut: true, cut_at_lines: false })), ..Default::default() };
         for i in 0..32 {
             c.insert(format!("log {i}"), big());
             assert!(c.text_bytes() <= 2 * 1024 * 1024, "at most the budget after {i}");
@@ -1830,7 +1839,7 @@ mod tests {
     }
 
     fn text_of(lines: &[&str]) -> Arc<peek::Text> {
-        Arc::new(peek::Text { lines: lines.iter().map(|l| l.to_string()).collect(), cut: false })
+        Arc::new(peek::Text { lines: lines.iter().map(|l| l.to_string()).collect(), cut: false, cut_at_lines: false })
     }
 
     #[test]
@@ -1986,7 +1995,7 @@ mod tests {
         let mut lines = vec!["short".to_string(); 50];
         lines.push("word ".repeat(100));
         lines.extend(vec!["after".to_string(); 50]);
-        let text = Arc::new(peek::Text { lines, cut: false });
+        let text = Arc::new(peek::Text { lines, cut: false, cut_at_lines: false });
         let mut pane = PreviewPane::new();
         pane.lay_out(&text, 40, true, None);
         assert_eq!(pane.rows.as_ref().map(Rows::len), Some(50 + 13 + 50), "500 columns in rows of 40");
