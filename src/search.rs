@@ -557,12 +557,46 @@ fn search_folders(work: &Work, filter: &NameFilter, show_hidden: bool, show_syst
     }
 }
 
+/// The PC's own old ("ANSI") code page, as Notepad means it: 1252 on a Western PC. Not CP_ACP:
+/// Glint's manifest makes that UTF-8 for its own process (an é as one byte would come out as
+/// "\u{fffd}"). 1252 when the PC's is UTF-8 too, or can't be told.
+pub(crate) fn ansi_code_page() -> u32 {
+    use windows::Win32::Globalization::{GetLocaleInfoEx, CP_UTF8, LOCALE_IDEFAULTANSICODEPAGE, LOCALE_NAME_SYSTEM_DEFAULT, LOCALE_RETURN_NUMBER};
+    static PAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *PAGE.get_or_init(|| {
+        // (LOCALE_RETURN_NUMBER: the answer is a number filling two of the buffer's units.)
+        let mut buf = [0u16; 2];
+        // SAFETY: a constant locale name and a buffer of the length given.
+        let got = unsafe { GetLocaleInfoEx(LOCALE_NAME_SYSTEM_DEFAULT, LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER, Some(&mut buf)) };
+        let page = u32::from(buf[0]) | (u32::from(buf[1]) << 16);
+        if got > 0 && page != 0 && page != CP_UTF8 { page } else { 1252 }
+    })
+}
+
+/// Bytes in the PC's own ("ANSI") code page as text ([`ansi_code_page`]).
+fn ansi_text(raw: &[u8]) -> String {
+    use windows::Win32::Globalization::{MultiByteToWideChar, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
+    if raw.is_empty() {
+        return String::new();
+    }
+    let page = ansi_code_page();
+    // SAFETY: both buffers are slices the call only reads and writes within.
+    let len = unsafe { MultiByteToWideChar(page, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), raw, None) };
+    let mut wide = vec![0u16; len.max(0) as usize];
+    // SAFETY: as above.
+    let len = unsafe { MultiByteToWideChar(page, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), raw, Some(&mut wide)) };
+    wide.truncate(len.max(0) as usize);
+    String::from_utf16_lossy(&wide)
+}
+
 /// How much of a file is read at a time when looking inside it.
 const CHUNK: usize = 256 * 1024;
 
 /// Whether the file has every one of `words` (lower case) in it, capitals not mattering. Read a
 /// piece at a time (so a big log file takes no more memory than a small one), as UTF-8, or as
-/// UTF-16 when it starts with that mark (Notepad's "Unicode"). A file with NUL bytes near its
+/// UTF-16 when it starts with that mark (Notepad's "Unicode"); a piece that isn't UTF-8 after all
+/// (Notepad's "ANSI", older .txt, .csv and .ini files) in the PC's own code page. A
+/// file with NUL bytes near its
 /// start is taken for a program or picture and skipped - unless `any_kind` (the kinds were
 /// named, as in `*.pdf`: then it's read whatever is in it). Stops when cancelled.
 pub fn has_inside(path: &str, words: &[String], any_kind: bool, cancel: &AtomicBool) -> bool {
@@ -570,7 +604,8 @@ pub fn has_inside(path: &str, words: &[String], any_kind: bool, cancel: &AtomicB
     if words.is_empty() {
         return true;
     }
-    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    // (By the path Glint's own calls use: a name ending in a dot or a space is found too.)
+    let Ok(mut file) = std::fs::File::open(crate::fileops::std_path(path)) else { return false };
     let longest = words.iter().map(|w| w.chars().count()).max().unwrap_or(0);
     let mut left: Vec<bool> = vec![true; words.len()];
     let mut buf = vec![0u8; CHUNK];
@@ -613,15 +648,28 @@ pub fn has_inside(path: &str, words: &[String], any_kind: bool, cancel: &AtomicB
                 String::from_utf16_lossy(&units)
             }
             None => {
+                // (Decided piece by piece: a UTF-8 log with one odd byte in it is UTF-8 again in
+                // the next piece.)
+                let mut ansi = false;
                 let cut = match std::str::from_utf8(&pending) {
                     Ok(_) => pending.len(),
                     // A character cut in two at the end of the piece waits for the rest.
                     Err(e) if e.error_len().is_none() && !end => e.valid_up_to(),
-                    Err(_) => pending.len(),
+                    // Not UTF-8: an ANSI file ("café" with é as one byte).
+                    Err(_) => {
+                        ansi = true;
+                        0
+                    }
                 };
-                let t = String::from_utf8_lossy(&pending[..cut]).into_owned();
-                pending.drain(..cut);
-                t
+                if ansi {
+                    let t = ansi_text(&pending);
+                    pending.clear();
+                    t
+                } else {
+                    let t = String::from_utf8_lossy(&pending[..cut]).into_owned();
+                    pending.drain(..cut);
+                    t
+                }
             }
         };
         let hay = carry + &text.to_lowercase();
@@ -820,6 +868,32 @@ mod tests {
         assert!(!has_inside(&p("gone.txt"), &w("x"), false, &never));
         std::fs::write(p("broken.txt"), b"ok \xFF\xFE\xFD then hello").unwrap();
         assert!(has_inside(&p("broken.txt"), &w("hello"), false, &never));
+        // Notepad's "ANSI": "café au lait" with é as one byte (where Windows' code page has it so).
+        std::fs::write(p("menu.txt"), b"caf\xE9 au lait").unwrap();
+        // (Glint's manifest makes its own code page UTF-8: the PC's real one is asked for.)
+        let western = ansi_code_page() == 1252;
+        if western {
+            assert_eq!(ansi_text(b"caf\xE9"), "caf\u{e9}");
+            assert!(has_inside(&p("menu.txt"), &w("caf\u{e9}"), false, &never));
+        }
+        assert!(has_inside(&p("menu.txt"), &w("lait"), false, &never));
+        // Even when the UTF-8 that came first was cut at a piece's end.
+        let mut late = vec![b'a'; CHUNK + 10];
+        late.extend_from_slice(b" caf\xE9");
+        std::fs::write(p("late.txt"), &late).unwrap();
+        if western {
+            assert!(has_inside(&p("late.txt"), &w("caf\u{e9}"), false, &never));
+        }
+        // A UTF-8 file with one odd byte early on (a log): UTF-8 words further on are still found.
+        let mut mixed = b"stray \xE9 byte\n".to_vec();
+        mixed.extend(vec![b'a'; CHUNK]);
+        mixed.extend_from_slice(" na\u{ef}ve".as_bytes());
+        std::fs::write(p("mixed.txt"), &mixed).unwrap();
+        assert!(has_inside(&p("mixed.txt"), &w("na\u{ef}ve"), false, &never));
+        // A name ending in a dot (from a zip, say).
+        std::fs::write(crate::fileops::std_path(&p("notes.")), b"hello").unwrap();
+        assert!(has_inside(&p("notes."), &w("hello"), false, &never));
+        let _ = std::fs::remove_file(crate::fileops::std_path(&p("notes.")));
         // Cancelled: no answer.
         assert!(!has_inside(&p("big.txt"), &w("needle"), false, &AtomicBool::new(true)));
         let _ = std::fs::remove_dir_all(&d);
