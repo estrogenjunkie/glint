@@ -68,7 +68,7 @@ use std::time::{Duration, Instant};
 
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
-use windows::Win32::Globalization::{MultiByteToWideChar, CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
+use windows::Win32::Globalization::{MultiByteToWideChar, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
 use windows::Win32::Storage::FileSystem::{
     FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, GetDriveTypeW, FILE_NOTIFY_CHANGE_FILE_NAME,
     FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
@@ -2456,11 +2456,13 @@ pub fn decode(bytes: &[u8]) -> String {
         return utf16(rest, u16::from_be_bytes);
     }
     if std::str::from_utf8(bytes).is_err() && !bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        // The PC's own code page: Glint's own (CP_ACP) is UTF-8, from its manifest.
+        let page = crate::search::ansi_code_page();
         // SAFETY: both buffers are slices the call only reads and writes within.
-        let len = unsafe { MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, None) };
+        let len = unsafe { MultiByteToWideChar(page, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, None) };
         let mut wide = vec![0u16; len.max(0) as usize];
         // SAFETY: as above.
-        let len = unsafe { MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, Some(&mut wide)) };
+        let len = unsafe { MultiByteToWideChar(page, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, Some(&mut wide)) };
         if len > 0 {
             wide.truncate(len as usize);
             return String::from_utf16_lossy(&wide);

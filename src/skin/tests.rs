@@ -383,6 +383,17 @@ fn ids_and_file_names() {
     assert_eq!(decode(&[0xFE, 0xFF, 0, b'a', 0, b':']), "a:");
 }
 
+/// A skin file saved as ANSI (Notepad's old default) reads in the PC's own code page, not in
+/// Glint's own one (its manifest makes that UTF-8, where an é as one byte is not a letter).
+#[test]
+fn an_ansi_skin_file_reads_in_the_pcs_own_code_page() {
+    if crate::search::ansi_code_page() == 1252 {
+        assert_eq!(decode(b"name: Caf\xE9 cr\xE8me"), "name: Caf\u{e9} cr\u{e8}me");
+    }
+    // Plain UTF-8 stays as it is.
+    assert_eq!(decode("name: Caf\u{e9}".as_bytes()), "name: Caf\u{e9}");
+}
+
 #[test]
 fn a_long_name_still_finds_a_free_one() {
     // A file name keeps 60 characters: each copy's number has to fit in them (or "... 2",
