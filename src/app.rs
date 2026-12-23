@@ -698,6 +698,12 @@ pub struct AppState {
     pub theme_generation: u64,
     /// The sort editor's cursor and scroll while it's made again (DETACH / DOCK, sortwin.rs).
     pub sort_caret: Option<(usize, f32)>,
+    /// Every folder renamed or moved in Glint, in order (from, to): the Folder rules editor, open
+    /// meanwhile, makes the same change to its own copy of the rules before it uses them.
+    pub rules_moved: Vec<(String, String)>,
+    /// Whether that editor is open: only then are renames kept for it (else the list would grow
+    /// with every rename for as long as Glint runs). See `rules_editor_opened` / `_closed`.
+    rules_editor_open: bool,
     /// The sort editor's Ctrl+Z and Ctrl+Y steps, kept while it's closed (for the rules as they
     /// were left): (the rules, undo steps, redo steps).
     pub sort_history: Option<SortHistory>,
@@ -743,6 +749,8 @@ impl AppState {
             skins,
             theme_generation: 1,
             sort_caret: None,
+            rules_moved: Vec::new(),
+            rules_editor_open: false,
             sort_history: None,
             folder_views: Arc::new(Mutex::new(std::mem::take(&mut loaded.folder_views))),
             folder_sizes: Arc::new(Mutex::new(std::mem::take(&mut loaded.folder_icon_sizes))),
@@ -827,6 +835,8 @@ impl AppState {
             skins: skin::Library::new(),
             theme_generation: 1,
             sort_caret: None,
+            rules_moved: Vec::new(),
+            rules_editor_open: false,
             sort_history: None,
             folder_views: FolderViews::default(),
             folder_sizes: FolderSizes::default(),
@@ -2065,11 +2075,26 @@ impl AppState {
         moved_keys(&self.folder_views, from, to);
         moved_keys(&self.folder_sizes, from, to);
         moved_keys(&self.folder_groups, from, to);
-        // Its rules in the custom sort order (and those of the folders in it) follow it too.
+        // Its rules in the custom sort order (and those of the folders in it) follow it too, and
+        // in the editor's copy (sortwin.rs).
+        if self.rules_editor_open {
+            self.rules_moved.push((from.to_string(), to.to_string()));
+        }
         if let Some(text) = self.settings.sort_recipe.as_deref().and_then(|t| sortrecipe::moved(t, from, to)) {
             let on = self.settings.custom_sort;
             self.set_custom_sort(on, Some(text));
         }
+    }
+
+    /// The Folder rules editor is open (or made again): renames are kept for it from now on.
+    pub fn rules_editor_opened(&mut self) {
+        self.rules_editor_open = true;
+    }
+
+    /// The Folder rules editor closed: the renames kept for it aren't needed any more.
+    pub fn rules_editor_closed(&mut self) {
+        self.rules_editor_open = false;
+        self.rules_moved.clear();
     }
 
     /// WM_DEVICECHANGE (window.rs): a drive came or went, or Windows asks Glint to let go of a
@@ -2973,6 +2998,33 @@ mod tests {
         t.view_mode = ViewMode::Details;
         t.set_group(GroupBy::Type);
         assert_eq!(t.group_by, GroupBy::Type);
+    }
+
+    /// A folder renamed in Glint is told to the Folder rules editor, whose own copy of the rules
+    /// must follow it too (or its next change would put the old path back).
+    #[test]
+    fn renames_are_kept_for_the_rules_editor() {
+        let mut app = AppState::for_tests(Settings { sort_recipe: Some("in C:\\r\\Old (\n-z_to_a\n)".into()), ..Default::default() });
+        app.rules_editor_opened();
+        app.folder_moved("C:\\r\\Old", "C:\\r\\New");
+        assert_eq!(app.rules_moved, vec![("C:\\r\\Old".to_string(), "C:\\r\\New".to_string())]);
+        assert!(app.settings.sort_recipe.as_deref().unwrap().contains("C:\\r\\New"));
+    }
+
+    /// With the Folder rules editor closed, renames aren't kept for it (the list grew with every
+    /// rename for the whole session); closing it lets go of what it was kept.
+    #[test]
+    fn renames_arent_kept_while_the_rules_editor_is_closed() {
+        let mut app = AppState::for_tests(Settings::default());
+        for i in 0..5 {
+            app.folder_moved(&format!("C:\\r\\A{i}"), &format!("C:\\r\\B{i}"));
+        }
+        assert!(app.rules_moved.is_empty());
+        app.rules_editor_opened();
+        app.folder_moved("C:\\r\\Old", "C:\\r\\New");
+        assert_eq!(app.rules_moved.len(), 1);
+        app.rules_editor_closed();
+        assert!(app.rules_moved.is_empty());
     }
 
     /// A folder renamed in Glint takes its pin (and the pin's name), its Favorite, and the view,

@@ -13,6 +13,7 @@ pub(super) fn open_sort(hwnd: HWND, ptr: *mut Window) {
         if (*ptr).sort_win.as_ref().is_some_and(|s| !IsWindow(Some(s.hwnd())).as_bool()) {
             BUSY.with(|b| b.set(true));
             (*ptr).sort_win = None;
+            (*ptr).app.rules_editor_closed();
             BUSY.with(|b| b.set(false));
         }
         if (*ptr).sort_win.is_some() {
@@ -32,10 +33,12 @@ pub(super) fn open_sort(hwnd: HWND, ptr: *mut Window) {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(s.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
         BUSY.with(|b| b.set(true));
+        (*ptr).app.rules_editor_opened();
         let made = sortwin::create(hwnd, &mut (*ptr).app);
         BUSY.with(|b| b.set(false));
         let Some(win) = made else {
             BUSY.with(|b| b.set(true));
+            (*ptr).app.rules_editor_closed();
             (*ptr).app.say("Failed to open Folder rules. Try again.");
             (*ptr).invalidate();
             BUSY.with(|b| b.set(false));
@@ -121,6 +124,7 @@ impl Window {
         if msg == WM_NCDESTROY {
             // Its last message: the state goes with it.
             self.sort_win = None;
+            self.app.rules_editor_closed();
         }
         result
     }

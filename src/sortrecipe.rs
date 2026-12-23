@@ -1227,6 +1227,22 @@ pub enum Source<'a> {
     Nothing,
 }
 
+/// What rules say, without their notes and the spaces around lines: two texts that give the same
+/// are the same rules (a note or a space typed changes nothing). Lines of only notes go (they don't
+/// end a stack under a _first / _last line, as blank lines do).
+pub fn what_it_says(text: &str) -> String {
+    let mut out = String::new();
+    for raw in text.lines() {
+        let line = strip_note(raw.trim_end_matches('\r')).trim();
+        if line.is_empty() && !raw.trim().is_empty() {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 /// The rules with the folder `from` (and the folders in it) written as `to`, after it was renamed
 /// or moved in Glint; None when they don't name it. A folder written as a full path gets the new
 /// one; one written from ~ or %VARIABLE% keeps that start when just its name changed.

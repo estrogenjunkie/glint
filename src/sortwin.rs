@@ -327,6 +327,8 @@ pub struct SortWindow {
     lister: Lister,
     /// The text last used (in the tabs and settings.json).
     applied: String,
+    /// How many of `AppState::rules_moved` this copy of the rules has followed.
+    moves_seen: usize,
     apply_due: bool,
     /// The folder on screen when the suggestions' places were made (they follow it).
     seen: Option<Seen>,
@@ -343,6 +345,18 @@ pub struct SortWindow {
     flips: kit::Flips,
     /// How far the paired buttons lean where they meet, in the skin (for their exact shapes).
     lean: f32,
+}
+
+/// `text` with the folders moved in Glint (`moves`, in order) changed as `sortrecipe::moved` does;
+/// None when none of them is in it.
+fn caught_up(text: &str, moves: &[(String, String)]) -> Option<String> {
+    let mut out: Option<String> = None;
+    for (from, to) in moves {
+        if let Some(t) = sortrecipe::moved(out.as_deref().unwrap_or(text), from, to) {
+            out = Some(t);
+        }
+    }
+    out
 }
 
 /// The guide: a short example (lines starting with "|", shown as typed), then a few words. The
@@ -543,6 +557,7 @@ pub fn create(owner: HWND, app: &mut AppState) -> Option<SortWindow> {
             s: S,
             recipe: Recipe::parse(&text),
             applied: text.clone(),
+            moves_seen: app.rules_moved.len(),
             caret: 0,
             anchor: 0,
             text,
@@ -1527,18 +1542,64 @@ impl SortWindow {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), APPLY_TIMER);
         }
+        self.catch_up(app);
         if self.text == self.applied {
             return Vec::new();
         }
+        let same = sortrecipe::what_it_says(&self.text) == sortrecipe::what_it_says(&self.applied);
         self.applied = self.text.clone();
+        if same {
+            // Only notes or spaces changed: saved, but the tabs aren't sorted again (which would
+            // drop a column picked for now and jump to the focused row).
+            app.settings.sort_recipe = Some(self.text.clone());
+            return Vec::new();
+        }
         let on = app.settings.custom_sort;
         app.set_custom_sort(on, Some(self.text.clone()));
         vec![Ask::RedrawMain]
     }
 
+    /// Folders renamed or moved in Glint since this copy of the rules was read: their paths in it
+    /// (and in what Ctrl+Z goes back to) change as they did in the saved rules, so the editor never
+    /// puts an old path back.
+    fn catch_up(&mut self, app: &AppState) {
+        let new = app.rules_moved.get(self.moves_seen..).unwrap_or_default();
+        self.moves_seen = app.rules_moved.len();
+        if new.is_empty() {
+            return;
+        }
+        if let Some(a) = caught_up(&self.applied, new) {
+            self.applied = a;
+        }
+        for (t, _) in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            if let Some(m) = caught_up(t, new) {
+                *t = m;
+            }
+        }
+        let Some(text) = caught_up(&self.text, new) else { return };
+        // The cursor stays by the words it was at.
+        let same = self.text.bytes().zip(text.bytes()).take_while(|(a, b)| a == b).count();
+        let shift = |at: usize, old: usize, new: usize| {
+            let mut at = if at > same { (at + new).saturating_sub(old) } else { at }.min(text.len());
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
+        let (old_len, new_len) = (self.text.len(), text.len());
+        self.caret = shift(self.caret, old_len, new_len);
+        self.anchor = shift(self.anchor, old_len, new_len);
+        self.text = text;
+        self.recipe = Recipe::parse(&self.text);
+        self.check_places();
+        self.here = here(app, &self.recipe);
+        self.invalidate();
+    }
+
     /// WATCH_TIMER: another folder on screen (or it changed): its subfolders are suggested, and
     /// the line above the rules box says which rules sort it.
     fn watch(&mut self, app: &AppState) {
+        self.catch_up(app);
         let now = seen(app.tab());
         if self.seen.as_ref() != Some(&now) {
             self.places = places(app);
@@ -1554,6 +1615,7 @@ impl SortWindow {
     /// The link on the line above the rules box: sort rules on, with the rules as typed (which
     /// also puts a folder sorted by a column for now back to them).
     fn use_rules(&mut self, app: &mut AppState) -> Vec<Ask> {
+        self.catch_up(app);
         self.flips.start("on", true, self.now(), kit::SWITCH_TIME);
         app.set_custom_sort(true, Some(self.text.clone()));
         self.applied = self.text.clone();
@@ -2276,6 +2338,7 @@ impl SortWindow {
             Some(Hot::Switch) => {
                 let on = !app.settings.custom_sort;
                 self.flips.start("on", on, self.now(), kit::SWITCH_TIME);
+                self.catch_up(app);
                 app.set_custom_sort(on, Some(self.text.clone()));
                 self.applied = self.text.clone();
                 asks.push(Ask::RedrawMain);
@@ -2722,6 +2785,28 @@ mod tests {
         // Short rules, or none: the window's own width.
         assert_eq!(wanted_width("-a_to_z\n", 7.0), 470.0);
         assert_eq!(wanted_width("", 7.0), 470.0);
+    }
+
+    /// A folder renamed in Glint while the editor is open: the editor's copy follows it, so its
+    /// next change doesn't put the old path back.
+    #[test]
+    fn the_editors_rules_follow_a_folder_renamed_meanwhile() {
+        let text = "# mine\nin C:\\r\\Old (\n-z_to_a\n)\n";
+        let moves = vec![("C:\\r\\Old".to_string(), "C:\\r\\New".to_string())];
+        assert_eq!(caught_up(text, &moves).as_deref(), Some("# mine\nin C:\\r\\New (\n-z_to_a\n)\n"));
+        assert_eq!(caught_up("in C:\\other (\n)", &moves), None);
+    }
+
+    /// A note or a space typed in the rules doesn't count as a change of the rules.
+    #[test]
+    fn notes_and_spaces_dont_change_the_rules() {
+        let rules = "in C:\\big (\n-z_to_a\n)\n-folder_first";
+        let m = sortrecipe::what_it_says(rules);
+        assert_eq!(sortrecipe::what_it_says(&format!("{rules}\n# just a note")), m);
+        assert_eq!(sortrecipe::what_it_says(&format!("{rules} ")), m);
+        assert_eq!(sortrecipe::what_it_says("in C:\\big ( # here\n  -z_to_a // why\n)\n-folder_first"), m);
+        assert_ne!(sortrecipe::what_it_says(&format!("{rules}\n-a_to_z")), m);
+        assert_ne!(sortrecipe::what_it_says("in C:\\big (\n-z_to_a\n\n)\n-folder_first"), m, "a blank line can end a stack");
     }
 
     #[test]
