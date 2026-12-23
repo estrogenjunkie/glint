@@ -1613,3 +1613,17 @@ fn a_skin_zip_unpacks_only_the_pictures_its_skins_use() {
     assert!(!is_device_name("console.glint") && !is_device_name("COM10.png") && !is_device_name("Nullify.png") && !is_device_name("COM.png"));
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// The logo's word (and a skin's name) is cut at whole letters: a family emoji, a flag or a letter
+/// with its accent typed after it is kept whole or left out, never split.
+#[test]
+fn the_logo_word_is_cut_at_whole_letters() {
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+    assert_eq!(logo_word(&format!("GLINTTEST{family}")), format!("GLINTTEST{family}"));
+    assert_eq!(logo_word(&format!("ABCDEFGHIJKL{family}")), "ABCDEFGHIJKL");
+    assert_eq!(logo_word("ABCDEFGHIJKe\u{301}X"), "ABCDEFGHIJKe\u{301}");
+    let flag = "\u{1F1F3}\u{1F1F4}";
+    assert_eq!(take_letters(&format!("{flag}{flag}{flag}"), 2), format!("{flag}{flag}"));
+    assert_eq!(take_letters("\u{1F44D}\u{1F3FD}ok", 2), "\u{1F44D}\u{1F3FD}o");
+    assert_eq!(take_letters("plain", 3), "pla");
+}

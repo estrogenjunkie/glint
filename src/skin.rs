@@ -1359,7 +1359,7 @@ fn parse_in(text: &str, fallback_name: &str, dir: Option<&Path>) -> Parsed {
     let (mine, theirs) = value("title-font");
     theme.title_font = font_list(&mine.map(|(v, _)| v).or(theirs).unwrap_or_default());
 
-    let text_of = |key: &str, max: usize| own.get(key).map(|(v, _)| v.trim().chars().take(max).collect::<String>().trim().to_string()).filter(|v| !v.is_empty());
+    let text_of = |key: &str, max: usize| own.get(key).map(|(v, _)| take_letters(v.trim(), max).trim().to_string()).filter(|v| !v.is_empty());
     let name = text_of("name", MAX_NAME).unwrap_or_else(|| fallback_name.chars().take(MAX_NAME).collect());
     let description = text_of("description", MAX_DESCRIPTION).unwrap_or_default();
     let twin = text_of("twin", MAX_NAME).unwrap_or_default();
@@ -1371,13 +1371,50 @@ fn parse_in(text: &str, fallback_name: &str, dir: Option<&Path>) -> Parsed {
 /// The word a skin's `logo-text` puts in the logo's box: at most MAX_LOGO_TEXT letters. GLINT for
 /// nothing.
 pub fn logo_word(written: &str) -> String {
-    let word: String = written.trim().chars().take(MAX_LOGO_TEXT).collect();
+    let word = take_letters(written.trim(), MAX_LOGO_TEXT);
     let word = word.trim_end();
     if word.is_empty() {
         DEFAULT_LOGO_TEXT.to_string()
     } else {
         word.to_string()
     }
+}
+
+/// The first `max` letters of `s`, a letter being what shows as one: a letter with its accents
+/// typed after it, an emoji with its skin tone, joined people (a family), a flag, a keycap. So a
+/// cut never splits one into a broken box or a stray accent.
+pub fn take_letters(s: &str, max: usize) -> String {
+    let joins = |c: char| {
+        let n = c as u32;
+        matches!(n,
+            0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F // accents
+            | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF // variation selectors
+            | 0x1F3FB..=0x1F3FF // skin tones
+            | 0xE0020..=0xE007F // tags (flags of regions)
+            | 0x200D // the joiner itself
+        )
+    };
+    let regional = |c: char| (0x1F1E6..=0x1F1FF).contains(&(c as u32));
+    let mut out = String::new();
+    let mut letters = 0;
+    let mut after_joiner = false;
+    // Regional indicators in the letter being read (two make one flag).
+    let mut flag_half = false;
+    for c in s.chars() {
+        let continues = !out.is_empty() && (joins(c) || after_joiner || (regional(c) && flag_half));
+        if !continues {
+            if letters == max {
+                break;
+            }
+            letters += 1;
+            flag_half = regional(c);
+        } else if regional(c) {
+            flag_half = false;
+        }
+        after_joiner = c == '\u{200D}';
+        out.push(c);
+    }
+    out
 }
 
 /// DIPs in a point (9 pt = 12 DIPs).
