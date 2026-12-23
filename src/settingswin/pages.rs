@@ -164,6 +164,31 @@ pub fn findable(settings: &Settings) -> Vec<(String, usize)> {
     out
 }
 
+/// The row the command box's "Setting: `title`" is about, as [`findable`] names it (round buttons
+/// by their group's title): its key, and whether it waits behind "More settings".
+pub fn row_named(values: &Map<String, Value>, title: &str) -> Option<(&'static str, bool)> {
+    let facts = plain_facts(values);
+    for i in 0..PAGES.len() {
+        let mut heading = "";
+        for item in page(i, &facts) {
+            let rows = match item {
+                Item::Heading(h) => {
+                    heading = h;
+                    continue;
+                }
+                Item::Card(rows) => rows,
+            };
+            for row in rows {
+                let named = if row.title.is_empty() && matches!(row.ctl, Ctl::Choice(..)) { heading } else { row.title.trim() };
+                if !named.is_empty() && named == title.trim() {
+                    return Some((row.key, row.more));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// The pages' facts without anything looked up (the command box, `title_of`).
 pub fn plain_facts(values: &Map<String, Value>) -> Facts<'_> {
     Facts {
@@ -865,6 +890,19 @@ fn about(f: &Facts) -> Vec<Item> {
 mod tests {
     use super::*;
     use crate::settings::Settings;
+
+    #[test]
+    fn every_setting_the_command_box_finds_names_a_row() {
+        let values = match serde_json::to_value(Settings::default()) {
+            Ok(Value::Object(m)) => m,
+            _ => panic!(),
+        };
+        for (title, _) in findable(&Settings::default()) {
+            assert!(row_named(&values, &title).is_some(), "{title}");
+        }
+        assert_eq!(row_named(&values, "Ask before deleting").map(|(k, _)| k), Some("ConfirmDelete"));
+        assert_eq!(row_named(&values, "Date format"), Some(("DateFormat", true)));
+    }
 
     #[test]
     fn row_size_note_says_large_makes_text_and_icons_bigger() {

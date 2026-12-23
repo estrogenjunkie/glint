@@ -567,7 +567,7 @@ pub struct SettingsWindow {
     menu_for: Option<(&'static str, Vec<pages::Val>)>,
     terminals: Option<[bool; 6]>,
     /// The row to put the keyboard on once the page is laid out (found with the command box).
-    point_at: Option<String>,
+    point_at: Option<(String, String)>,
     cache_size: Option<u64>,
     /// What clearing the cache said last; CLEAR was pressed once at this time and waits for a
     /// second press; the cache is being emptied.
@@ -1295,7 +1295,13 @@ impl SettingsWindow {
     /// Puts the keyboard on the row titled `title` (on the page shown), in view - once the page is
     /// laid out.
     pub fn point_at(&mut self, title: &str) {
-        self.point_at = Some(title.to_string());
+        // Found by its row's key (round buttons have no title of their own); one behind "More
+        // settings" brings the rest out.
+        let Some((key, more)) = pages::row_named(&self.values, title) else { return };
+        if more {
+            self.show_more = true;
+        }
+        self.point_at = Some((key.to_string(), title.trim().to_string()));
         self.layout_dirty = true;
         self.invalidate();
     }
@@ -1599,8 +1605,9 @@ impl SettingsWindow {
         }
         // A setting found with the command box: the keyboard goes to it, and it scrolls into view.
         if content.h > 0.0 {
-            if let Some(title) = self.point_at.take() {
-                if let Some(i) = self.rows.iter().position(|p| p.row.title.trim() == title) {
+            if let Some((key, title)) = self.point_at.take() {
+                // (Several rows can share a key, like the columns' ticks: the title tells them apart.)
+                if let Some(i) = self.rows.iter().position(|p| p.row.key == key && (p.row.title.trim() == title || p.row.title.trim().is_empty())) {
                     let p = &self.rows[i];
                     let part = if p.row.ctl == Ctl::Folder || p.rect_of(Part::Main).is_none() { Part::Second } else { Part::Main };
                     let part = if p.shape == Shape::Tick { p.tick_part() } else { part };
