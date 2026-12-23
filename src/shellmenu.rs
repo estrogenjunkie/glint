@@ -52,7 +52,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetMenuItemInfoW, GetSubMenu, GetMessageW, MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
     SendMessageTimeoutW, TranslateMessage, HMENU, HWND_MESSAGE, MENUITEMINFOW, MFT_OWNERDRAW, MFT_SEPARATOR, MIIM_BITMAP, MIIM_CHECKMARKS,
     MIIM_DATA, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, MSG, PM_NOREMOVE, PM_QS_SENDMESSAGE, QS_SENDMESSAGE,
-    SMTO_ABORTIFHUNG, SW_SHOWNORMAL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    SMTO_ABORTIFHUNG, SW_SHOWNORMAL, EnumThreadWindows, PM_REMOVE, QS_ALLINPUT, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
     WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WNDCLASSEXW,
 };
 // Leaving out items Windows lists twice (`build`).
@@ -461,9 +461,72 @@ pub fn release(session: u64) {
     send(Job::Release(session));
 }
 
-/// Windows' Properties window for these items (all in one folder) or this folder.
+/// Windows' Properties window for these items (all in one folder) or this folder. While the shell
+/// thread is busy (a menu for a sleeping network drive, Windows' own copy) it opens from a thread of
+/// its own at once, instead of waiting behind that.
 pub fn properties(owner: HWND, paths: Vec<String>) -> bool {
-    !paths.is_empty() && send(Job::Properties { owner: owner.0 as isize, paths })
+    if paths.is_empty() {
+        return false;
+    }
+    let owner = owner.0 as isize;
+    if properties_on_own_thread(BUSY_SINCE.load(Ordering::SeqCst)) && !BROKEN.load(Ordering::SeqCst) {
+        let job = paths.clone();
+        if shell::background("Windows properties", move || properties_thread(owner, &job)) {
+            return true;
+        }
+    }
+    send(Job::Properties { owner, paths })
+}
+
+/// Whether Properties opens from its own thread: the shell thread is doing a job right now
+/// (`busy_since` is when it began; 0 while it waits).
+fn properties_on_own_thread(busy_since: u64) -> bool {
+    busy_since != 0
+}
+
+/// A thread of its own for Properties: opens the window, then serves the windows it may own until
+/// it has none left (and LINGER has passed, as for a command that finishes its work late).
+fn properties_thread(owner: isize, paths: &[String]) {
+    // SAFETY: as in `thread_main`: paired with OleUninitialize at the end of this thread.
+    let ole = unsafe { OleInitialize(None) }.is_ok();
+    show_properties(HWND(owner as *mut _), paths);
+    let started = std::time::Instant::now();
+    let mut msg = MSG::default();
+    loop {
+        // SAFETY: this thread's own message loop.
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if started.elapsed() >= LINGER && !thread_has_windows() {
+            break;
+        }
+        // SAFETY: waits for messages on this thread, at most 200 ms.
+        unsafe {
+            let _ = MsgWaitForMultipleObjects(None, false, 200, QS_ALLINPUT);
+        }
+    }
+    if ole {
+        // SAFETY: matches the OleInitialize above.
+        unsafe { OleUninitialize() };
+    }
+}
+
+/// Whether this thread owns a window (a Properties window opened on it).
+fn thread_has_windows() -> bool {
+    unsafe extern "system" fn found(_: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        // SAFETY: lparam points to the bool below, alive during EnumThreadWindows.
+        unsafe { *(lparam.0 as *mut bool) = true };
+        windows::core::BOOL(0)
+    }
+    let mut any = false;
+    // SAFETY: a plain enumeration of this thread's windows; `any` outlives the call.
+    unsafe {
+        let _ = EnumThreadWindows(windows::Win32::System::Threading::GetCurrentThreadId(), Some(found), LPARAM(&mut any as *mut bool as isize));
+    }
+    any
 }
 
 /// What became of a menu message handed to the shell thread (see [`forward`]).
@@ -1206,6 +1269,14 @@ pub fn bitmap(h: isize) -> HBITMAP {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Properties doesn't wait behind a job the shell thread is busy with (a menu for a sleeping
+    /// network drive): it opens from a thread of its own then.
+    #[test]
+    fn properties_open_at_once_while_the_shell_thread_is_busy() {
+        assert!(!properties_on_own_thread(0), "the shell thread waits: it opens Properties");
+        assert!(properties_on_own_thread(clock()), "busy: a thread of its own");
+    }
 
     /// Windows' work after a click holds Glint's process with a reference; closing is held back
     /// while it does, once (a second close soon after goes through).
