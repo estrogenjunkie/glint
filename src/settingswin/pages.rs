@@ -349,6 +349,7 @@ pub fn after_change(key: &str, before: &Settings, app: &mut AppState) -> Option<
         }
         "ShowSidebar" => Some(Command::ShowSidebar(app.settings.show_sidebar)),
         "ShowDetails" => Some(Command::ShowDetails(app.settings.show_details)),
+        "DetailsWidth" => Some(Command::DetailsWidth),
         "ShowStatusBar" => Some(Command::ShowStatusBar(app.settings.show_status_bar)),
         // Every tab shows its files this way now (the VIEW button changes one tab).
         "View" => {

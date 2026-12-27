@@ -1151,11 +1151,9 @@ pub struct Settings {
     /// "Ask before deleting": permanent | always | never.
     pub confirm_delete: ConfirmDelete,
     /// Other apps' items (Open with Code, Send to...) in Glint's right-click menus, not only under
-    /// "Show more options" and Shift+right-click. Off unless switched on.
+    /// "Show more options" and Shift+right-click. Off in a new
+    /// Glint; a saved choice stays as it is.
     pub shell_items_in_menu: bool,
-    /// That being off has reached this file (`settle_new_look`); "not there" means no.
-    #[serde(default)]
-    pub short_menu: bool,
     /// The terminal "Open in terminal" starts: auto | wt | powershell | pwsh | cmd | gitbash.
     pub terminal: Terminal,
     /// Write unexpected errors and crashes to logs\error.log.
@@ -1368,7 +1366,6 @@ impl Default for Settings {
             settings_pages: SettingsPages::Tabs,
             settings_style: SettingsStyle::Cards,
             settings_new_look: true,
-            short_menu: true,
             settings_show: SettingsShow::All,
             settings_skins: SettingsSkins::List,
             skins_popped: false,
@@ -1475,7 +1472,6 @@ const CHOICES: &[&str] = &[
     "SettingsPages",
     "SettingsStyle",
     "SettingsNewLook",
-    "ShortMenu",
     "SettingsShow",
     "SettingsSkins",
     "SettingsSearch",
@@ -1897,8 +1893,8 @@ fn parse(text: &str) -> Parsed {
         Err(strict) => {
             // Something in it is off: keep every value that still makes sense on its own.
             let Ok(Value::Object(file)) = serde_json::from_str::<Value>(text) else { return Parsed::Broken(strict.to_string()) };
-            // (`settings_new_look` and `short_menu` are only on when the file says so: see there.)
-            let start = Settings { settings_new_look: false, short_menu: false, ..Settings::default() };
+            // (`settings_new_look` is only on when the file says so: see there.)
+            let start = Settings { settings_new_look: false, ..Settings::default() };
             let Ok(Value::Object(mut merged)) = serde_json::to_value(start) else { return Parsed::Broken(strict.to_string()) };
             let mut dropped = Vec::new();
             for (key, value) in file {
@@ -1922,12 +1918,8 @@ fn parse(text: &str) -> Parsed {
 }
 
 /// Settings became a tab with cards. Files from before say "floating" and "ticks" only because those
-/// were the defaults, so they get the new ones - once: picking the old ones after that stays. The same
-/// goes for other apps' items in the right-click menus, which used to be on.
+/// were the defaults, so they get the new ones - once: picking the old ones after that stays.
 fn settle_new_look(s: &mut Settings) {
-    if !std::mem::replace(&mut s.short_menu, true) {
-        s.shell_items_in_menu = false;
-    }
     if std::mem::replace(&mut s.settings_new_look, true) {
         return;
     }
@@ -2605,20 +2597,25 @@ mod tests {
         assert_eq!((looks(&written), written.settings_new_look), (new, true));
     }
 
-    /// Other apps' items leave the right-click menus once; switched on again after that, they stay.
+    /// Other apps' items in the right-click menus: off in a new Glint; a file that says on or off
+    /// keeps what it says, from before that too, and after it's saved again.
     #[test]
-    fn other_apps_menu_items_go_once() {
+    fn a_saved_menu_choice_stays() {
         let read = |text: &str| {
             let (Parsed::Good(mut s) | Parsed::Partly(mut s, _)) = parse(text) else { panic!("{text}") };
             settle_new_look(&mut s);
             s
         };
-        // (Also from a file that has the new look already, or one partly unreadable.)
-        for old in ["{\"ShellItemsInMenu\": true}", "{\"ShellItemsInMenu\": true, \"SettingsNewLook\": true}", "{\"ShellItemsInMenu\": true, \"Startup\": 7}"] {
-            assert!(!read(old).shell_items_in_menu, "{old}");
+        assert!(!Settings::default().shell_items_in_menu);
+        for on in [true, false] {
+            // (Also from a file that has the new look already, or one partly unreadable.)
+            for rest in ["", ", \"SettingsNewLook\": true", ", \"Startup\": 7"] {
+                let old = format!("{{\"ShellItemsInMenu\": {on}{rest}}}");
+                let s = read(&old);
+                assert_eq!(s.shell_items_in_menu, on, "{old}");
+                assert_eq!(read(&s.to_json()).shell_items_in_menu, on, "{old}, saved again");
+            }
         }
-        let on = Settings { shell_items_in_menu: true, ..read("{}") };
-        assert!(read(&on.to_json()).shell_items_in_menu);
     }
 
     /// Changed shortcuts are written by name and read back after a restart; a file without them

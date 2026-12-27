@@ -1825,6 +1825,7 @@ impl Window {
                 self.side.set_width(&mut self.app, w);
                 self.side_changed(ctx.now);
             }
+            Command::DetailsWidth => self.side_changed(ctx.now),
             Command::ShowStatusBar(show) => self.show_status_bar(show, ctx.now),
             Command::ToggleSubfolders => {
                 // The switch, then the cursor in the search bar, ready to type what to look for.
@@ -3896,6 +3897,7 @@ fn stays_on_settings(cmd: &Command) -> bool {
             | Command::ToggleSidebar
             | Command::ShowSidebar(_)
             | Command::ShowDetails(_)
+            | Command::DetailsWidth
             | Command::ShowStatusBar(_)
             | Command::ToggleHidden
             | Command::TogglePin(_)
@@ -3919,7 +3921,7 @@ mod tests {
     #[test]
     fn folders_leave_settings() {
         use crate::ui::Command;
-        for c in [Command::OpenSetting(4, "Updates".into()), Command::ToggleSidebar, Command::ToggleTheme, Command::EditPath, Command::CloseTab(0), Command::ShowDetails(true)] {
+        for c in [Command::OpenSetting(4, "Updates".into()), Command::ToggleSidebar, Command::ToggleTheme, Command::EditPath, Command::CloseTab(0), Command::ShowDetails(true), Command::DetailsWidth] {
             assert!(super::stays_on_settings(&c), "{c:?}");
         }
         for c in [Command::Navigate("C:\\".into()), Command::NewTab, Command::NewTabAt("C:\\".into()), Command::SwitchTab(0), Command::FocusFilter, Command::Refresh, Command::ReopenClosedTab] {

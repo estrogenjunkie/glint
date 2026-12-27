@@ -358,6 +358,9 @@ pub enum Command {
     /// The splitter between the list and the details panel or preview was dragged: the pane's new
     /// width in DIPs (0: back to the standard width). Handled by the window (rightpane.rs).
     SideWidth(f32),
+    /// "Details panel width" was picked in Settings: the panel takes its new width. Handled by the
+    /// window.
+    DetailsWidth,
     /// Show or hide the status bar (the Settings window's "Show the status bar"). Handled by the
     /// window.
     ShowStatusBar(bool),
