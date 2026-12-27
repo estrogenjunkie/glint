@@ -183,6 +183,11 @@ pub fn progress(total: u32, so_far: u32) -> bool {
     still_on(&task)
 }
 
+/// Whether this thread's task is paused now ([`progress`] would hold it).
+pub fn is_paused() -> bool {
+    CURRENT.with(|c| c.borrow().as_ref().is_some_and(|t| t.paused.load(Ordering::SeqCst) && !t.cancelled.load(Ordering::SeqCst)))
+}
+
 /// Between items: holds the copy while it's paused. False: cancelled.
 pub fn between_items() -> bool {
     match CURRENT.with(|c| c.borrow().clone()) {

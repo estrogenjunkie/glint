@@ -309,7 +309,7 @@ impl AppState {
         self.start_job(Job::ExtractInto { archive, at, items, dest }, after);
     }
 
-    /// Right-click > Compress > To zip or To 7z: the selected items go into one new archive
+    /// Right-click > Compress > To zip, To 7z or To rar: the selected items go into one new archive
     /// next to them, in the copy queue. It's selected once it's made, and Ctrl+Z sends it to the
     /// Recycle Bin.
     pub(super) fn compress(&mut self, format: crate::archive::Format) {

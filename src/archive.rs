@@ -41,6 +41,8 @@ use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, S
 use crate::folder::{self, Entry, EntryKind, Folder};
 
 mod edit;
+mod winrar;
+pub use winrar::exe as winrar;
 pub use edit::{change, forget_old_versions, swap, Change};
 
 const ATTR_DIRECTORY: u32 = 0x10;
@@ -69,7 +71,7 @@ const ZIP64_FROM: u64 = 0xFFFF_0000;
 pub(crate) enum Kind {
     Zip,
     SevenZ,
-    /// Read only: Glint unpacks rar files but never makes or changes them.
+    /// Read only: Glint unpacks rar files, never changes them, and has WinRAR make them (winrar.rs).
     Rar,
 }
 
@@ -1993,14 +1995,17 @@ pub enum Format {
     Zip,
     /// LZMA2, at its usual level: smaller, for 7-Zip and Glint.
     SevenZ,
+    /// Made by WinRAR's own Rar.exe, where WinRAR is installed (winrar.rs): nothing else can.
+    Rar,
 }
 
 impl Format {
-    /// ".zip" or ".7z".
+    /// ".zip", ".7z" or ".rar".
     pub fn ext(self) -> &'static str {
         match self {
             Format::Zip => ".zip",
             Format::SevenZ => ".7z",
+            Format::Rar => ".rar",
         }
     }
 }
@@ -2135,12 +2140,16 @@ pub fn pack(plan: &Packing, out: &str, format: Format) -> Result<(), String> {
 /// readable, as zip has no way to hide them), a 7z's files and its list of names with AES-256.
 pub fn pack_with(plan: &Packing, out: &str, format: Format, password: Option<&str>) -> Result<(), String> {
     let path = Path::new(out);
-    let file = File::create_new(path).map_err(|e| write_error(path, &e))?;
     let meter = Meter::new(plan.total);
+    if format == Format::Rar {
+        return winrar::pack(plan, path, password, &meter);
+    }
+    let file = File::create_new(path).map_err(|e| write_error(path, &e))?;
     let password = password.filter(|p| !p.is_empty());
     let result = match format {
         Format::Zip => pack_zip(plan, file, path, password, &meter),
         Format::SevenZ => pack_7z(plan, file, path, password, &meter),
+        Format::Rar => unreachable!("made above"),
     };
     if result.is_err() {
         let _ = std::fs::remove_file(path);

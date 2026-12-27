@@ -2218,7 +2218,7 @@ fn packing_with_a_password() {
         let listed = read(&out, "", &out);
         match format {
             Format::Zip => assert!(listed.error.is_none(), "zip names stay readable"),
-            Format::SevenZ => assert_eq!(listed.error.as_deref(), Some("\u{201c}Trip.7z\u{201d} has a password.")),
+            _ => assert_eq!(listed.error.as_deref(), Some("\u{201c}Trip.7z\u{201d} has a password.")),
         }
         let back = dir.join(format!("back-{}", &format.ext()[1..]));
         std::fs::create_dir(&back).expect("dir");

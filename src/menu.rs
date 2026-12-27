@@ -101,6 +101,7 @@ const PICK_EXTRACT_HERE: u32 = 88;
 const PICK_EXTRACT_TO: u32 = 89;
 const PICK_ZIP: u32 = 90;
 const PICK_7Z: u32 = 91;
+const PICK_RAR: u32 = 123;
 // Inside a zip or 7z: Extract selected… and Extract all… (into a folder picked first).
 const PICK_EXTRACT_SELECTED: u32 = 120;
 const PICK_EXTRACT_ALL: u32 = 121;
@@ -203,7 +204,12 @@ pub fn for_items(app: &AppState, at: Point, how: How) -> Effect {
             items.push(MenuItem::new(PICK_EXTRACT_HERE, "Extract here"));
             items.push(MenuItem::new(PICK_EXTRACT_TO, &format!("Extract to \u{201c}{}\u{201d}", extract_label(app).replace('&', "&&"))));
         }
-        let kinds = vec![MenuItem::new(PICK_ZIP, "To zip"), MenuItem::new(PICK_7Z, "To 7z"), MenuItem::new(PICK_PACK_ASK, "More\u{2026}")];
+        // (No "…" after "Create archive": the name says enough.)
+        let mut kinds = vec![MenuItem::new(PICK_PACK_ASK, "Create archive"), MenuItem::separator(), MenuItem::new(PICK_ZIP, "To zip"), MenuItem::new(PICK_7Z, "To 7z")];
+        // (Only WinRAR can make a .rar.)
+        if crate::archive::winrar().is_some() {
+            kinds.push(MenuItem::new(PICK_RAR, "To rar"));
+        }
         items.push(MenuItem::submenu("Compress", kinds).icon(MenuIcon::Compress));
     }
     if files && inside {
@@ -512,8 +518,9 @@ fn icon_of(id: u32) -> Option<MenuIcon> {
         PICK_PASTE | PICK_PASTE_INTO => MenuIcon::Paste,
         PICK_COPY_PATH | PICK_COPY_WHERE_IT_WAS => MenuIcon::CopyPath,
         PICK_EXTRACT_HERE | PICK_EXTRACT_TO | PICK_EXTRACT_SELECTED | PICK_EXTRACT_ALL => MenuIcon::Extract,
-        PICK_ZIP | PICK_7Z => MenuIcon::Compress,
-        PICK_PACK_ASK | MORE_OPTIONS => MenuIcon::More,
+        PICK_ZIP | PICK_7Z | PICK_RAR => MenuIcon::Archive,
+        PICK_PACK_ASK => MenuIcon::Compress,
+        MORE_OPTIONS => MenuIcon::More,
         PICK_RENAME | PICK_RENAME_ALL => MenuIcon::Rename,
         PICK_DELETE | PICK_EMPTY_BIN => MenuIcon::Delete,
         PICK_DELETE_FOREVER | PICK_DELETE_FROM_BIN => MenuIcon::DeleteForever,
@@ -571,6 +578,7 @@ pub fn pick(id: u32, app: &mut AppState) -> Effect {
         PICK_EXTRACT_ALL => Command::ExtractInside { all: true },
         PICK_ZIP => Command::Compress(crate::archive::Format::Zip),
         PICK_7Z => Command::Compress(crate::archive::Format::SevenZ),
+        PICK_RAR => Command::Compress(crate::archive::Format::Rar),
         PICK_PACK_ASK => Command::CompressAsk,
         PICK_REDO => Command::Redo,
         PICK_NEW_FOLDER => Command::NewFolder,
@@ -934,16 +942,21 @@ mod tests {
 
     #[test]
     fn compress_is_one_line_with_a_side_list() {
+        let mut want = vec![(PICK_PACK_ASK, "Create archive"), (0, ""), (PICK_ZIP, "To zip"), (PICK_7Z, "To 7z")];
+        if crate::archive::winrar().is_some() {
+            want.push((PICK_RAR, "To rar"));
+        }
         for names in [&["a.txt"][..], &["a.txt", "b.zip"][..]] {
             let items = items_of("C:\\x", names, true);
             assert_eq!(items.iter().filter(|i| i.label.starts_with("Compress")).count(), 1);
             let list = &items.iter().find(|i| i.label == "Compress").expect("Compress").submenu;
-            assert_eq!(list.iter().map(|i| (i.id, i.label.as_str())).collect::<Vec<_>>(), [(PICK_ZIP, "To zip"), (PICK_7Z, "To 7z"), (PICK_PACK_ASK, "More\u{2026}")]);
+            assert_eq!(list.iter().map(|i| (i.id, i.label.as_str())).collect::<Vec<_>>(), want);
         }
         let mut app = AppState::for_tests(crate::settings::Settings::default());
         use crate::archive::Format;
         assert!(matches!(pick(PICK_ZIP, &mut app), Effect::Command(Command::Compress(Format::Zip))));
         assert!(matches!(pick(PICK_7Z, &mut app), Effect::Command(Command::Compress(Format::SevenZ))));
+        assert!(matches!(pick(PICK_RAR, &mut app), Effect::Command(Command::Compress(Format::Rar))));
         assert!(matches!(pick(PICK_PACK_ASK, &mut app), Effect::Command(Command::CompressAsk)));
     }
 

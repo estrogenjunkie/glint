@@ -635,7 +635,7 @@ pub enum Split {
     Size(u64),
 }
 
-/// Compress to zip / 7z (see [`Job::Compress`]), in the copy queue: one new archive next to the
+/// Compress to zip / 7z / rar (see [`Job::Compress`]), in the copy queue: one new archive next to the
 /// first item, named after it (or after its folder, for several), numbered when that's taken.
 fn compress(paths: &[String], format: crate::archive::Format, password: Option<&str>, split: Split) -> Outcome {
     let Some(dir) = paths.first().and_then(|p| parent(p)).filter(|d| !d.is_empty()) else { return Outcome::note("Select what to compress first.") };
