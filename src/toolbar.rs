@@ -31,6 +31,7 @@ use windows::Win32::UI::Shell::{SHAutoComplete, SHACF_AUTOAPPEND_FORCE_OFF, SHAC
 use crate::app::{AppState, SortKey};
 use crate::settings::ViewMode;
 use crate::frame;
+use crate::lucide;
 use crate::pathbar::{box_contains_beside, fill_box, fill_box_paint_beside, fill_field, Beside, PathBar, PathHit};
 use crate::render::{Align, Renderer, TextStyle};
 use crate::shell;
@@ -502,13 +503,7 @@ impl Toolbar {
     /// The Subfolders switch: a little folder tree (a stem with two branches ending in folders),
     /// red while it's on.
     fn paint_subfolders(r: &mut Renderer, c: Point, color: Color) {
-        let x = c.x - 4.5;
-        r.line(Point::new(x, c.y - 4.5), Point::new(x, c.y + 4.0), 1.2, color);
-        r.line(Point::new(x, c.y - 0.5), Point::new(c.x + 0.5, c.y - 0.5), 1.2, color);
-        r.line(Point::new(x, c.y + 4.0), Point::new(c.x + 0.5, c.y + 4.0), 1.2, color);
-        r.fill_rect(Rect::new(x - 2.0, c.y - 7.0, 4.5, 3.5), color);
-        r.fill_rect(Rect::new(c.x + 1.0, c.y - 2.5, 4.5, 3.5), color);
-        r.fill_rect(Rect::new(c.x + 1.0, c.y + 2.0, 4.5, 3.5), color);
+        lucide::draw_at(r, lucide::FOLDER_TREE, c, 16.0, color);
     }
 
     fn enabled(&self, part: Part, app: &AppState) -> bool {
@@ -533,11 +528,18 @@ impl Toolbar {
 
     // ------------------------------------------------------------ drawing
 
+    /// A back, forward, up or refresh sign in `b` (lucide.rs).
     fn paint_glyph(r: &mut Renderer, part: Part, b: Rect, color: Color) {
-        Self::paint_glyph_w(r, part, b, color, 1.3);
+        let icon = match part {
+            Part::Back => lucide::ARROW_LEFT,
+            Part::Forward => lucide::ARROW_RIGHT,
+            Part::Up => lucide::ARROW_UP,
+            _ => lucide::ROTATE_CW,
+        };
+        lucide::draw_at(r, icon, Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0), 16.0, color);
     }
 
-    /// A back, forward, up or refresh sign in `b`, its lines `w` DIPs thick.
+    /// The same as plain arrows, their lines `w` DIPs thick: on glass buttons.
     fn paint_glyph_w(r: &mut Renderer, part: Part, b: Rect, color: Color, w: f32) {
         let c = Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0);
         match part {
@@ -564,7 +566,11 @@ impl Toolbar {
 
     /// The sidebar switch: a little window, its left pane filled while the sidebar shows.
     fn paint_sidebar_switch(r: &mut Renderer, b: Rect, shown: bool, color: Color) {
-        Self::paint_sidebar_switch_w(r, b, shown, color, 1.2);
+        let at = Rect::new(b.x + (b.w - 16.0) / 2.0, b.y + (b.h - 16.0) / 2.0, 16.0, 16.0);
+        if shown {
+            r.fill_round_rect(Rect::new(at.x + 2.0, at.y + 2.0, 4.0, 12.0), 1.0, color.with_alpha(color.a * 0.45));
+        }
+        lucide::draw(r, lucide::PANEL_LEFT, at, color);
     }
 
     /// The sidebar switch with its lines `lw` DIPs thick.
@@ -632,11 +638,11 @@ impl Toolbar {
         let mid = Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0);
         match self.buttons {
             ToolButtons::Words => r.text(label, b, style),
-            ToolButtons::Icons => Self::word_icon(r, part, mid, style.color),
+            ToolButtons::Icons => Self::face_icon(r, part, mid, style.color),
             ToolButtons::Both => {
                 let w = r.measure(label, style);
                 let left = (b.x + (b.w - w - ICON_ROOM) / 2.0).round();
-                Self::word_icon(r, part, Point::new(left + 7.0, mid.y), style.color);
+                Self::face_icon(r, part, Point::new(left + 7.0, mid.y), style.color);
                 r.text(label, Rect::new(left + ICON_ROOM, b.y, w + 2.0, b.h), &style.align(Align::Left));
             }
         }
@@ -652,7 +658,17 @@ impl Toolbar {
         Self::word_icon(r, part, c, ink);
     }
 
-    /// SORT's arrows, VIEW's squares or SETTINGS' cog, about 13 DIPs across, centred on `c`.
+    /// SORT's, VIEW's or SETTINGS' icon (lucide.rs), centred on `c`.
+    fn face_icon(r: &mut Renderer, part: Part, c: Point, ink: Color) {
+        let icon = match part {
+            Part::Sort => lucide::ARROW_UP_DOWN,
+            Part::View => lucide::LAYOUT_GRID,
+            _ => lucide::SETTINGS,
+        };
+        lucide::draw_at(r, icon, c, 16.0, ink);
+    }
+
+    /// The same for an older Windows' toolbar: SORT's arrows, VIEW's squares or SETTINGS' cog, about 13 DIPs across, centred on `c`.
     fn word_icon(r: &mut Renderer, part: Part, c: Point, ink: Color) {
         let p = |x: f32, y: f32| Point::new(c.x + x, c.y + y);
         match part {
@@ -690,16 +706,7 @@ impl Toolbar {
 
     /// A magnifying glass: a ring and a handle going down to the right.
     fn paint_magnifier(r: &mut Renderer, c: Point, color: Color) {
-        let (cx, cy, rad) = (c.x - 1.5, c.y - 1.5, 4.0);
-        let ring: Vec<Point> = (0..=24)
-            .map(|i| {
-                let a = (i as f32 * 15.0).to_radians();
-                Point::new(cx + rad * a.cos(), cy + rad * a.sin())
-            })
-            .collect();
-        r.polyline(&ring, 1.2, color);
-        let d = rad * std::f32::consts::FRAC_1_SQRT_2;
-        r.line(Point::new(cx + d + 0.6, cy + d + 0.6), Point::new(c.x + 5.5, c.y + 5.5), 1.5, color);
+        lucide::draw_at(r, lucide::SEARCH, c, 15.0, color);
     }
 
     // ------------------------------------------------------------ menus

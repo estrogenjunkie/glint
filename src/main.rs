@@ -81,6 +81,7 @@ mod home;
 mod highlight;
 mod list;
 mod log;
+mod lucide;
 // The chrome logo in the title bars (its pictures are baked in from res/logo).
 mod logo;
 mod media;
