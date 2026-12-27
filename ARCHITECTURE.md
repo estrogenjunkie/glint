@@ -98,6 +98,7 @@ All code is in `src/`.
 | `watch.rs` | Watching the folder on screen (ReadDirectoryChangesW), folding bursts of changes into one. |
 | `recycle.rs` | The Recycle Bin: listing, restoring, deleting for good, emptying, and its watch. |
 | `fastbin.rs` | A fast way into the Recycle Bin for folders and many items on this PC's own drives. |
+| `fastcopy.rs` | A fast way to copy many small files between this PC's own solid-state drives, several at once. |
 | `fileops.rs` | File jobs through Windows' copy engine, the clipboard, name checks. |
 | `inuse.rs` | Which programs have a file open, to name them when a delete, move or rename fails. |
 | `undo.rs` | Undo and redo for file jobs (Ctrl+Z and Ctrl+Y). |

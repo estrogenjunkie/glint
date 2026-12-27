@@ -7,6 +7,9 @@
 //!   and its own messages for read-only discs, missing permission or a full disk;
 //! - the change lands on Explorer's undo list, so Ctrl+Z in File Explorer can undo it.
 //!
+//! A copy of many small files between this PC's own drives goes a faster way when nothing is in the
+//! way of it (fastcopy.rs); it isn't on Explorer's undo list, only on Glint's.
+//!
 //! Each job runs on its own background thread with COM in a single-threaded apartment (which the
 //! copy engine needs), so the window never waits for the disk. When the job is done, the `done`
 //! callback gets an [`Outcome`] on that thread; app.rs sends it to the window like a folder listing.
@@ -424,8 +427,15 @@ fn transfer_with(sources: &[String], dest: &str, moving: bool, same_folder: bool
     // was merged into, replaced or skipped - it isn't what this job made or moved, for Ctrl+Z.
     let there: HashSet<String> = sources.iter().map(|s| file_name(s)).filter(|n| exists(&join(dest, n))).map(str::to_lowercase).collect();
     let was_there = |p: &str| parent(p).is_some_and(|d| same_path(&d, dest)) && there.contains(&file_name(p).to_lowercase());
-    let (done, made) = match Engine::new(flags) {
-        Some(engine) => {
+    // Many small files on this PC's own drives: several at once (fastcopy.rs). It does all of them or
+    // leaves nothing behind, and then Windows' engine does the copy as always.
+    let fast = if queue && !moving && !same_folder && there.is_empty() { crate::fastcopy::copy(&sources, dest) } else { None };
+    let (done, made) = match fast.map(Err).unwrap_or_else(|| Ok(Engine::new(flags))) {
+        Err(copied) => {
+            let made = names_in_folder(&copied.made, dest);
+            (Done { aborted: copied.cancelled, made: copied.made, ..Default::default() }, made)
+        }
+        Ok(Some(engine)) => {
             let Some(target) = shell_item(dest) else {
                 return Outcome::note(format!("Failed to {verb} here: Windows can't open \u{201c}{}\u{201d}.", file_name(dest)));
             };
@@ -452,7 +462,7 @@ fn transfer_with(sources: &[String], dest: &str, moving: bool, same_folder: bool
             let made = names_in_folder(&done.made, dest);
             (done, made)
         }
-        None => {
+        Ok(None) => {
             let before = names_in(dest);
             // Each item gets its full target path: Wine's old engine refuses to move several
             // items into one folder, and it asks to overwrite instead of making "- Copy" names -

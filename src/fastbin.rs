@@ -107,6 +107,15 @@ fn drive_of(path: &str) -> Option<String> {
     if path.to_ascii_lowercase().contains("\\$recycle.bin") || !fileops::is_full_item_path(path) {
         return None;
     }
+    ntfs_drive_of(path)
+}
+
+/// The drive ("C:\\") a full path is on, if that is a fixed NTFS drive of this PC.
+pub fn ntfs_drive_of(path: &str) -> Option<String> {
+    let b = path.as_bytes();
+    if b.len() < 3 || b[1] != b':' || b[2] != b'\\' || !b[0].is_ascii_alphabetic() {
+        return None;
+    }
     let root = format!("{}:\\", (b[0] as char).to_ascii_uppercase());
     let w = wide(&root);
     // SAFETY: NUL-terminated root that outlives the call.

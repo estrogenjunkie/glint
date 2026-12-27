@@ -50,6 +50,7 @@ mod testhide;
 mod archive;
 mod lastseen;
 mod fastbin;
+mod fastcopy;
 mod app;
 mod codebox;
 mod complete;
