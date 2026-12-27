@@ -10,8 +10,11 @@
 //! - 7: light grey with the picture column on the left and its double line, the rounded pale blue
 //!   box over the item under the mouse, black words.
 //!
+//! Glint's own words in the file list's menus have their line icon (menuicons.rs) in the left column,
+//! in the words' colour; a ticked item shows its tick there instead.
+//!
 //! Windows' items in a file menu are drawn the same way (their words; their little pictures are
-//! left out, as the old menus had none), but the submenus that are Windows' own (Send to...) and
+//! left out), but the submenus that are Windows' own (Send to...) and
 //! items Windows' helpers draw themselves stay as Windows draws them. Skins without menu colours
 //! never come here: their menus are Windows' own.
 
@@ -32,6 +35,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MEASUREITEM,
 };
 
+use crate::menuicons::{self, MenuIcon};
+use crate::popup::IconAt;
 use crate::theme::{Color, Era, Theme};
 
 /// The menu colours and font of the skin in use, when it has them.
@@ -62,6 +67,7 @@ struct Item {
     key: Vec<u16>,
     separator: bool,
     default: bool,
+    icon: Option<MenuIcon>,
 }
 
 thread_local! {
@@ -262,24 +268,29 @@ pub fn set_style(theme: &Theme) {
     });
 }
 
+/// Whether the skin in use has menus of its own.
+pub fn on() -> bool {
+    STYLE.with(|s| s.borrow().is_some())
+}
+
 /// Switches the items of `h` (and of its submenus, but not those in `skip`: Windows' own) to
-/// "the owner draws it", and fills the menus with the skin's colour. Nothing when the skin has no
-/// menu colours.
+/// "the owner draws it", and fills the menus with the skin's colour. `icons` says which have a line
+/// icon. Nothing when the skin has no menu colours.
 ///
 /// # Safety
 /// `h` must be a live menu.
-pub unsafe fn dress(h: HMENU, skip: &[isize]) {
-    if STYLE.with(|s| s.borrow().is_none()) {
+pub unsafe fn dress(h: HMENU, skip: &[isize], icons: &[IconAt]) {
+    if !on() {
         return;
     }
     ITEMS.with(|i| i.borrow_mut().clear());
     // SAFETY: as for this function.
-    unsafe { dress_one(h, skip) };
+    unsafe { dress_one(h, skip, icons) };
 }
 
 /// # Safety
 /// As for `dress`.
-unsafe fn dress_one(h: HMENU, skip: &[isize]) {
+unsafe fn dress_one(h: HMENU, skip: &[isize], icons: &[IconAt]) {
     // SAFETY: (the whole body) `h` is live; the text buffer outlives the call that fills it.
     unsafe {
         let brush = BRUSH.with(|b| *b.borrow());
@@ -302,7 +313,7 @@ unsafe fn dress_one(h: HMENU, skip: &[isize]) {
             }
             let sub = mii.hSubMenu.0 as isize;
             if sub != 0 && !skip.contains(&sub) {
-                dress_one(mii.hSubMenu, skip);
+                dress_one(mii.hSubMenu, skip, icons);
             }
             // Items their maker draws, and pictures, stay as they are.
             if mii.fType.0 & (MFT_OWNERDRAW.0 | MFT_BITMAP.0) != 0 {
@@ -315,7 +326,8 @@ unsafe fn dress_one(h: HMENU, skip: &[isize]) {
                 Some(t) => (words[..t].to_vec(), words[t + 1..].to_vec()),
                 None => (words.to_vec(), Vec::new()),
             };
-            let item = Box::new(Item { text, key, separator, default: mii.fState.0 & MFS_DEFAULT.0 != 0 });
+            let icon = icons.iter().find(|i| i.menu == h.0 as isize && i.pos == pos).map(|i| i.icon);
+            let item = Box::new(Item { text, key, separator, default: mii.fState.0 & MFS_DEFAULT.0 != 0, icon });
             let data = &*item as *const Item as usize;
             ITEMS.with(|i| i.borrow_mut().push(item));
             let set = MENUITEMINFOW {
@@ -563,6 +575,16 @@ unsafe fn draw(d: &DRAWITEMSTRUCT, style: &Style, item: &Item, scale: f32) {
                 let y = y0 + top * s;
                 fill(dc, RECT { left: x, top: y, right: x + s, bottom: y + 3 * s }, ink);
             }
+        } else if let Some(icon) = item.icon {
+            let side = menuicons::side_at(scale);
+            // The middle of the left column (7's ends at its double line).
+            let column = if style.era == Era::Win7 { px(left) - px(2.0) } else { px(left) + px(2.0) };
+            let (x, y) = (rc.left + (column - side as i32) / 2, (rc.top + rc.bottom - side as i32) / 2);
+            if disabled && style.era.classic() && !lit {
+                // Pressed in, as its words are.
+                menuicons::draw(dc, icon, x + 1, y + 1, side, style.light);
+            }
+            menuicons::draw(dc, icon, x, y, side, ink);
         }
     }
 }

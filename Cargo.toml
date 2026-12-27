@@ -93,6 +93,8 @@ features = [
     "Win32_System_Time",
     # Reading a picture's own numbers: GIF frame timings (anim.rs, wallgif.rs), a photo's turn (thumbs.rs).
     "Win32_System_Variant",
+    # Whether a contrast theme is on: the right-click menus' icons take its colours (popup.rs).
+    "Win32_UI_Accessibility",
     "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_HiDpi",

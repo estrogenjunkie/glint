@@ -84,6 +84,7 @@ mod log;
 mod logo;
 mod media;
 mod menu;
+mod menuicons;
 mod commandbox;
 mod parts;
 mod pathbar;

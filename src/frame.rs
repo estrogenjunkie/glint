@@ -379,6 +379,8 @@ fn dark_menus(dark: bool) {
             let flush: Flush = std::mem::transmute(flush);
             set(if dark { 2 } else { 3 }); // ForceDark / ForceLight
             flush();
+            // (The icons beside the menus' words go with them.)
+            crate::popup::set_dark(dark);
         }
     }
 }

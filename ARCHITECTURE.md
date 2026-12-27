@@ -115,6 +115,7 @@ All code is in `src/`.
 | `textbox.rs` | The EDIT control wrapper for the path box, the search bar, and the name and folder boxes. |
 | `menu.rs` | The file list's right-click menus and which of Windows' items they keep. |
 | `keymap.rs` | The keyboard shortcuts: which keys run what, and the ones changed in Settings. |
+| `menuicons.rs` | The line icons beside the words in those menus. |
 | `popup.rs` | Showing those menus, with Windows' items merged in. |
 | `shellmenu.rs` | Windows' own right-click menu (IContextMenu) on a thread of its own. |
 | `shell.rs` | Doors into Windows: open, Open with, the terminal, the clipboard, known folders, `shell:` places, light or dark. |

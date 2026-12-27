@@ -1,7 +1,8 @@
 //! Showing the file list's right-click menus (menu.rs makes them): a native popup menu with Glint's
 //! items and submenus, Windows' items for the same files merged in where the menu has its
 //! `SHELL_SLOT` - or Windows' whole menu on its own. See shellmenu.rs for where Windows' items
-//! come from. Tag ›'s colours get a little round picture of their colour beside their words.
+//! come from. Tag ›'s colours get a little round picture of their colour beside their words, and
+//! Glint's other words a line icon (menuicons.rs).
 //!
 //! Windows' items are copied into Glint's menu as they are: their text, their pictures (an app's
 //! bitmap, or "the app draws it"), their submenus (Send to, Give access to, New...) and their
@@ -14,18 +15,20 @@ use std::cell::Cell;
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ};
+use windows::Win32::Graphics::Gdi::{CreateDIBSection, DeleteObject, GetSysColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLOR_MENUTEXT, DIB_RGB_COLORS, HBITMAP, HGDIOBJ};
 use windows::Win32::Graphics::Imaging::{GUID_WICPixelFormat32bppPBGRA, WICBitmapInterpolationModeHighQualityCubic};
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetMenuItemCount, GetMenuItemInfoW, InsertMenuItemW, RemoveMenu, SetMenuDefaultItem,
-    SetMenuItemInfoW, TrackPopupMenuEx, HMENU, MENUITEMINFOW, MENU_ITEM_STATE, MENU_ITEM_TYPE, MFS_DEFAULT, MFT_OWNERDRAW, MF_BYPOSITION,
+    SetMenuInfo, SetMenuItemInfoW, SystemParametersInfoW, TrackPopupMenuEx, HMENU, MENUINFO, MENUITEMINFOW, MENU_ITEM_STATE, MENU_ITEM_TYPE, MFS_DEFAULT, MFT_OWNERDRAW, MF_BYPOSITION,
     MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MIIM_BITMAP, MIIM_CHECKMARKS, MIIM_DATA, MIIM_FTYPE, MIIM_ID, MIIM_STATE,
-    MIIM_STRING, MIIM_SUBMENU, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN, WM_INITMENUPOPUP,
+    MIIM_STRING, MIIM_SUBMENU, MIM_STYLE, MNS_CHECKORBMP, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN, WM_INITMENUPOPUP,
 };
 
 use crate::folder::wide;
 use crate::menu;
+use crate::menuicons::MenuIcon;
 use crate::log;
 use crate::shellmenu::{self, Built, Forwarded, ShellItem, SHELL_FIRST, SHELL_LAST};
 use crate::theme::Color;
@@ -40,6 +43,8 @@ thread_local! {
     /// A session whose maker didn't answer a menu message in time: its other messages aren't sent
     /// any more (each would freeze the open menu for up to a second); its items just stay plain.
     static HUNG: Cell<u64> = const { Cell::new(0) };
+    /// Windows draws popup menus dark (frame.rs asked it to, and it can).
+    static DARK: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What was picked.
@@ -50,6 +55,29 @@ pub enum Pick {
     Glint(u32),
     /// One of Windows' commands (its id, SHELL_FIRST and up).
     Windows(u32),
+}
+
+/// Popup menus are dark (or light) from now on.
+pub fn set_dark(dark: bool) {
+    DARK.with(|d| d.set(dark));
+}
+
+/// The colour of the words in a menu Windows draws: the icons beside them take it too.
+fn menu_ink() -> Color {
+    if DARK.with(|d| d.get()) && !high_contrast() {
+        Color::hex(0xffffff)
+    } else {
+        // SAFETY: a plain call.
+        Color::from_colorref(unsafe { GetSysColor(COLOR_MENUTEXT) })
+    }
+}
+
+/// Whether one of Windows' contrast themes is on: menus are then in its colours, never "dark".
+fn high_contrast() -> bool {
+    let mut now = HIGHCONTRASTW { cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+    // SAFETY: Windows fills in `now`, whose size it's told.
+    let asked = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, now.cbSize, Some(&mut now as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    asked.is_ok() && now.dwFlags.0 & HCF_HIGHCONTRASTON.0 != 0
 }
 
 /// Shows a files menu at `at` (screen pixels) and returns the pick. With `built`, Windows' items
@@ -68,17 +96,20 @@ pub fn show(owner: HWND, at: POINT, menu: &Menu, default_item: u32, built: Optio
         return to_pick(picked.0, &[]);
     }
     let mut shared = Vec::new();
+    let mut icons = Vec::new();
+    crate::menuicons::tidy();
     // SAFETY: the menu is built, shown (modal) and destroyed here. Submenus that belong to
     // Windows' menu are taken out before the destroy.
     unsafe {
-        let Some(h) = build(&menu.items, built, &mut shared) else { return Pick::None };
+        let Some(h) = build(&menu.items, built, &mut shared, &mut icons) else { return Pick::None };
         if default_item != 0 {
             let _ = SetMenuDefaultItem(h, default_item, 0);
         }
-        crate::skinmenu::dress(h, &shared);
+        crate::skinmenu::dress(h, &shared, &icons);
         // The colours' dots (Tag ›), on the items the dressing left for Windows to draw.
         let mut dots = Vec::new();
         add_dots(h, &menu.items, GetDpiForWindow(owner), &mut dots);
+        add_icons(&icons, GetDpiForWindow(owner));
         SHOWING.with(|s| s.set(built.map_or(0, |b| b.session)));
         let picked = TrackPopupMenuEx(h, flags, at.x, at.y, owner, None);
         SHOWING.with(|s| s.set(0));
@@ -95,7 +126,7 @@ pub fn show(owner: HWND, at: POINT, menu: &Menu, default_item: u32, built: Optio
             }
         }
         let _ = DestroyMenu(h);
-        // (A menu doesn't delete its items' pictures.)
+        // (A menu doesn't delete its items' pictures. The icons are kept for the next one.)
         for picture in dots {
             let _ = DeleteObject(HGDIOBJ(picture.0));
         }
@@ -142,6 +173,49 @@ unsafe fn add_dots(h: HMENU, items: &[MenuItem], dpi: u32, made: &mut Vec<HBITMA
             // SAFETY: a picture made above and handed to nothing.
             let _ = unsafe { DeleteObject(HGDIOBJ(picture.0)) };
         }
+    }
+}
+
+/// An item of a menu that has a line icon.
+pub struct IconAt {
+    /// The menu it's in (an HMENU), and its place there.
+    pub menu: isize,
+    pub pos: u32,
+    pub icon: MenuIcon,
+    disabled: bool,
+    /// Its menu has dots too (Tag ›), which stay beside a tick.
+    by_dots: bool,
+}
+
+/// How see-through a greyed item's icon is, beside its greyed words.
+const DIMMED: f32 = 0.4;
+
+/// Puts the line icons beside the words of the items Windows draws (a skin's own menus draw theirs
+/// themselves: skinmenu.rs). In a menu with icons a tick takes the icon's place, as in File
+/// Explorer's, so there's one narrow column and not two - but not where there are dots.
+///
+/// # Safety
+/// The menus in `icons` must be live, with nothing taken out of them since they were built.
+unsafe fn add_icons(icons: &[IconAt], dpi: u32) {
+    if icons.is_empty() || crate::skinmenu::on() {
+        return;
+    }
+    let ink = menu_ink();
+    let side = crate::menuicons::side_at(dpi.max(96) as f32 / 96.0);
+    let mut menus: Vec<isize> = Vec::new();
+    for i in icons {
+        let Some(picture) = crate::menuicons::picture(i.icon, side, if i.disabled { ink.with_alpha(DIMMED) } else { ink }) else { continue };
+        let set = MENUITEMINFOW { cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_BITMAP, hbmpItem: picture, ..Default::default() };
+        // SAFETY: a live menu; menuicons.rs keeps the picture for as long as the menu is there.
+        let _ = unsafe { SetMenuItemInfoW(HMENU(i.menu as *mut _), i.pos, true, &set) };
+        if !i.by_dots && !menus.contains(&i.menu) {
+            menus.push(i.menu);
+        }
+    }
+    for m in menus {
+        let one_column = MENUINFO { cbSize: std::mem::size_of::<MENUINFO>() as u32, fMask: MIM_STYLE, dwStyle: MNS_CHECKORBMP, ..Default::default() };
+        // SAFETY: as above.
+        let _ = unsafe { SetMenuInfo(HMENU(m as *mut _), &one_column) };
     }
 }
 
@@ -226,13 +300,18 @@ fn box_art(color: Color, high: usize, scale: f32) -> Art {
 
 /// `art` as a 32-bit picture for a menu item.
 fn bitmap(art: &Art) -> Option<HBITMAP> {
-    if art.width == 0 || art.height == 0 || art.pixels.len() != art.width * art.height {
+    picture_of(art.width, art.height, &art.pixels)
+}
+
+/// These pixels (as in [`Art`]) as a 32-bit picture for a menu item. The caller deletes it.
+pub fn picture_of(width: usize, height: usize, pixels: &[u32]) -> Option<HBITMAP> {
+    if width == 0 || height == 0 || pixels.len() != width * height {
         return None;
     }
     let header = BITMAPINFOHEADER {
         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-        biWidth: art.width as i32,
-        biHeight: -(art.height as i32), // the top row first
+        biWidth: width as i32,
+        biHeight: -(height as i32), // the top row first
         biPlanes: 1,
         biBitCount: 32,
         biCompression: BI_RGB.0,
@@ -248,7 +327,7 @@ fn bitmap(art: &Art) -> Option<HBITMAP> {
             let _ = DeleteObject(HGDIOBJ(picture.0));
             return None;
         }
-        std::ptr::copy_nonoverlapping(art.pixels.as_ptr(), bits as *mut u32, art.pixels.len());
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u32, pixels.len());
         Some(picture)
     }
 }
@@ -342,11 +421,11 @@ pub fn forward(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
 }
 
 /// Builds a native menu from Glint's items, with Windows' (from `built`) at SHELL_SLOT. Submenus
-/// borrowed from Windows' menu are added to `shared`.
+/// borrowed from Windows' menu are added to `shared`, and the items with a line icon to `icons`.
 ///
 /// # Safety
 /// The handles in `built` must be alive (its session not yet released).
-unsafe fn build(items: &[MenuItem], built: Option<&Built>, shared: &mut Vec<isize>) -> Option<HMENU> {
+unsafe fn build(items: &[MenuItem], built: Option<&Built>, shared: &mut Vec<isize>, icons: &mut Vec<IconAt>) -> Option<HMENU> {
     // SAFETY: (the whole body) a fresh menu; label buffers outlive the calls that copy them. A
     // submenu appended with MF_POPUP belongs to its parent and is destroyed with it.
     unsafe {
@@ -373,7 +452,7 @@ unsafe fn build(items: &[MenuItem], built: Option<&Built>, shared: &mut Vec<isiz
             }
             let mut id = item.id as usize;
             if !item.submenu.is_empty() {
-                match build(&item.submenu, None, shared) {
+                match build(&item.submenu, None, shared, icons) {
                     Some(sub) => {
                         flags |= MF_POPUP;
                         id = sub.0 as usize;
@@ -381,7 +460,12 @@ unsafe fn build(items: &[MenuItem], built: Option<&Built>, shared: &mut Vec<isiz
                     None => continue,
                 }
             }
-            let _ = AppendMenuW(h, flags, id, PCWSTR(label.as_ptr()));
+            let pos = GetMenuItemCount(Some(h)).max(0) as u32;
+            let added = AppendMenuW(h, flags, id, PCWSTR(label.as_ptr())).is_ok();
+            // (Items only ever go on at the end, so its place stays the same.)
+            if let Some(icon) = item.icon.filter(|_| added) {
+                icons.push(IconAt { menu: h.0 as isize, pos, icon, disabled: item.disabled, by_dots: items.iter().any(|i| i.dot.is_some()) });
+            }
         }
         Some(h)
     }
@@ -473,6 +557,38 @@ mod tests {
         assert_eq!(to_pick(SHELL_SLOT as i32, &ours), Pick::None, "the slot itself is never an item");
         assert_eq!(to_pick(0, &ours), Pick::None);
         assert_eq!(to_pick(1, &[]), Pick::None, "Windows' whole menu has none of Glint's items");
+    }
+
+    #[test]
+    fn a_built_menu_knows_where_its_icons_and_side_lists_are() {
+        let items = vec![
+            MenuItem::new(1, "Open").icon(MenuIcon::Open),
+            MenuItem::separator(),
+            MenuItem::submenu("Compress", vec![MenuItem::new(90, "To zip").icon(MenuIcon::Compress), MenuItem::new(91, "To 7z")]).icon(MenuIcon::Compress),
+            MenuItem::submenu("Tag", vec![MenuItem::new(92, "Red").dot(Color::hex(0xff0000)), MenuItem::new(98, "Remove tag").disabled(true).icon(MenuIcon::NoTag)]),
+        ];
+        let (mut shared, mut icons) = (Vec::new(), Vec::new());
+        // SAFETY: a menu made, looked at and destroyed here.
+        unsafe {
+            let h = build(&items, None, &mut shared, &mut icons).expect("a menu");
+            let at = |menu: isize, pos: u32| icons.iter().find(|i| i.menu == menu && i.pos == pos);
+            let side_list = |pos: u32| {
+                let mut mii = MENUITEMINFOW { cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_SUBMENU, ..Default::default() };
+                GetMenuItemInfoW(h, pos, true, &mut mii).unwrap();
+                mii.hSubMenu
+            };
+            let (compress, tag) = (side_list(2), side_list(3));
+            assert_eq!(GetMenuItemCount(Some(compress)), 2, "Compress really opens a list");
+            assert_eq!(icons.len(), 4);
+            assert_eq!(at(h.0 as isize, 0).map(|i| i.icon), Some(MenuIcon::Open));
+            assert_eq!(at(h.0 as isize, 2).map(|i| i.icon), Some(MenuIcon::Compress), "the item that opens a list has one too");
+            assert_eq!(at(compress.0 as isize, 0).map(|i| i.icon), Some(MenuIcon::Compress));
+            assert!(at(tag.0 as isize, 1).is_some_and(|i| i.disabled && i.by_dots));
+            add_icons(&icons, 144);
+            let _ = DestroyMenu(h);
+        }
+        // What's picked in the side list comes back as Glint's own.
+        assert_eq!(to_pick(91, &items), Pick::Glint(91));
     }
 
     #[test]

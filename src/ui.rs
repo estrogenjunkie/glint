@@ -406,8 +406,8 @@ pub enum Command {
     /// Inside a .zip or .7z: the selected items (right-click > Extract selected…), or everything
     /// in it (`all`: Extract all…), into a folder picked first. In the copy queue (app/files.rs).
     ExtractInside { all: bool },
-    /// Pack the selected items into a new archive next to them (right-click > Compress to zip /
-    /// Compress to 7z). In the copy queue (app/files.rs).
+    /// Pack the selected items into a new archive next to them (right-click > Compress > To zip
+    /// or To 7z). In the copy queue (app/files.rs).
     Compress(crate::archive::Format),
     /// Right-click > Compress…: asks zip or 7z, a password and how many parts first.
     CompressAsk,
@@ -446,6 +446,9 @@ pub struct MenuItem {
     /// A little picture beside the text (Settings' Logo list), where Windows draws
     /// the menu.
     pub picture: Option<MenuPicture>,
+    /// A line icon beside the text (the file list's right-click menus), in the menu's own text
+    /// colour, where Windows or the skin draws the menu.
+    pub icon: Option<crate::menuicons::MenuIcon>,
     /// In bold (the menu's default item): the skin in use in Settings' skin list.
     pub bold: bool,
     /// A slider instead of a choice (VIEW's Size), in menus Glint draws itself (droplist.rs).
@@ -521,6 +524,11 @@ impl MenuItem {
     }
     pub fn picture(mut self, picture: MenuPicture) -> MenuItem {
         self.picture = Some(picture);
+        self
+    }
+    /// With a line icon beside the text.
+    pub fn icon(mut self, icon: crate::menuicons::MenuIcon) -> MenuItem {
+        self.icon = Some(icon);
         self
     }
     /// Its words drawn in the font `family`.

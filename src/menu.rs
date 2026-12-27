@@ -8,6 +8,9 @@
 //! whole menu straight away, with its extra items. shellmenu.rs gets Windows' items, popup.rs
 //! shows the menu.
 //!
+//! Each of Glint's own words has a line icon beside it (`icon_of`, menuicons.rs), except the ones that
+//! are ticked or dotted in their side lists (Sort by, View, a tag's colour).
+//!
 //! Items for working with files (cut, copy, paste, rename, delete, new folder, extract, compress,
 //! the colour tags) send the commands app/files.rs carries out. The same commands picked from
 //! Windows' own menu are done by Glint too (`command_for_verb`), so they get Glint's question,
@@ -19,6 +22,7 @@
 
 use crate::app::{can_pin, AppState, SortKey};
 use crate::folder::EntryKind;
+use crate::menuicons::MenuIcon;
 use crate::recycle;
 use crate::settings::ViewMode;
 use crate::shellmenu::{ShellItem, PICTURE_UNKNOWN};
@@ -100,7 +104,7 @@ const PICK_7Z: u32 = 91;
 // Inside a zip or 7z: Extract selected… and Extract all… (into a folder picked first).
 const PICK_EXTRACT_SELECTED: u32 = 120;
 const PICK_EXTRACT_ALL: u32 = 121;
-// Compress… (zip or 7z, a password, parts: picked in its box).
+// Compress › More… (zip or 7z, a password, parts: picked in its box).
 const PICK_PACK_ASK: u32 = 122;
 // Colour tags (tags.rs): Tag › (from PICK_TAG, in `Tag::ALL`'s order), and Remove tag.
 const PICK_TAG: u32 = 92;
@@ -199,9 +203,8 @@ pub fn for_items(app: &AppState, at: Point, how: How) -> Effect {
             items.push(MenuItem::new(PICK_EXTRACT_HERE, "Extract here"));
             items.push(MenuItem::new(PICK_EXTRACT_TO, &format!("Extract to \u{201c}{}\u{201d}", extract_label(app).replace('&', "&&"))));
         }
-        items.push(MenuItem::new(PICK_ZIP, "Compress to zip"));
-        items.push(MenuItem::new(PICK_7Z, "Compress to 7z"));
-        items.push(MenuItem::new(PICK_PACK_ASK, "Compress\u{2026}"));
+        let kinds = vec![MenuItem::new(PICK_ZIP, "To zip"), MenuItem::new(PICK_7Z, "To 7z"), MenuItem::new(PICK_PACK_ASK, "More\u{2026}")];
+        items.push(MenuItem::submenu("Compress", kinds).icon(MenuIcon::Compress));
     }
     if files && inside {
         items.push(MenuItem::separator());
@@ -262,7 +265,7 @@ fn tag_menu(app: &AppState, chosen: &[usize]) -> MenuItem {
         .collect();
     items.push(MenuItem::separator());
     items.push(MenuItem::new(PICK_UNTAG, "Remove tag").disabled(tags.iter().all(Option::is_none)));
-    MenuItem::submenu("Tag", items)
+    MenuItem::submenu("Tag", items).icon(MenuIcon::Tag)
 }
 
 /// The folder name Extract to will use for the one selected archive: numbered when the listing on
@@ -305,7 +308,7 @@ pub fn for_background(app: &AppState, at: Point, how: How) -> Effect {
         MenuItem::new(PICK_ASCENDING, "Ascending").checked(!t.descending && !custom),
         MenuItem::new(PICK_DESCENDING, "Descending").checked(t.descending && !custom),
     ];
-    let mut items = vec![view_menu(app), MenuItem::submenu("Sort by", sort)];
+    let mut items = vec![view_menu(app), MenuItem::submenu("Sort by", sort).icon(MenuIcon::Sort)];
     // Group by: not on This PC or Home, which have their own layout.
     if t.can_group() {
         items.push(group_menu(t.group_by, [PICK_GROUP_NONE, PICK_GROUP_DATE, PICK_GROUP_TYPE], false));
@@ -368,7 +371,7 @@ pub fn group_menu(now: crate::groups::GroupBy, ids: [u32; 3], bin: bool) -> Menu
         .zip(ids)
         .map(|((by, label), id)| MenuItem::new(id, label).checked(now == *by))
         .collect();
-    MenuItem::submenu("Group by", items)
+    MenuItem::submenu("Group by", items).icon(MenuIcon::Group)
 }
 
 /// "View ›": the six views, the tab's checked, with Explorer's keys (Ctrl+Shift+1 to 6).
@@ -379,7 +382,7 @@ fn view_menu(app: &AppState) -> MenuItem {
         .enumerate()
         .map(|(i, (v, name))| MenuItem::new(PICK_VIEW + i as u32, &format!("{name}\tCtrl+Shift+{}", i + 1)).checked(now == *v))
         .collect();
-    MenuItem::submenu("View", items)
+    MenuItem::submenu("View", items).icon(MenuIcon::View)
 }
 
 /// Whether all these paths are in the same folder.
@@ -432,7 +435,7 @@ fn bin_background(app: &AppState, at: Point) -> Effect {
         MenuItem::new(PICK_EMPTY_BIN, "Empty Recycle Bin").disabled(!any),
         MenuItem::separator(),
         view_menu(app),
-        MenuItem::submenu("Sort by", sort),
+        MenuItem::submenu("Sort by", sort).icon(MenuIcon::Sort),
     ];
     // Group by, as in other folders (not in List, Tree).
     if t.can_group() {
@@ -448,7 +451,8 @@ fn bin_background(app: &AppState, at: Point) -> Effect {
 }
 
 /// A Recycle Bin menu: Glint's items only (a pick still acts on what was right-clicked).
-fn bin_menu(items: Vec<MenuItem>, tag: u32, default_item: u32, at: Point, app: &AppState) -> Effect {
+fn bin_menu(mut items: Vec<MenuItem>, tag: u32, default_item: u32, at: Point, app: &AppState) -> Effect {
+    add_icons(&mut items);
     Effect::FilesMenu(FilesMenu { menu: Menu { tag, at, items, right_aligned: false }, default_item, windows: None, about: about(app) })
 }
 
@@ -473,8 +477,59 @@ fn finish(
         items.push(MenuItem::separator());
         items.push(MenuItem::new(MORE_OPTIONS, "Show more options\tShift+F10"));
     }
+    add_icons(&mut items);
     let windows = target.map(|target| ShellRequest { target, extended: how.extended, full: how.whole });
     Effect::FilesMenu(FilesMenu { menu: Menu { tag, at, items, right_aligned: false }, default_item, windows, about: about(app) })
+}
+
+/// Gives every item its line icon, in the side lists too (the items that open one have theirs).
+fn add_icons(items: &mut [MenuItem]) {
+    for item in items {
+        if item.submenu.is_empty() {
+            item.icon = icon_of(item.id);
+        } else {
+            add_icons(&mut item.submenu);
+        }
+    }
+}
+
+/// The line icon beside an item, by its id. None for a line between items, Windows' place, and the
+/// choices of the side lists that show a tick or a dot.
+fn icon_of(id: u32) -> Option<MenuIcon> {
+    Some(match id {
+        PICK_OPEN | PICK_LOOK => MenuIcon::Open,
+        PICK_NEW_TABS => MenuIcon::NewTab,
+        PICK_NEW_WINDOW => MenuIcon::NewWindow,
+        PICK_OTHER_SIDE => MenuIcon::OtherSide,
+        PICK_COPY_OTHER => MenuIcon::CopyAcross,
+        PICK_MOVE_OTHER => MenuIcon::MoveAcross,
+        PICK_OPEN_WITH => MenuIcon::OpenWith,
+        PICK_LOCATION | PICK_GO_WHERE_IT_WAS | PICK_EXPLORER | PICK_BIN_EXPLORER => MenuIcon::Folder,
+        PICK_FAVORITE => MenuIcon::Star,
+        PICK_UNTAG => MenuIcon::NoTag,
+        PICK_CUT => MenuIcon::Cut,
+        PICK_COPY => MenuIcon::Copy,
+        PICK_PASTE | PICK_PASTE_INTO => MenuIcon::Paste,
+        PICK_COPY_PATH | PICK_COPY_WHERE_IT_WAS => MenuIcon::CopyPath,
+        PICK_EXTRACT_HERE | PICK_EXTRACT_TO | PICK_EXTRACT_SELECTED | PICK_EXTRACT_ALL => MenuIcon::Extract,
+        PICK_ZIP | PICK_7Z => MenuIcon::Compress,
+        PICK_PACK_ASK | MORE_OPTIONS => MenuIcon::More,
+        PICK_RENAME | PICK_RENAME_ALL => MenuIcon::Rename,
+        PICK_DELETE | PICK_EMPTY_BIN => MenuIcon::Delete,
+        PICK_DELETE_FOREVER | PICK_DELETE_FROM_BIN => MenuIcon::DeleteForever,
+        PICK_PIN | PICK_PIN_HERE => MenuIcon::Pin,
+        PICK_TERMINAL | PICK_TERMINAL_HERE => MenuIcon::Terminal,
+        PICK_PROPERTIES => MenuIcon::Properties,
+        PICK_REFRESH => MenuIcon::Refresh,
+        PICK_UNDO | PICK_RESTORE | PICK_RESTORE_ALL => MenuIcon::Undo,
+        PICK_REDO => MenuIcon::Redo,
+        PICK_NEW_FOLDER => MenuIcon::NewFolder,
+        PICK_NEW_TEXT => MenuIcon::NewText,
+        PICK_DUPES | PICK_EXTRA_COPIES => MenuIcon::Twins,
+        PICK_HIDDEN => MenuIcon::Eye,
+        PICK_SELECT_ALL => MenuIcon::SelectAll,
+        _ => return None,
+    })
 }
 
 /// What picking `id` does.
@@ -849,6 +904,66 @@ mod tests {
         let inside = tag_menu(&mut app, &zip.to_string_lossy(), &["a.txt"]);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(inside.is_none());
+    }
+
+    /// The items of a menu opened on `names` in `folder`, all selected or (with none) on its empty space.
+    fn items_of(folder: &str, names: &[&str], selected: bool) -> Vec<MenuItem> {
+        use crate::folder::{Entry, Folder};
+        let entry = |name: &&str| Entry {
+            name: name.to_string(),
+            lower: name.to_lowercase(),
+            kind: EntryKind::File,
+            size: 0,
+            modified: 0,
+            created: 0,
+            attributes: 0x20,
+            ext: String::new(),
+            type_name: std::sync::Arc::from(""),
+            target: None,
+            free: 0,
+        };
+        let mut app = AppState::for_tests(crate::settings::Settings::default());
+        let t = &mut app.tabs[0];
+        t.path = folder.to_string();
+        crate::app::apply_listing(t, Folder { path: folder.to_string(), entries: names.iter().map(entry).collect(), ..Default::default() });
+        t.selected = vec![selected; names.len()];
+        let menu = if selected { for_items(&app, Point::new(0.0, 0.0), How::default()) } else { for_background(&app, Point::new(0.0, 0.0), How::default()) };
+        let Effect::FilesMenu(m) = menu else { panic!("no menu") };
+        m.menu.items
+    }
+
+    #[test]
+    fn compress_is_one_line_with_a_side_list() {
+        for names in [&["a.txt"][..], &["a.txt", "b.zip"][..]] {
+            let items = items_of("C:\\x", names, true);
+            assert_eq!(items.iter().filter(|i| i.label.starts_with("Compress")).count(), 1);
+            let list = &items.iter().find(|i| i.label == "Compress").expect("Compress").submenu;
+            assert_eq!(list.iter().map(|i| (i.id, i.label.as_str())).collect::<Vec<_>>(), [(PICK_ZIP, "To zip"), (PICK_7Z, "To 7z"), (PICK_PACK_ASK, "More\u{2026}")]);
+        }
+        let mut app = AppState::for_tests(crate::settings::Settings::default());
+        use crate::archive::Format;
+        assert!(matches!(pick(PICK_ZIP, &mut app), Effect::Command(Command::Compress(Format::Zip))));
+        assert!(matches!(pick(PICK_7Z, &mut app), Effect::Command(Command::Compress(Format::SevenZ))));
+        assert!(matches!(pick(PICK_PACK_ASK, &mut app), Effect::Command(Command::CompressAsk)));
+    }
+
+    #[test]
+    fn every_word_in_the_menus_has_an_icon_but_ticked_and_dotted_choices() {
+        let menus = [
+            items_of("C:\\x", &["a.txt"], true),
+            items_of("C:\\x", &["a.zip"], true),
+            items_of("C:\\x", &["a.txt", "b.txt"], true),
+            items_of("C:\\x", &["a.txt"], false),
+            items_of(crate::recycle::LOCATION, &["a.txt"], true),
+            items_of(crate::recycle::LOCATION, &["a.txt"], false),
+        ];
+        for item in menus.iter().flatten().filter(|i| !i.label.is_empty()) {
+            assert!(item.icon.is_some(), "{} has no icon", item.label);
+            for side in item.submenu.iter().filter(|i| !i.label.is_empty()) {
+                let chosen = ["View", "Sort by", "Group by"].contains(&item.label.as_str()) || side.dot.is_some();
+                assert_eq!(side.icon.is_some(), !chosen, "{} > {}", item.label, side.label);
+            }
+        }
     }
 
     #[test]
