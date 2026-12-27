@@ -12,7 +12,7 @@
 //! file open until then.
 //!
 //! While something is playing, the window is repainted 30, 60, 120 or 240 times a second (Settings >
-//! Files > Video preview): at 30 by a timer on the window (`wake_in`), faster by a thread of its
+//! Appearance > Details panel): at 30 by a timer on the window (`wake_in`), faster by a thread of its
 //! own on a high-resolution timer (`pace`), as window timers don't go below about 16 ms. Nothing
 //! runs when nothing plays. Where Media Foundation isn't there (some Windows N
 //! editions, Wine), `Video::open` fails and the preview says it can't play the file. It says so too

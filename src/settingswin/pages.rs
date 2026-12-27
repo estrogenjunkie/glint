@@ -47,12 +47,13 @@ pub const UPDATE_AUTOMATICALLY: &str = "Installs a new version as soon as an aut
 /// What "Row size" changes, behind its (i).
 pub const ROW_SIZE: &str = "Small and Medium change only the spacing. Large also makes the text and icons bigger.";
 
-/// Where the columns picked in Settings show, under "Default columns".
+/// Where the columns picked in Settings show, under "Columns".
 pub const DEFAULT_COLUMNS: &str = "The same columns show in every folder.";
 
-/// What "Frame rate" under Video preview changes, behind its (i).
+/// What "Use multiple cores" does, behind its (i).
 pub const ALL_CORES: &str = "Makes zip and 7z files faster on a PC with several processor cores, by packing on several of them at once, always leaving one free. On a PC with one or two cores, or off, it uses one core and the PC stays calmer while it works.";
 pub const PACK_SPEED: &str = "Changes how hard 7z files are packed. Smallest makes the smallest files but is the slowest. Balanced is almost as small and about twice as fast. Fastest is about four times as fast, but the files come out bigger.";
+/// What "Video frame rate" changes, behind its (i).
 pub const VIDEO_FPS: &str = "Increases the frame rate of video previews, at the cost of slightly more CPU and GPU use.";
 
 /// The file size the "Size format" choices show as their example.
@@ -642,27 +643,23 @@ fn general(f: &Facts) -> Vec<Item> {
             choice("Startup", "On startup, open", None, &[(S("restore"), "Previous tabs"), (S("home"), "User folder"), (S("thispc"), "This PC"), (S("folder"), "A specific folder")]).long(),
             Row::new("StartupFolder", "", None, Ctl::Folder).only_if("Startup", S("folder")),
             toggle("RememberSplit", "Restore split view on startup", None).more(),
+            toggle("StartWithWindows", "Start with Windows", None),
+            toggle("StayRunning", "Keep running in the background", f.info_open.filter(|k| *k == "StayRunning").map(|_| STAY_RUNNING)).info(),
+            toggle("TrayIcon", "Show system tray icon", None).indent().needs("StayRunning"),
         ]),
-        Item::Heading("Home page"),
+        Item::Heading("Home and tabs"),
         Item::Card(vec![
+            choice("NewTab", "New tabs open", None, &[(S("same"), "Current folder"), (S("home"), "Home"), (S("thispc"), "This PC")]).radios(),
             choice("HomeOpens", "Home button opens", None, &[(S("page"), "Home page"), (S("folder"), "User folder")]).long().more(),
             choice("HomeColumns", "Maximum columns on Home", None, &[(Val::N(2.0), "Up to 2"), (Val::N(3.0), "Up to 3"), (Val::N(4.0), "Up to 4"), (Val::N(5.0), "Up to 5"), (Val::N(6.0), "Up to 6")]).only_if("HomeOpens", S("page")).more(),
             choice("HomeTiles", "Home icon size", None, &[(S("small"), "Small"), (S("normal"), "Medium"), (S("large"), "Large")]).only_if("HomeOpens", S("page")).more(),
         ]),
-        Item::Heading("New tabs"),
-        Item::Card(vec![choice("NewTab", "", None, &[(S("same"), "Current folder"), (S("home"), "Home"), (S("thispc"), "This PC")]).radios()]),
-        Item::Heading("Opening items"),
+        Item::Heading("Mouse"),
         Item::Card(vec![
-            choice("SingleClick", "", None, &[(B(true), "Single-click to open"), (B(false), "Double-click to open")]).radios(),
+            choice("SingleClick", "Open with", None, &[(B(true), "Single-click"), (B(false), "Double-click")]).radios(),
             toggle("DoubleClickUp", "Double-click empty space to go up", None),
             toggle("CtrlWheelView", "Ctrl+scroll wheel changes view", None).more(),
             toggle("DiskBarClick", "Click a drive's usage bar to open Disk space", None).more(),
-        ]),
-        Item::Heading("Background"),
-        Item::Card(vec![
-            toggle("StayRunning", "Keep running in the background", f.info_open.filter(|k| *k == "StayRunning").map(|_| STAY_RUNNING)).info(),
-            toggle("TrayIcon", "Show system tray icon", None).indent().needs("StayRunning"),
-            toggle("StartWithWindows", "Start with Windows", None),
         ]),
         Item::Heading("Default file explorer"),
         Item::Card(vec![
@@ -715,6 +712,9 @@ fn look(f: &Facts) -> Vec<Item> {
             .long(),
             choice("Size", "Row size", f.info_open.filter(|k| *k == "Size").map(|_| ROW_SIZE), &[(S("small"), "Small"), (S("medium"), "Medium"), (S("large"), "Large")]).radios().info(),
             toggle("ShowSidebar", "Sidebar", None),
+        ]),
+        Item::Heading("Details panel"),
+        Item::Card(vec![
             toggle("ShowDetails", "Details panel", None),
             choice(
                 "DetailsWidth",
@@ -724,10 +724,18 @@ fn look(f: &Facts) -> Vec<Item> {
             )
             .long()
             .more(),
-            toggle("ShowStatusBar", "Status bar", None),
+            choice(
+                "VideoFps",
+                "Video frame rate",
+                f.info_open.filter(|k| *k == "VideoFps").map(|_| VIDEO_FPS),
+                &[(Val::N(30.0), "30 fps"), (Val::N(60.0), "60 fps"), (Val::N(120.0), "120 fps"), (Val::N(240.0), "240 fps")],
+            )
+            .long()
+            .info(),
         ]),
         Item::Heading("Status bar"),
         Item::Card(vec![
+            toggle("ShowStatusBar", "Status bar", None),
             toggle("StatusCount", "Item count", None).needs("ShowStatusBar").more(),
             toggle("StatusSelected", "Selected items\u{2019} size", None).needs("ShowStatusBar").more(),
             toggle("StatusFree", "Available disk space", None).needs("ShowStatusBar").more(),
@@ -775,7 +783,7 @@ fn files(f: &Facts) -> Vec<Item> {
             toggle("ShowSystem", "Protected system files", None).indent().needs("ShowHidden"),
             Row::new("HideKnownExtensions", "File extensions", None, Ctl::ToggleNot("HideKnownExtensions")),
         ]),
-        Item::Heading("Default columns"),
+        Item::Heading("Columns"),
         Item::Card(vec![
             // (Only words: where these columns show. It comes and goes with the columns under it.)
             Row::new("Columns", "", Some(DEFAULT_COLUMNS), Ctl::None).more(),
@@ -785,9 +793,6 @@ fn files(f: &Facts) -> Vec<Item> {
             column("size", "Size"),
             column("dimensions", "Image dimensions"),
             column("length", "Duration"),
-        ]),
-        Item::Heading("Dates and sizes"),
-        Item::Card(vec![
             Row::new("DateFormat", "Date format", None, Ctl::Choice("DateFormat", dates.to_vec())).more(),
             Row::new("SizeFormat", "Size format", None, Ctl::Choice("SizeFormat", sizes.to_vec())).more(),
         ]),
@@ -799,15 +804,6 @@ fn files(f: &Facts) -> Vec<Item> {
         ]),
         Item::Heading("Ask before deleting"),
         Item::Card(vec![choice("ConfirmDelete", "", None, &[(S("permanent"), "Only when deleting permanently"), (S("always"), "Always"), (S("never"), "Never")]).radios()]),
-        Item::Heading("Video preview"),
-        Item::Card(vec![choice(
-            "VideoFps",
-            "Frame rate",
-            f.info_open.filter(|k| *k == "VideoFps").map(|_| VIDEO_FPS),
-            &[(Val::N(30.0), "30 fps"), (Val::N(60.0), "60 fps"), (Val::N(120.0), "120 fps"), (Val::N(240.0), "240 fps")],
-        )
-        .long()
-        .info()]),
         Item::Heading("Compress"),
         Item::Card(vec![
             choice(
@@ -919,7 +915,7 @@ mod tests {
             assert!(row_named(&values, &title).is_some(), "{title}");
         }
         assert_eq!(row_named(&values, "Ask before deleting").map(|(k, ..)| k), Some("ConfirmDelete"));
-        assert_eq!(row_named(&values, "Date format"), Some(("DateFormat", true, "Dates and sizes")));
+        assert_eq!(row_named(&values, "Date format"), Some(("DateFormat", true, "Columns")));
     }
 
     #[test]
@@ -1125,8 +1121,9 @@ mod tests {
         assert!(rows(&keys).any(|r| r.title == "Exit Glint" && r.ctl == Ctl::Shortcut("ExitGlint", "Ctrl+Q".into(), false)));
         assert!(!rows(&page(ABOUT, &facts(&values))).any(|r| r.key == "@Discord"));
         assert_eq!(title_of("StayRunning").as_deref(), Some("Keep running in the background"));
-        assert_eq!(title_of("NewTab").as_deref(), Some("New tabs"), "round buttons go by their group");
-        assert_eq!(title_of("Columns").as_deref(), Some("Default columns"));
+        assert_eq!(title_of("NewTab").as_deref(), Some("New tabs open"));
+        assert_eq!(title_of("ConfirmDelete").as_deref(), Some("Ask before deleting"), "round buttons go by their group");
+        assert_eq!(title_of("Columns").as_deref(), Some("Columns"));
         assert_eq!(title_of("HideKnownExtensions").as_deref(), Some("File extensions"));
         assert_eq!(title_of("NoSuchSetting"), None);
     }
@@ -1137,8 +1134,9 @@ mod tests {
     fn examples_columns_and_folder_rules() {
         let Value::Object(values) = serde_json::to_value(Settings::default()).unwrap() else { panic!() };
         let items = page(2, &facts(&values));
+        let look = page(1, &facts(&values));
         let labels = |key: &str| -> Vec<String> {
-            let row = rows(&items).find(|r| r.key == key).unwrap_or_else(|| panic!("{key}"));
+            let row = rows(&items).chain(rows(&look)).find(|r| r.key == key).unwrap_or_else(|| panic!("{key}"));
             let Ctl::Choice(_, choices) = &row.ctl else { panic!("{key}") };
             choices.iter().map(|(_, l)| l.clone()).collect()
         };
@@ -1151,8 +1149,8 @@ mod tests {
         // Year first is the same everywhere: "Year first (2026-10-06 14:32)".
         assert_eq!(dates[2].len(), "Year first (2026-10-06 14:32)".len(), "{}", dates[2]);
         assert_eq!(title_of("SizeFormat").as_deref(), Some("Size format"));
-        // Video preview: the frame rate, four choices, 30 first.
-        assert_eq!(title_of("VideoFps").as_deref(), Some("Frame rate"));
+        // The Details panel page: the video frame rate, four choices, 30 first.
+        assert_eq!(title_of("VideoFps").as_deref(), Some("Video frame rate"));
         assert_eq!(labels("VideoFps"), ["30 fps", "60 fps", "120 fps", "240 fps"]);
         // Compress: how hard a 7z is packed, three choices.
         assert_eq!(title_of("PackSpeed").as_deref(), Some("7z packing"));
@@ -1161,19 +1159,39 @@ mod tests {
         assert_eq!(sizes.len(), 2);
         assert!(sizes[0].starts_with("Automatic (3") && sizes[0].ends_with(" MB)"), "{}", sizes[0]);
         assert!(sizes[1].starts_with("Always in KB (3") && sizes[1].ends_with(" KB)"), "{}", sizes[1]);
-        // The columns: a line of words first (no control, hidden with the columns), then the six.
-        let at = items.iter().position(|i| *i == Item::Heading("Default columns")).expect("the heading");
+        // The columns: a line of words first (no control, hidden with the columns), then the six, then how dates and sizes look.
+        let at = items.iter().position(|i| *i == Item::Heading("Columns")).expect("the heading");
         let Item::Card(columns) = &items[at + 1] else { panic!() };
         assert_eq!((columns[0].title.as_str(), columns[0].note.as_deref(), &columns[0].ctl, columns[0].more), ("", Some(DEFAULT_COLUMNS), &Ctl::None, true));
         let titles: Vec<&str> = columns[1..].iter().map(|r| r.title.as_str()).collect();
-        assert_eq!(titles, ["Date modified", "Date created", "Type", "Size", "Image dimensions", "Duration"]);
-        assert!(columns[1..].iter().all(|r| matches!(r.ctl, Ctl::ToggleIn("Columns", _)) && r.more));
+        assert_eq!(titles, ["Date modified", "Date created", "Type", "Size", "Image dimensions", "Duration", "Date format", "Size format"], "how they look, right under them");
+        assert!(columns[1..7].iter().all(|r| matches!(r.ctl, Ctl::ToggleIn("Columns", _)) && r.more));
         assert!(!findable(&Settings::default()).iter().any(|(t, _)| t.is_empty()), "a line of words isn't a setting to find");
         // Folder rules: one name for the sort and view rules and their editor.
         assert!(items.contains(&Item::Heading("Folder rules")));
         assert_eq!(title_of("FoldersFirst").as_deref(), Some("Folders first"));
         assert_eq!(title_of("CustomSort").as_deref(), Some("Sort rules"));
         assert_eq!(title_of("CustomViews").as_deref(), Some("View rules"));
+    }
+
+    /// The headings in their order, and what sits together under each.
+    #[test]
+    fn what_belongs_together_is_on_one_page() {
+        let Value::Object(values) = serde_json::to_value(Settings::default()).unwrap() else { panic!() };
+        let headings = |p: usize| -> Vec<&str> { page(p, &facts(&values)).iter().filter_map(|i| if let Item::Heading(h) = i { Some(*h) } else { None }).collect() };
+        assert_eq!(headings(0), ["Startup", "Home and tabs", "Mouse", "Default file explorer", "Right-click menu"]);
+        assert_eq!(headings(1), ["Skin", "Layout", "Details panel", "Status bar", "Settings window"]);
+        assert_eq!(headings(2), ["Show", "Columns", "Folder rules", "Ask before deleting", "Compress"]);
+        let under = |p: usize, heading: &'static str| -> Vec<&'static str> {
+            let items = page(p, &facts(&values));
+            let at = items.iter().position(|i| *i == Item::Heading(heading)).unwrap_or_else(|| panic!("{heading}"));
+            rows(&items[at + 1..at + 2]).map(|r| r.key).collect()
+        };
+        assert_eq!(under(0, "Startup"), ["Startup", "StartupFolder", "RememberSplit", "StartWithWindows", "StayRunning", "TrayIcon"]);
+        assert_eq!(under(0, "Home and tabs"), ["NewTab", "HomeOpens", "HomeColumns", "HomeTiles"]);
+        assert_eq!(under(1, "Layout"), ["View", "Size", "ShowSidebar"]);
+        assert_eq!(under(1, "Details panel"), ["ShowDetails", "DetailsWidth", "VideoFps"]);
+        assert_eq!(under(1, "Status bar")[0], "ShowStatusBar");
     }
 
     /// An (i) shows its words only while it's open, on the row it belongs to.
