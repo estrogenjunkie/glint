@@ -336,7 +336,8 @@ impl Component for Side {
     fn wheel(&mut self, _ctx: &Ctx, e: &MouseEvent, _app: &mut AppState) -> Effect {
         match self.showing {
             Showing::Preview => self.preview.wheel(e),
-            _ => Effect::None,
+            Showing::Details => self.details.wheel(e),
+            Showing::Nothing => Effect::None,
         }
     }
 }

@@ -2577,3 +2577,78 @@ fn speed_check() {
     set_pack_all_cores(false);
     std::fs::remove_dir_all(&root).expect("clean up");
 }
+
+#[test]
+fn count_says_what_opening_the_archive_shows() {
+    let dir = std::env::temp_dir().join(format!("glint-archive-count-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let counted = |path: &str| count(path, Box::new(|| false));
+    // Two files, a folder only its files name, and one with an entry of its own: four at the top.
+    let zip = dir.join("Photos \u{1F600} #1.zip").to_string_lossy().into_owned();
+    let mut w = zip::ZipWriter::new(File::create(&zip).unwrap());
+    let plain = zip::write::SimpleFileOptions::default();
+    for name in ["a.txt", "b.txt", "Beach/1.jpg", "beach/2.jpg", "Beach/deep/3.jpg"] {
+        w.start_file(name, plain).unwrap();
+        w.write_all(b"x").unwrap();
+    }
+    w.add_directory("empty/", plain).unwrap();
+    w.finish().unwrap();
+    assert_eq!(counted(&zip), Contents::Items(4));
+    assert_eq!(read(&zip, "", &zip).entries.len(), 4, "the same as opening it");
+    // Nothing in it; not an archive; not there.
+    let empty = dir.join("empty.zip").to_string_lossy().into_owned();
+    zip::ZipWriter::new(File::create(&empty).unwrap()).finish().unwrap();
+    assert_eq!(counted(&empty), Contents::Items(0));
+    for name in ["junk.zip", "junk.7z", "junk.rar"] {
+        let junk = dir.join(name).to_string_lossy().into_owned();
+        std::fs::write(&junk, vec![0x55u8; 5000]).unwrap();
+        assert_eq!(counted(&junk), Contents::Unknown, "{name}");
+        std::fs::write(&junk, b"").unwrap();
+        assert_eq!(counted(&junk), Contents::Unknown, "an empty {name}");
+    }
+    assert_eq!(counted(&format!("{zip}.gone.zip")), Contents::Unknown);
+    // Stopped before it's read, and nothing of that is left for the next one.
+    assert_eq!(count(&zip, Box::new(|| true)), Contents::Stopped);
+    assert_eq!(counted(&zip), Contents::Items(4));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn count_never_asks_for_a_password() {
+    let dir = std::env::temp_dir().join(format!("glint-archive-count-locked-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let put = |name: &str, bytes: &[u8]| {
+        let path = dir.join(name).to_string_lossy().into_owned();
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    // The names are locked too: no number, and nobody is asked.
+    for path in [put("hidden.7z", include_bytes!("testdata/hidden.7z")), put("hidden.rar", include_bytes!("testdata/rar5-hidden.rar")), put("hidden4.rar", include_bytes!("testdata/rar4-hidden.rar"))] {
+        assert_eq!(count(&path, Box::new(|| false)), Contents::Locked, "{path}");
+        assert_eq!(take_ask(), None, "{path}");
+        assert!(!has_password(&path));
+    }
+    // Only the files are locked: their names can be counted, as opening it lists them.
+    for path in [put("locked.7z", include_bytes!("testdata/locked.7z")), put("locked.rar", include_bytes!("testdata/rar5-locked.rar")), put("aes.zip", include_bytes!("testdata/aes256.zip")), put("plain.rar", include_bytes!("testdata/rar5-plain.rar"))] {
+        let shown = read(&path, "", &path);
+        assert_eq!(shown.error, None);
+        assert_eq!(count(&path, Box::new(|| false)), Contents::Items(shown.entries.len()), "{path}");
+        assert_eq!(take_ask(), None, "{path}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn counting_gives_up_at_its_limits() {
+    let watch = |left: u64, secs: u64| WATCH.with(|w| *w.borrow_mut() = Some(Watch { until: Instant::now() + Duration::from_secs(secs), left, stop: Box::new(|| false), ended: None }));
+    let end = || WATCH.with(|w| w.borrow_mut().take()).and_then(|w| w.ended);
+    watch(10, 60);
+    assert_eq!((watched(7).ok(), watched(7).ok(), watched(7).ok()), (Some(7), Some(3), None), "as much as is left");
+    assert_eq!(end(), Some(Contents::Unknown));
+    watch(1000, 0);
+    assert!(watched(1).is_err(), "out of time");
+    assert_eq!(end(), Some(Contents::Unknown));
+    assert_eq!(watched(5_000_000).ok(), Some(5_000_000), "no limits otherwise");
+}

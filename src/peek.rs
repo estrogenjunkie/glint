@@ -1,5 +1,5 @@
 //! Looking inside files for the details panel and the Space preview: a picture's size, how long a
-//! song or video plays, how many items a folder holds, the first lines of a text file, and (for the
+//! song or video plays, how many items a folder or an archive holds, the first lines of a text file, and (for the
 //! Space preview) a picture decoded at full size.
 //!
 //! All of it touches the disk or the shell's property handlers, so it runs on a thread of its own,
@@ -125,6 +125,10 @@ pub struct Facts {
     pub duration: Option<u64>,
     /// How many items a folder holds (stopping at MAX_COUNT: then the flag says there are more).
     pub items: Option<(usize, bool)>,
+    /// How many items a zip, 7z or rar shows when it's opened (archive.rs, `count`).
+    pub contents: Option<usize>,
+    /// They couldn't be counted: the archive hides its names behind a password.
+    pub contents_locked: bool,
     /// The start of a text file.
     pub text: Option<Arc<Text>>,
     /// The file is text by its name (not just looked like text when sniffed).
@@ -206,6 +210,19 @@ impl FactsCache {
         }
     }
 
+    /// Forgets what was found out about the archive at `path` when its names were locked and its
+    /// password has been typed since: asked again, its items can be counted. True when it did.
+    pub fn forget_unlocked(&mut self, key: &str, path: &str) -> bool {
+        let unlocked = self.map.get(key).is_some_and(|f| f.contents_locked) && crate::archive::has_password(path);
+        if unlocked {
+            self.order.retain(|k| k != key);
+            if let Some(old) = self.map.remove(key) {
+                self.bytes = self.bytes.saturating_sub(text_bytes(&old));
+            }
+        }
+        unlocked
+    }
+
     pub fn clear(&mut self) {
         self.map.clear();
         self.order.clear();
@@ -242,13 +259,15 @@ struct Shared {
 struct Slot {
     waiting: Option<Ask>,
     running: bool,
+    /// The panel was closed: what's being looked at now isn't wanted any more either.
+    dropped: bool,
 }
 
 impl Peeker {
     /// `name` names its thread (for debuggers and crash reports).
     pub fn new(name: &'static str) -> Peeker {
         let (tx, rx) = channel();
-        let shared = Arc::new(Shared { slot: Mutex::new(Slot { waiting: None, running: false }), ready: Condvar::new(), hwnd: AtomicIsize::new(0) });
+        let shared = Arc::new(Shared { slot: Mutex::new(Slot { waiting: None, running: false, dropped: false }), ready: Condvar::new(), hwnd: AtomicIsize::new(0) });
         Peeker { shared, tx, rx, name }
     }
 
@@ -281,13 +300,15 @@ impl Peeker {
         self.rx.try_iter().collect()
     }
 
-    /// Forgets what is still waiting (the panel was closed).
+    /// Forgets what is still waiting (the panel was closed), and stops counting an archive.
     pub fn cancel(&self) {
-        self.shared.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).waiting = None;
+        let mut slot = self.shared.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.waiting = None;
+        slot.dropped = true;
     }
 }
 
-fn work(shared: &Shared, tx: &Sender<Answer>) {
+fn work(shared: &Arc<Shared>, tx: &Sender<Answer>) {
     let _com = ComGuard::init();
     let wic = thumbs::wic_factory();
     loop {
@@ -295,6 +316,7 @@ fn work(shared: &Shared, tx: &Sender<Answer>) {
             let mut slot = shared.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             loop {
                 if let Some(a) = slot.waiting.take() {
+                    slot.dropped = false;
                     break a;
                 }
                 let (guard, wait) = shared.ready.wait_timeout(slot, IDLE_END).unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -306,7 +328,15 @@ fn work(shared: &Shared, tx: &Sender<Answer>) {
                 }
             }
         };
-        let facts = look(&ask, wic.as_ref());
+        let unwanted = {
+            let shared = shared.clone();
+            move || {
+                let slot = shared.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                slot.waiting.is_some() || slot.dropped
+            }
+        };
+        // (Given up halfway: no answer, so it's asked about again when it comes back.)
+        let Some(facts) = look(&ask, wic.as_ref(), unwanted) else { continue };
         let orientation = facts.orientation;
         if tx.send(Answer::Facts { key: ask.key.clone(), facts }).is_err() {
             return; // the window is gone
@@ -351,8 +381,15 @@ fn work(shared: &Shared, tx: &Sender<Answer>) {
     }
 }
 
-/// Finds out what can be found out about one item.
-fn look(ask: &Ask, wic: Option<&windows::Win32::Graphics::Imaging::IWICImagingFactory>) -> Facts {
+/// Whether the item at `path` is an archive whose items are counted, by its name: a zip, 7z or rar
+/// that isn't in another archive (that one would have to be unpacked first), and is on this PC.
+pub fn counts_contents(path: &str, attributes: u32) -> bool {
+    let mut parts = path.rsplit('\\');
+    attributes & NOT_HERE == 0 && parts.next().is_some_and(crate::archive::is_archive_name) && !parts.any(crate::archive::is_archive_name)
+}
+
+/// Finds out what can be found out about one item. None when `unwanted` stopped it halfway.
+fn look(ask: &Ask, wic: Option<&windows::Win32::Graphics::Imaging::IWICImagingFactory>, unwanted: impl Fn() -> bool + 'static) -> Option<Facts> {
     let mut facts = Facts::default();
     let here = ask.attributes & NOT_HERE == 0;
     match ask.what {
@@ -371,6 +408,15 @@ fn look(ask: &Ask, wic: Option<&windows::Win32::Graphics::Imaging::IWICImagingFa
             if let Some(limits) = ask.text.filter(|_| here && (facts.text_by_name || worth_sniffing)) {
                 facts.text = read_text(&ask.path, limits, !facts.text_by_name).map(Arc::new);
             }
+            if counts_contents(&ask.path, ask.attributes) {
+                use crate::archive::Contents;
+                match crate::archive::count(&ask.path, Box::new(unwanted)) {
+                    Contents::Items(n) => facts.contents = Some(n),
+                    Contents::Locked => facts.contents_locked = true,
+                    Contents::Unknown => {}
+                    Contents::Stopped => return None,
+                }
+            }
         }
         What::Folder => {
             if here && !on_network(&ask.path) {
@@ -379,7 +425,7 @@ fn look(ask: &Ask, wic: Option<&windows::Win32::Graphics::Imaging::IWICImagingFa
         }
         What::Drive => {}
     }
-    facts
+    Some(facts)
 }
 
 // ---------------------------------------------------------------- the shell's properties

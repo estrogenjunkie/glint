@@ -451,6 +451,9 @@ impl PreviewPane {
                 self.asked.clear();
             }
             let picture = o.is_file() && thumbs::is_picture(&o.entry.ext);
+            if self.facts.forget_unlocked(&o.key, &o.path) {
+                self.asked.clear();
+            }
             let need_facts = self.facts.get(&o.key).is_none();
             let need_full = picture && self.full.is_none();
             if (need_facts || need_full) && self.asked != o.key {

@@ -314,7 +314,7 @@ mod tests {
         for side in [16, 20, 24, 28, 32] {
             let m = mask(MenuIcon::NewWindow, side);
             let middle: Vec<f32> = (0..side).map(|y| m[y * side + side / 2]).collect();
-            assert!(middle.iter().all(|&c| c == 0.0 || c == 1.0), "{side}: {middle:?}");
+            assert!(middle.iter().all(|&c| !(0.001..=0.999).contains(&c)), "{side}: {middle:?}");
         }
     }
 

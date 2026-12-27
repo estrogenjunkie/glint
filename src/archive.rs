@@ -15,6 +15,9 @@
 //! taken out to Glint's temporary folder the first time it's looked into, and read from there
 //! ([`resolve`]), while its path stays the one through the outer archive.
 //!
+//! [`count`] says how many items an archive holds, for the details panel: it only lists it too, and
+//! gives up on one that takes too long.
+//!
 //! Names inside an archive are written by whoever made it, so they're cleaned before use: `/` and
 //! `\` both separate folders, and a name that climbs out (`..`) or names a drive (`C:`) is left
 //! out altogether, so nothing can be written outside the folder it's extracted to. Damaged
@@ -175,6 +178,7 @@ impl Read for Source {
             self.ready = Some(i);
         }
         let n = buf.len().min(usize::try_from(end - self.pos).unwrap_or(usize::MAX));
+        let n = watched(n)?;
         let got = file.read(&mut buf[..n])?;
         self.pos += got as u64;
         // (At a part's end the next read starts the next part from its beginning.)
@@ -554,7 +558,7 @@ fn open_rar(archive: &str) -> Result<RarSet, String> {
     let read = |path: &str| -> Result<rars::Archive, String> {
         let file = File::open(path).map_err(|e| open_error(&e))?;
         let options = rars::ArchiveReadOptions::with_optional_password(password.as_deref().map(str::as_bytes));
-        rars::ArchiveReader::read_reader_with_options(BufReader::new(file), options).map_err(|e| rar_error(archive, &e))
+        rars::ArchiveReader::read_reader_with_options(BufReader::new(RarFile(file)), options).map_err(|e| rar_error(archive, &e))
     };
     let opened = read(archive)?;
     if !opened.is_volume() {
@@ -585,6 +589,22 @@ fn open_rar(archive: &str) -> Result<RarSet, String> {
     }
     let members = if parts.len() == 1 { parts[0].members().collect() } else { rars::volume_members(&parts).map_err(|e| rar_error(archive, &e))? };
     Ok(RarSet { parts, members, missing: None })
+}
+
+/// A rar file as it's read: just the file, but [`count`] can stop it.
+struct RarFile(File);
+
+impl Read for RarFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = watched(buf.len())?;
+        self.0.read(&mut buf[..n])
+    }
+}
+
+impl Seek for RarFile {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(to)
+    }
 }
 
 /// Whether a part of a split rar says another part comes after it.
@@ -987,6 +1007,114 @@ fn entry(name: &str, is_dir: bool, size: u64, modified: u64, types: &mut HashMap
         target: None,
         free: 0,
     }
+}
+
+// ---------------------------------------------------------------- counting
+
+/// What [`count`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Contents {
+    Items(usize),
+    /// Its list of names is behind a password that hasn't been typed.
+    Locked,
+    /// It can't be read, or it's so big that listing it would take too long.
+    Unknown,
+    /// `stop` said so.
+    Stopped,
+}
+
+/// Counting gives up after this long.
+const COUNT_FOR: Duration = Duration::from_secs(3);
+/// ...or after reading this much of a zip: a list of about 100,000 files, however many gigabytes
+/// they are. Listing more would take hundreds of megabytes of memory for one line of text.
+const COUNT_ZIP: u64 = 16 << 20;
+/// ...or this much of a 7z, whose list is packed itself (it unpacks to several times this).
+const COUNT_7Z: u64 = 2 << 20;
+
+/// The limits of a [`count`] under way on this thread: every read of an archive asks [`watched`].
+struct Watch {
+    until: Instant,
+    /// How much more may be read.
+    left: u64,
+    stop: Box<dyn Fn() -> bool>,
+    /// Why it ended early, if it did.
+    ended: Option<Contents>,
+}
+
+thread_local! {
+    static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
+}
+
+/// How many of `wanted` bytes may be read now: all of them, except while [`count`] runs, when it's
+/// at most what its limits leave (and an error once they're used up, or it was stopped).
+fn watched(wanted: usize) -> io::Result<usize> {
+    WATCH.with(|w| {
+        let mut w = w.borrow_mut();
+        let Some(w) = w.as_mut() else { return Ok(wanted) };
+        if w.ended.is_none() {
+            if (w.stop)() {
+                w.ended = Some(Contents::Stopped);
+            } else if w.left == 0 || Instant::now() >= w.until {
+                w.ended = Some(Contents::Unknown);
+            }
+        }
+        if w.ended.is_some() {
+            return Err(io::Error::other("stopped"));
+        }
+        // (A little at a time, so a slow drive doesn't keep it past its limits.)
+        let n = wanted.min(usize::try_from(w.left).unwrap_or(usize::MAX)).min(256 * 1024);
+        w.left -= n as u64;
+        Ok(n)
+    })
+}
+
+/// How many items the archive file `path` shows when it's opened: the files and folders at its top
+/// level, as [`read`] lists them. It never unpacks a file, never asks for a password, and gives up
+/// on one that's too big. `stop` is asked as it goes along.
+pub fn count(path: &str, stop: Box<dyn Fn() -> bool>) -> Contents {
+    let kind = kind_of(path);
+    let left = match kind {
+        Some(Kind::Zip) => COUNT_ZIP,
+        // (A 7z says at its start how long its list is.)
+        Some(Kind::SevenZ) if sevenz_list_size(path).is_some_and(|n| n <= COUNT_7Z) => COUNT_7Z,
+        // A rar has no list: it's gone through from file to file, so only the time counts.
+        Some(Kind::Rar) => u64::MAX,
+        _ => return Contents::Unknown,
+    };
+    WATCH.with(|w| *w.borrow_mut() = Some(Watch { until: Instant::now() + COUNT_FOR, left, stop, ended: None }));
+    let listed = list(path).map(|(_, items)| top_level(&items));
+    let ended = WATCH.with(|w| w.borrow_mut().take()).and_then(|w| w.ended);
+    // (Taken in every case, so that nobody asks the person for it.)
+    let locked = take_ask().is_some();
+    match (ended, listed) {
+        (Some(why), _) => why,
+        (None, Ok(n)) => Contents::Items(n),
+        (None, Err(_)) if locked => Contents::Locked,
+        (None, Err(_)) => Contents::Unknown,
+    }
+}
+
+/// How long a 7z's list of names is, packed as it is, by what the file's start says.
+fn sevenz_list_size(path: &str) -> Option<u64> {
+    let mut start = [0u8; 32];
+    open_source(path).ok()?.read_exact(&mut start).ok()?;
+    start[20..28].try_into().ok().map(u64::from_le_bytes)
+}
+
+/// How many items [`children`] gives for the archive's top level.
+fn top_level(items: &[Item]) -> usize {
+    let mut seen: HashSet<(String, bool)> = HashSet::new();
+    for item in items {
+        let mut parts = item.parts();
+        let Some(name) = parts.next() else { continue };
+        seen.insert((name.to_lowercase(), item.is_dir || parts.next().is_some()));
+    }
+    seen.len()
+}
+
+/// Whether a password was typed for the archive file `path` while Glint runs.
+pub fn has_password(path: &str) -> bool {
+    password_for(path).is_some()
 }
 
 // ---------------------------------------------------------------- archives inside archives

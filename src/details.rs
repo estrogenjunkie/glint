@@ -5,19 +5,20 @@
 //!
 //! - Nothing selected: the folder on screen (its icon, name, how many items, where it is).
 //! - One item: its thumbnail (thumbs.rs) or text, and what peek.rs finds out about it off the UI
-//!   thread (picture size, a song's or video's length, a folder's item count). A drive's free space
+//!   thread (picture size, a song's or video's length, how many items a folder, zip, 7z or rar has). A drive's free space
 //!   comes from the drive list, which already knows it.
-//! - One file also has a Fingerprint row: Show works out its SHA-256 with Windows' own cryptography
-//!   (CNG), on a thread of its own, in percent for a big file. Then Copy copies the code, and Check
-//!   compares it with a code copied from a website (for an MD5 or SHA-1 code, the file's own of that
-//!   kind is worked out to compare). Selecting something else stops it and forgets it. Not in the
+//! - One file also has a Fingerprint row: Show works out its MD5, SHA-1 and SHA-256 with Windows' own
+//!   cryptography (CNG), all three while reading the file once, on a thread of its own, in percent
+//!   for a big file. Then each has a row with its own Copy, and Check compares the file with a code
+//!   of any of the three kinds copied from a website. Selecting something else stops it and forgets it. Not in the
 //!   Recycle Bin or Home. Inside a zip, 7z or rar it's worked out from the file's unpacked data
 //!   (never written to disk), which is what the file is once extracted.
 //! - Several: a little stack of cards with the count, how many files and folders, and the files' size.
 //!
 //! The panel never waits: each frame shows what is there, and the thumbnail service, peek.rs and
 //! the fingerprint's thread repaint the window when more arrives. The layout of the box and the
-//! buttons doesn't depend on what's shown, so nothing jumps while arrowing through files.
+//! buttons doesn't depend on what's shown, so nothing jumps while arrowing through files. What
+//! doesn't fit between them in a short window scrolls with the mouse wheel.
 //!
 //! The same pieces (what is selected, what to say about it, the name, chips and rows) are used by
 //! the Space preview (preview.rs) for files that are neither pictures nor text.
@@ -307,6 +308,14 @@ pub fn info(sel: &Sel, facts: Option<&Facts>, app: &AppState) -> Info {
                     }
                 }
             }
+            // An archive's items, as opening it shows them. The row is there while they're counted, so
+            // what's under it doesn't move when the number comes; it goes when they can't be.
+            if e.kind == EntryKind::File && peek::counts_contents(&one.path, e.attributes) {
+                match facts {
+                    None => out.rows.push(Row { label: "Contents", value: "\u{2026}".into(), path: false }),
+                    Some(f) => out.rows.extend(f.contents.map(|n| Row { label: "Contents", value: count(n, "item", "items"), path: false })),
+                }
+            }
         }
     }
     out
@@ -517,6 +526,22 @@ pub fn draw_bar(r: &mut Renderer, theme: &Theme, rect: Rect, used: f32) {
     }
 }
 
+/// How tall `draw_info` draws this at width `w`, with room for all of it.
+fn info_height(r: &mut Renderer, theme: &Theme, w: f32, info: &Info) -> f32 {
+    let name = name_style(theme);
+    let lines = if wrap_name(&info.name, w, &mut |t| r.measure(t, &name)).1.is_some() { 2.0 } else { 1.0 };
+    let chip = chip_style(theme);
+    let chips = place_chips(&info.chips, 0.0, 0.0, w, &mut |t| r.measure(t, &chip)).last().map_or(dims::CHIP_H, Rect::bottom);
+    let bar = if info.bar.is_some() { 14.0 } else { 0.0 };
+    lines * dims::NAME_LINE + 8.0 + chips + 10.0 + bar + info.rows.len() as f32 * dims::ROW_H
+}
+
+/// The part of `b` that shows in `view`, if any does.
+fn in_view(b: Rect, view: Rect) -> Option<Rect> {
+    let (top, bottom) = (b.y.max(view.y), b.bottom().min(view.bottom()));
+    (bottom > top).then(|| Rect::new(b.x, top, b.w, bottom - top))
+}
+
 /// Name, chips, usage bar and rows from the top of `area`; returns where they end.
 pub fn draw_info(r: &mut Renderer, theme: &Theme, area: Rect, info: &Info) -> f32 {
     let mut y = area.y;
@@ -640,17 +665,21 @@ const BIG: u64 = 8 << 20;
 const CHUNK: usize = 1 << 20;
 /// While a big file is read, the window is repainted this often (for the percentage).
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
-/// What the status bar says after Copy (the button says "Copied" while it shows).
-const PRINT_COPIED: &str = "Fingerprint copied";
 
-/// The kinds of fingerprint. Show works out the SHA-256; MD5 and SHA-1 (which older download pages
-/// give) only to compare with a copied code of that kind.
+/// The kinds of fingerprint, all worked out by Show: SHA-256, and MD5 and SHA-1, which older
+/// download pages give.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Md5,
     Sha1,
     Sha256,
 }
+
+/// In the order they're listed (and kept in [`Codes`]).
+const KINDS: [Kind; 3] = [Kind::Md5, Kind::Sha1, Kind::Sha256];
+
+/// A file's code of each kind, in the order of [`KINDS`].
+type Codes = [String; 3];
 
 impl Kind {
     /// The kind of a code this many hex digits long: 32 MD5, 40 SHA-1, 64 SHA-256.
@@ -660,6 +689,24 @@ impl Kind {
             40 => Some(Kind::Sha1),
             64 => Some(Kind::Sha256),
             _ => None,
+        }
+    }
+
+    /// Its name in the panel.
+    fn label(self) -> &'static str {
+        match self {
+            Kind::Md5 => "MD5",
+            Kind::Sha1 => "SHA-1",
+            Kind::Sha256 => "SHA-256",
+        }
+    }
+
+    /// What the status bar says after its Copy (the button says "Copied" while it shows).
+    fn copied(self) -> &'static str {
+        match self {
+            Kind::Md5 => "MD5 copied.",
+            Kind::Sha1 => "SHA-1 copied.",
+            Kind::Sha256 => "SHA-256 copied.",
         }
     }
 
@@ -735,10 +782,30 @@ impl Drop for Hasher {
     }
 }
 
-/// The `kind` code of the file at `path`, read a chunk at a time (`read` is told how much each
-/// time). None if it can't be read, or once `stop` is set.
-fn file_code(path: &str, kind: Kind, stop: &AtomicBool, read: &mut (dyn FnMut(u64) + Send)) -> Option<String> {
-    let mut hasher = Hasher::new(kind)?;
+/// Every kind of code being worked out, each fed the same data.
+struct Hashers([Hasher; 3]);
+
+impl Hashers {
+    fn new() -> Option<Hashers> {
+        let [a, b, c] = KINDS;
+        Some(Hashers([Hasher::new(a)?, Hasher::new(b)?, Hasher::new(c)?]))
+    }
+
+    fn add(&mut self, data: &[u8]) -> bool {
+        // (A chunk at a time through all three, while it's still in the processor's cache.)
+        data.chunks(64 * 1024).all(|part| self.0.iter_mut().all(|h| h.add(part)))
+    }
+
+    fn finish(self) -> Option<Codes> {
+        let [a, b, c] = self.0;
+        Some([a.finish()?, b.finish()?, c.finish()?])
+    }
+}
+
+/// The codes of the file at `path`, which is read once, a chunk at a time (`read` is told how much
+/// each time). None if it can't be read, or once `stop` is set.
+fn file_codes(path: &str, stop: &AtomicBool, read: &mut (dyn FnMut(u64) + Send)) -> Option<Codes> {
+    let mut hasher = Hashers::new()?;
     // A file inside an archive: its unpacked data, the same bytes it has once extracted (so the
     // same code), never written anywhere. The archive's own check of the data has to pass.
     if folder::parent(path).is_some_and(|p| crate::archive::split(&p).is_some()) {
@@ -774,40 +841,39 @@ fn file_code(path: &str, kind: Kind, stop: &AtomicBool, read: &mut (dyn FnMut(u6
     }
 }
 
-/// Working out one code of one file, on a thread of its own.
+/// Working out the codes of one file, on a thread of its own.
 struct Job {
-    kind: Kind,
     /// The file's size: the percentage is of this.
     total: u64,
     /// How much of it has been read.
     done: AtomicU64,
-    /// Nobody wants the code any more: the thread stops at its next chunk.
+    /// Nobody wants the codes any more: the thread stops at its next chunk.
     stop: AtomicBool,
-    /// Once it's done, the code (None: the file couldn't be read).
-    end: OnceLock<Option<String>>,
+    /// Once it's done, the codes (None: the file couldn't be read).
+    end: OnceLock<Option<Codes>>,
     /// It couldn't be read because the archive it's in wants its password first.
     locked: AtomicBool,
 }
 
 impl Job {
-    /// Starts working out the `kind` code of the file at `path` (`size` bytes). `hwnd` is repainted
-    /// as it goes along (for a big file) and when it's done.
-    fn start(path: &str, size: u64, kind: Kind, hwnd: HWND) -> Running {
-        let job = Arc::new(Job { kind, total: size, done: AtomicU64::new(0), stop: AtomicBool::new(false), locked: AtomicBool::new(false), end: OnceLock::new() });
+    /// Starts working out the codes of the file at `path` (`size` bytes). `hwnd` is repainted as it
+    /// goes along (for a big file) and when it's done.
+    fn start(path: &str, size: u64, hwnd: HWND) -> Running {
+        let job = Arc::new(Job { total: size, done: AtomicU64::new(0), stop: AtomicBool::new(false), locked: AtomicBool::new(false), end: OnceLock::new() });
         let (mine, path, window) = (job.clone(), path.to_string(), AtomicIsize::new(hwnd.0 as isize));
         let started = shell::background("fingerprint", move || {
             let mut shown = Instant::now();
-            let code = file_code(&path, mine.kind, &mine.stop, &mut |n| {
+            let codes = file_codes(&path, &mine.stop, &mut |n| {
                 mine.done.fetch_add(n, Ordering::Relaxed);
                 if mine.total >= BIG && shown.elapsed() >= PROGRESS_EVERY {
                     shown = Instant::now();
                     thumbs::repaint(&window);
                 }
             });
-            if code.is_none() && crate::archive::take_ask().is_some() {
+            if codes.is_none() && crate::archive::take_ask().is_some() {
                 mine.locked.store(true, Ordering::Relaxed);
             }
-            let _ = mine.end.set(code);
+            let _ = mine.end.set(codes);
             thumbs::repaint(&window);
         });
         if !started {
@@ -821,11 +887,11 @@ impl Job {
         (self.total >= BIG).then(|| (self.done.load(Ordering::Relaxed).saturating_mul(100) / self.total).min(99))
     }
 
-    /// "Working it out… 45%": what is being done and, for a big file, how far along it is.
-    fn progress(&self, doing: &str) -> String {
+    /// "Working it out… 45%": for a big file, how far along it is.
+    fn progress(&self) -> String {
         match self.percent() {
-            Some(n) => format!("{doing}\u{2026} {n}%"),
-            None => format!("{doing}\u{2026}"),
+            Some(n) => format!("Working it out\u{2026} {n}%"),
+            None => "Working it out\u{2026}".to_string(),
         }
     }
 }
@@ -839,10 +905,10 @@ impl Drop for Running {
     }
 }
 
-/// A code being worked out, or what came of it.
+/// The codes being worked out, or what came of it.
 enum Step {
     Working(Running),
-    Done(String),
+    Done(Codes),
     /// The file couldn't be read.
     Failed,
     /// It's in an archive whose password hasn't been typed yet.
@@ -850,20 +916,12 @@ enum Step {
 }
 
 /// What Check found out.
-enum Check {
-    /// The copied code is an MD5 or SHA-1: the file's own of that kind is being worked out.
-    Working { copied: String, job: Running },
-    Said(Verdict),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Verdict {
     Matches,
     Differs,
     /// There was no code on the clipboard.
     NoCode,
-    /// The file couldn't be read again (for its MD5 or SHA-1).
-    Unreadable,
 }
 
 impl Verdict {
@@ -873,82 +931,68 @@ impl Verdict {
             Verdict::Matches => ("\u{2713} Matches the copied code", if theme.dark { Color::hex(0x3dd68c) } else { Color::hex(0x1a7f37) }),
             Verdict::Differs => ("\u{2717} Doesn't match the copied code", crate::codebox::PROBLEM_RED),
             Verdict::NoCode => ("Copy the code from the website first", theme.muted),
-            Verdict::Unreadable => ("Failed to read this file", theme.muted),
         }
     }
 }
 
 /// The fingerprint of the one file selected, from Show until something else is selected.
 struct Print {
-    /// The file (`One::key`), and its path and size.
+    /// The file (`One::key`).
     key: String,
-    path: String,
-    size: u64,
-    sha256: Step,
-    check: Option<Check>,
-    /// The MD5 and SHA-1 codes Check worked out: checking again doesn't read the file again.
-    others: Vec<(Kind, String)>,
-    /// Copy was pressed (it says "Copied" while the note shows).
-    copied: bool,
+    step: Step,
+    check: Option<Verdict>,
+    /// The kind whose Copy was pressed (it says "Copied" while the note shows).
+    copied: Option<Kind>,
 }
 
 impl Print {
-    /// Show was pressed for `one`: its SHA-256 is worked out by `start`.
-    fn new(one: &One, start: &mut dyn FnMut(Kind) -> Running) -> Print {
-        let sha256 = Step::Working(start(Kind::Sha256));
-        Print { key: one.key.clone(), path: one.path.clone(), size: one.entry.size, sha256, check: None, others: Vec::new(), copied: false }
+    /// Show was pressed for `one`: `job` works out its codes.
+    fn new(one: &One, job: Running) -> Print {
+        Print { key: one.key.clone(), step: Step::Working(job), check: None, copied: None }
     }
 
-    /// The SHA-256, once it's worked out.
-    fn code(&self) -> Option<&str> {
-        match &self.sha256 {
-            Step::Done(code) => Some(code),
+    /// The codes, once they're worked out.
+    fn codes(&self) -> Option<&Codes> {
+        match &self.step {
+            Step::Done(codes) => Some(codes),
             _ => None,
         }
     }
 
-    /// Takes in what its jobs have finished.
-    fn poll(&mut self) {
-        if let Step::Working(job) = &self.sha256 {
-            if let Some(end) = job.0.end.get() {
-                let failed = if job.0.locked.load(Ordering::Relaxed) { Step::Locked } else { Step::Failed };
-                self.sha256 = end.clone().map_or(failed, Step::Done);
-            }
-        }
-        if let Some(Check::Working { copied, job }) = &self.check {
-            if let Some(end) = job.0.end.get() {
-                let verdict = match end {
-                    Some(code) => {
-                        self.others.push((job.0.kind, code.clone()));
-                        if code == copied {
-                            Verdict::Matches
-                        } else {
-                            Verdict::Differs
-                        }
-                    }
-                    None => Verdict::Unreadable,
-                };
-                self.check = Some(Check::Said(verdict));
-            }
-        }
+    /// The code of one kind, once they're worked out.
+    fn code(&self, kind: Kind) -> Option<&str> {
+        let at = KINDS.iter().position(|&k| k == kind)?;
+        self.codes().map(|c| c[at].as_str())
     }
 
-    /// Check was pressed with this on the clipboard (`copied_code`'s answer): it's compared with
-    /// the SHA-256, or with the file's MD5 or SHA-1, which `start` works out when it isn't known yet.
-    fn check(&mut self, copied: Option<String>, start: &mut dyn FnMut(Kind) -> Running) {
-        let Step::Done(sha256) = &self.sha256 else { return };
-        let Some(copied) = copied else {
-            self.check = Some(Check::Said(Verdict::NoCode));
+    /// Takes in what its job has finished. True when that has just happened.
+    fn poll(&mut self) -> bool {
+        let Step::Working(job) = &self.step else { return false };
+        let Some(end) = job.0.end.get() else { return false };
+        let failed = if job.0.locked.load(Ordering::Relaxed) { Step::Locked } else { Step::Failed };
+        self.step = end.clone().map_or(failed, Step::Done);
+        true
+    }
+
+    /// Check was pressed with this on the clipboard (`copied_code`'s answer): it's compared with the
+    /// file's own code of its kind.
+    fn check(&mut self, copied: Option<String>) {
+        if self.codes().is_none() {
             return;
-        };
-        let kind = Kind::of_digits(copied.len()).unwrap_or(Kind::Sha256);
-        let ours = if kind == Kind::Sha256 { Some(sha256) } else { self.others.iter().find(|(k, _)| *k == kind).map(|(_, code)| code) };
-        self.check = Some(match (ours, self.check.take()) {
-            (Some(ours), _) => Check::Said(if *ours == copied { Verdict::Matches } else { Verdict::Differs }),
-            // That kind is being worked out already: it's compared with this code when it's done.
-            (None, Some(Check::Working { job, .. })) if job.0.kind == kind => Check::Working { copied, job },
-            (None, _) => Check::Working { copied, job: start(kind) },
+        }
+        self.check = Some(match copied {
+            None => Verdict::NoCode,
+            Some(copied) => {
+                let ours = Kind::of_digits(copied.len()).and_then(|k| self.code(k));
+                if ours == Some(copied.as_str()) { Verdict::Matches } else { Verdict::Differs }
+            }
         });
+    }
+
+    /// How many lines it takes: one, or once the codes are there one each, Check's and what it said
+    /// (kept free until then, so that nothing moves).
+    fn lines(&self) -> usize {
+        if self.codes().is_some() { KINDS.len() + 2 } else { 1 }
     }
 }
 
@@ -998,9 +1042,9 @@ enum Hit {
     Copy,
     /// The preview box (a double-click opens).
     Box,
-    /// The Fingerprint's buttons: Show, Copy and Check.
+    /// The Fingerprint's buttons: Show, each code's Copy, and Check.
     Show,
-    CopyPrint,
+    CopyPrint(Kind),
     CheckPrint,
 }
 
@@ -1030,6 +1074,11 @@ pub struct DetailsPanel {
     print_buttons: (String, Vec<(Hit, Rect)>),
     /// Whether the item at this path is inside a .zip or .7z (`in_archive`).
     archived: (String, bool),
+    /// How far the name, chips and rows are scrolled up (in a window too short for them), how far
+    /// they can be, and the item they're of.
+    scroll: f32,
+    scroll_max: f32,
+    scrolled: String,
 }
 
 impl Default for DetailsPanel {
@@ -1051,6 +1100,9 @@ impl DetailsPanel {
             print: None,
             print_buttons: (String::new(), Vec::new()),
             archived: (String::new(), false),
+            scroll: 0.0,
+            scroll_max: 0.0,
+            scrolled: String::new(),
         }
     }
 
@@ -1080,9 +1132,9 @@ impl DetailsPanel {
         let half = ((w - 6.0) / 2.0).max(0.0);
         let open_with_rect = Rect::new(r.x + pad, row_y, half, dims::BUTTON_H);
         let copy = if open_with { Rect::new(r.x + pad + w - half, row_y, half, dims::BUTTON_H) } else { Rect::new(r.x + pad, row_y, w, dims::BUTTON_H) };
-        // The box is 16:10 but leaves room for two lines of name, a line of chips, three rows and a
-        // file's Fingerprint (three lines). It has the same size for every item, so it doesn't jump
-        // while arrowing through files.
+        // The box is 16:10 but leaves room for two lines of name, a line of chips and six rows (an
+        // archive has five, with its Fingerprint). It has the same size for every item, so it doesn't
+        // jump while arrowing through files; a fingerprint's codes scroll if they need more.
         let room = copy.y - top - (12.0 + 2.0 * dims::NAME_LINE + 8.0 + dims::CHIP_H + 10.0 + 6.0 * dims::ROW_H + 10.0);
         let ideal = w * 10.0 / 16.0;
         let h = ideal.min(room).max(ideal.min(72.0)).max(0.0);
@@ -1148,6 +1200,9 @@ impl DetailsPanel {
             _ => None,
         };
         if let Some(one) = one {
+            if self.facts.forget_unlocked(&one.key, &one.path) {
+                self.asked.clear();
+            }
             if self.facts.get(&one.key).is_none() && self.asked != one.key {
                 // (Asked again next time when no thread could be had for it.)
                 if self.peeker.ask(one.ask(Some(peek::PANEL_TEXT), None, app.settings.show_hidden, app.settings.show_system), ctx.hwnd) {
@@ -1161,9 +1216,7 @@ impl DetailsPanel {
         if self.print.as_ref().is_some_and(|p| printable.is_none_or(|o| o.key != p.key)) {
             self.print = None;
         }
-        if let Some(p) = &mut self.print {
-            p.poll();
-        }
+        let codes_came = self.print.as_mut().is_some_and(|p| p.poll()) && self.print.as_ref().is_some_and(|p| p.codes().is_some());
         let facts = one.and_then(|o| self.facts.get(&o.key));
 
         // The preview, the name and the rows stop above the buttons, however short the panel gets.
@@ -1177,11 +1230,34 @@ impl DetailsPanel {
             }
         }
         let rows = Rect::new(f.preview.x, f.preview.bottom() + 12.0, f.preview.w, (buttons_top - f.preview.bottom() - 12.0).max(0.0));
-        let end = draw_info(r, theme, rows, &info);
+        // What doesn't fit scrolls. (Another item starts from its top again.)
+        let item = one.map_or("", |o| o.key.as_str());
+        if self.scrolled != item {
+            self.scrolled = item.to_string();
+            self.scroll = 0.0;
+        }
+        let above = info_height(r, theme, rows.w, &info);
+        let print_lines = if printable.is_some() { self.print.as_ref().map_or(1, Print::lines) } else { 0 };
+        self.scroll_max = (above + print_lines as f32 * dims::ROW_H - rows.h).max(0.0);
+        if codes_came {
+            // The codes that were asked for come into view.
+            self.scroll = self.scroll.max(above);
+        }
+        self.scroll = self.scroll.clamp(0.0, self.scroll_max);
+        r.push_clip(rows);
+        let top = r.snap(rows.y - self.scroll);
+        draw_info(r, theme, Rect::new(rows.x, top, rows.w, f32::MAX), &info);
         // One file: its Fingerprint under the rows.
         match printable {
-            Some(o) => self.paint_print(r, theme, app, &o.key, Rect::new(rows.x, end, rows.w, (rows.bottom() - end).max(0.0))),
+            Some(o) => self.paint_print(r, theme, app, &o.key, Point::new(rows.x, top + above), rows),
             None => self.print_buttons.1.clear(),
+        }
+        r.pop_clip();
+        if self.scroll_max > 0.0 && rows.h > 0.0 && !theme.parts.scrollbars_hidden() {
+            // How far down it is, in the margin beside it.
+            let h = (rows.h * rows.h / (rows.h + self.scroll_max)).max(16.0).min(rows.h);
+            let y = rows.y + (rows.h - h) * self.scroll / self.scroll_max;
+            r.fill_round_rect(Rect::new(rows.right() + (dims::PAD - 4.0) / 2.0, y, 4.0, h), theme.corner(4.0), theme.scroll_thumb);
         }
         r.pop_clip();
 
@@ -1223,60 +1299,62 @@ impl DetailsPanel {
         self.archived.1
     }
 
-    /// The Fingerprint under the rows (`area` starts where they end): Show; then how far along it
-    /// is; then the code, cut to fit, with Copy and Check under it and what Check found under
-    /// those. Only the lines that fit are drawn, and the buttons drawn are kept for `hit`.
-    fn paint_print(&mut self, r: &mut Renderer, theme: &Theme, app: &AppState, key: &str, area: Rect) {
+    /// The Fingerprint under the rows, from `from` down: Show; then how far along it is; then each
+    /// code, cut to fit, with its own Copy, and Check under them with what it found. `view` is the
+    /// part of the panel it shows in: the buttons there are kept for `hit`.
+    fn paint_print(&mut self, r: &mut Renderer, theme: &Theme, app: &AppState, key: &str, from: Point, view: Rect) {
         let mut buttons = Vec::new();
-        let (x, w) = (area.x, area.w);
-        let line = |n: f32| area.y + n * dims::ROW_H;
-        let fits = |n: f32| line(n + 1.0) <= area.bottom();
+        let (x, w) = (from.x, view.w);
+        let line = |n: usize| from.y + n as f32 * dims::ROW_H;
         // The buttons are as wide as the longest word they show, so none moves when Copy says "Copied".
         let word = TextStyle::new(theme.text).bold();
-        let bw = ["Show", "Copied", "Check"].iter().map(|t| r.measure(t, &word)).fold(0.0, f32::max).ceil() + 24.0;
-        // A button in line `n`, `slot` buttons in from the right.
-        let at = |n: f32, slot: f32| Rect::new(x + w - bw - slot * (bw + 6.0), line(n) + 3.0, bw, dims::ROW_H - 5.0);
-        if fits(0.0) {
-            let vx = draw_row_label(r, theme, x, line(0.0), w, "Fingerprint");
-            let value = Rect::new(vx, line(0.0), (x + w - vx).max(0.0), dims::ROW_H);
-            let muted = TextStyle::new(theme.muted).align(Align::Right);
-            match self.print.as_ref().map(|p| &p.sha256) {
-                None => {
-                    let (hover, pressed) = self.look(Hit::Show);
-                    button(r, theme, at(0.0, 0.0), "Show", hover, pressed, false, None);
-                    buttons.push((Hit::Show, at(0.0, 0.0)));
-                }
-                Some(Step::Working(job)) => r.text(&job.0.progress("Working it out"), value, &muted),
-                Some(Step::Failed) => r.text("Failed to read this file", value, &muted),
-                Some(Step::Locked) => r.text("Extract to fingerprint", value, &muted),
-                Some(Step::Done(code)) => {
-                    let style = TextStyle::new(theme.text).align(Align::Right);
-                    let shown = fit_code(code, value.w, &mut |t| r.measure(t, &style));
-                    r.text(&shown, value, &style);
-                }
+        let bw = (["Show", "Copied", "Check"].iter().map(|t| r.measure(t, &word)).fold(0.0, f32::max).ceil() + 24.0).min(w);
+        // The button at the end of line `n`.
+        let at = |n: usize| Rect::new(x + w - bw, line(n) + 3.0, bw, dims::ROW_H - 5.0);
+        // The room for a value in line `n`, from `vx` to the line's button or (without one) its end.
+        let value = |n: usize, vx: f32, right: f32| Rect::new(vx, line(n), (right - vx).max(0.0), dims::ROW_H);
+        let muted = TextStyle::new(theme.muted).align(Align::Right);
+        match self.print.as_ref().map(|p| &p.step) {
+            None => {
+                draw_row_label(r, theme, x, line(0), w, "Fingerprint");
+                let (hover, pressed) = self.look(Hit::Show);
+                button(r, theme, at(0), "Show", hover, pressed, false, None);
+                buttons.push((Hit::Show, at(0)));
             }
-        }
-        if let Some(p) = self.print.as_ref().filter(|p| p.code().is_some()) {
-            if fits(1.0) {
-                let copied = p.copied && app.note() == Some(PRINT_COPIED);
-                let (hover, pressed) = self.look(Hit::CopyPrint);
-                button(r, theme, at(1.0, 1.0), if copied { "Copied" } else { "Copy" }, hover, pressed, false, copied.then_some(theme.accent));
+            Some(Step::Done(codes)) => {
+                let style = TextStyle::new(theme.text).align(Align::Right);
+                for (n, (kind, code)) in KINDS.into_iter().zip(codes).enumerate() {
+                    let vx = draw_row_label(r, theme, x, line(n), w, kind.label());
+                    let room = value(n, vx, at(n).x - 8.0);
+                    let shown = fit_code(code, room.w, &mut |t| r.measure(t, &style));
+                    r.text(&shown, room, &style);
+                    let copied = self.print.as_ref().is_some_and(|p| p.copied == Some(kind)) && app.note() == Some(kind.copied());
+                    let (hover, pressed) = self.look(Hit::CopyPrint(kind));
+                    button(r, theme, at(n), if copied { "Copied" } else { "Copy" }, hover, pressed, false, copied.then_some(theme.accent));
+                    buttons.push((Hit::CopyPrint(kind), at(n)));
+                }
+                let n = KINDS.len();
+                draw_row_label(r, theme, x, line(n), w, "Compare");
                 let (hover, pressed) = self.look(Hit::CheckPrint);
-                button(r, theme, at(1.0, 0.0), "Check", hover, pressed, false, None);
-                buttons.extend([(Hit::CopyPrint, at(1.0, 1.0)), (Hit::CheckPrint, at(1.0, 0.0))]);
-            }
-            let said = match &p.check {
-                Some(Check::Said(v)) => {
+                button(r, theme, at(n), "Check", hover, pressed, false, None);
+                buttons.push((Hit::CheckPrint, at(n)));
+                if let Some(v) = self.print.as_ref().and_then(|p| p.check) {
                     let (text, color) = v.text(theme);
-                    Some((text.to_string(), color))
+                    r.text(text, value(n + 1, x, x + w), &TextStyle::new(color).align(Align::Right));
                 }
-                Some(Check::Working { job, .. }) => Some((job.0.progress("Checking"), theme.muted)),
-                None => None,
-            };
-            if let Some((text, color)) = said.filter(|_| fits(2.0)) {
-                r.text(&text, Rect::new(x, line(2.0), w, dims::ROW_H), &TextStyle::new(color).align(Align::Right));
+            }
+            Some(other) => {
+                let says = match other {
+                    Step::Working(job) => job.0.progress(),
+                    Step::Locked => "Extract to fingerprint".to_string(),
+                    _ => "Failed to read this file".to_string(),
+                };
+                let vx = draw_row_label(r, theme, x, line(0), w, "Fingerprint");
+                r.text(&says, value(0, vx, x + w), &muted);
             }
         }
+        // (A button scrolled half out of sight can only be pressed where it shows.)
+        let buttons = buttons.into_iter().filter_map(|(h, b)| in_view(b, view).map(|b| (h, b))).collect();
         self.print_buttons = (key.to_string(), buttons);
     }
 
@@ -1330,6 +1408,17 @@ impl DetailsPanel {
                 }
             }
         }
+    }
+
+    /// The wheel scrolls what doesn't fit between the preview and the buttons.
+    pub fn wheel(&mut self, e: &MouseEvent) -> Effect {
+        let to = (self.scroll - e.wheel * 2.0 * dims::ROW_H).clamp(0.0, self.scroll_max);
+        if to == self.scroll {
+            return Effect::None;
+        }
+        self.scroll = to;
+        self.hover = Hit::None; // (what's under the mouse moved: the next move says what is now)
+        Effect::Redraw
     }
 
     pub fn mouse_move(&mut self, p: Point, app: &AppState) -> Effect {
@@ -1387,18 +1476,18 @@ impl DetailsPanel {
             Hit::Show => {
                 if let Sel::One(one) = selection(app) {
                     if self.can_print(&one, app) {
-                        self.print = Some(Print::new(&one, &mut |kind| Job::start(&one.path, one.entry.size, kind, ctx.hwnd)));
+                        self.print = Some(Print::new(&one, Job::start(&one.path, one.entry.size, ctx.hwnd)));
                     }
                 }
                 Effect::Redraw
             }
-            Hit::CopyPrint => {
+            Hit::CopyPrint(kind) => {
                 if let Some(p) = &mut self.print {
-                    if let Some(code) = p.code() {
+                    if let Some(code) = p.code(kind) {
                         // The whole code, in lower case (what download pages show).
                         if shell::copy_text(ctx.hwnd, code) {
-                            app.say(PRINT_COPIED);
-                            p.copied = true;
+                            app.say(kind.copied());
+                            p.copied = Some(kind);
                         } else {
                             app.say("Failed to copy. Try again in a moment.");
                         }
@@ -1409,8 +1498,7 @@ impl DetailsPanel {
             Hit::CheckPrint => {
                 if let Some(p) = &mut self.print {
                     let copied = crate::codebox::clipboard_text(ctx.hwnd).as_deref().and_then(copied_code);
-                    let (path, size) = (p.path.clone(), p.size);
-                    p.check(copied, &mut |kind| Job::start(&path, size, kind, ctx.hwnd));
+                    p.check(copied);
                 }
                 Effect::Redraw
             }
@@ -1524,6 +1612,18 @@ mod tests {
         let mut inside = info(&Sel::One(Box::new(one.clone())), Some(&facts), &app);
         mark_unpacked(&mut inside, "2 KB");
         assert_eq!(inside.chips, vec!["JPG", "2 KB unpacked", "4000 \u{d7} 3000"]);
+        // An archive: how many items are in it, once that's known. No row when it can't be counted.
+        let mut zip = one.clone();
+        zip.path = "C:\\pics\\photos.zip".into();
+        let contents = |one: &One, facts: Option<&Facts>| info(&Sel::One(Box::new(one.clone())), facts, &app).rows.into_iter().find(|r| r.label == "Contents").map(|r| r.value);
+        let holds = |n: usize| Facts { contents: Some(n), ..Facts::default() };
+        assert_eq!(contents(&zip, None).as_deref(), Some("\u{2026}"), "being counted");
+        assert_eq!(contents(&zip, Some(&holds(24))).as_deref(), Some("24 items"));
+        assert_eq!(contents(&zip, Some(&holds(1))).as_deref(), Some("1 item"));
+        assert_eq!(contents(&zip, Some(&Facts { contents_locked: true, ..Facts::default() })), None);
+        assert_eq!(contents(&one, None), None, "not an archive");
+        zip.path = "C:\\pics\\outer.zip\\photos.zip".into();
+        assert_eq!(contents(&zip, None), None, "an archive inside another one");
         let many = info(&Sel::Many { count: 3, files: 2, folders: 1, bytes: 4096 }, None, &app);
         assert_eq!(many.name, "3 items selected");
         assert_eq!(many.chips, vec!["2 files", "4 KB", "1 folder"]);
@@ -1556,11 +1656,17 @@ mod tests {
         }
     }
 
-    /// A job that's done already, with this code (None: the file couldn't be read).
-    fn finished(kind: Kind, code: Option<&str>) -> Running {
-        let job = Job { kind, total: 3, done: AtomicU64::new(3), stop: AtomicBool::new(false), locked: AtomicBool::new(false), end: OnceLock::new() };
-        let _ = job.end.set(code.map(str::to_string));
+    /// A job that's done already, with these codes (None: the file couldn't be read).
+    fn finished(codes: Option<[&str; 3]>) -> Running {
+        let job = Job { total: 3, done: AtomicU64::new(3), stop: AtomicBool::new(false), locked: AtomicBool::new(false), end: OnceLock::new() };
+        let _ = job.end.set(codes.map(|c| c.map(str::to_string)));
         Running(Arc::new(job))
+    }
+
+    /// The code of one kind of the file at `path`.
+    fn file_code(path: &str, kind: Kind, stop: &AtomicBool, read: &mut (dyn FnMut(u64) + Send)) -> Option<String> {
+        let at = KINDS.iter().position(|&k| k == kind).unwrap();
+        file_codes(path, stop, read).map(|c| c[at].clone())
     }
 
     fn a_file() -> One {
@@ -1673,12 +1779,12 @@ mod tests {
 
         // On a thread of its own; letting go of it stops it.
         std::fs::write(&file, b"abc").unwrap();
-        let running = Job::start(&path, 3, Kind::Sha1, HWND::default());
+        let running = Job::start(&path, 3, HWND::default());
         let start = Instant::now();
         while running.0.end.get().is_none() && start.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(running.0.end.get(), Some(&Some(SHA1_ABC.to_string())));
+        assert_eq!(running.0.end.get(), Some(&Some([MD5_ABC, SHA1_ABC, SHA256_ABC].map(str::to_string))));
         let job = running.0.clone();
         drop(running);
         assert!(job.stop.load(Ordering::Relaxed));
@@ -1820,61 +1926,86 @@ mod tests {
 
     #[test]
     fn big_files_say_how_far_along_they_are() {
-        let job = Job { kind: Kind::Sha256, total: 4 * BIG, done: AtomicU64::new(BIG + BIG / 2), stop: AtomicBool::new(false), locked: AtomicBool::new(false), end: OnceLock::new() };
-        assert_eq!(job.progress("Working it out"), "Working it out\u{2026} 37%");
+        let job = Job { total: 4 * BIG, done: AtomicU64::new(BIG + BIG / 2), stop: AtomicBool::new(false), locked: AtomicBool::new(false), end: OnceLock::new() };
+        assert_eq!(job.progress(), "Working it out\u{2026} 37%");
         job.done.store(5 * BIG, Ordering::Relaxed); // (it grew meanwhile)
         assert_eq!(job.percent(), Some(99));
         let small = Job { total: BIG - 1, ..job };
-        assert_eq!(small.progress("Checking"), "Checking\u{2026}");
+        assert_eq!(small.progress(), "Working it out\u{2026}");
+    }
+
+    #[test]
+    fn all_three_codes_come_from_reading_the_file_once() {
+        let dir = fresh_dir("print-three");
+        let file = dir.join("three.bin");
+        let data: Vec<u8> = (0..CHUNK + 70_001).map(|i| (i * 11 % 239) as u8).collect();
+        std::fs::write(&file, &data).unwrap();
+        let mut read = 0;
+        let codes = file_codes(&file.to_string_lossy(), &AtomicBool::new(false), &mut |n| read += n);
+        assert_eq!(codes, Some(KINDS.map(|k| code_of(&data, k))));
+        assert_eq!(read, data.len() as u64, "once, not three times");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn check_compares_with_the_copied_code() {
-        let mut started = Vec::new();
-        let mut start = |kind: Kind| {
-            started.push(kind);
-            finished(kind, Some(abc(kind)))
-        };
-        let mut p = Print::new(&a_file(), &mut start);
-        assert_eq!(p.code(), None);
-        p.poll();
-        assert_eq!(p.code(), Some(SHA256_ABC));
-        let said = |p: &Print| match &p.check {
-            Some(Check::Said(v)) => Some(*v),
-            _ => None,
-        };
-        // Nothing copied; the same SHA-256 (as `copied_code` gives it); another one.
-        p.check(None, &mut start);
-        assert_eq!(said(&p), Some(Verdict::NoCode));
-        p.check(copied_code(&SHA256_ABC.to_uppercase()), &mut start);
-        assert_eq!(said(&p), Some(Verdict::Matches));
-        p.check(Some(SHA256_EMPTY.into()), &mut start);
-        assert_eq!(said(&p), Some(Verdict::Differs));
-        // An MD5: the file's own is worked out to compare, and then known.
-        p.check(Some(MD5_ABC.into()), &mut start);
-        assert!(matches!(p.check, Some(Check::Working { .. })));
-        p.poll();
-        assert_eq!(said(&p), Some(Verdict::Matches));
-        p.check(Some(MD5_EMPTY.into()), &mut start);
-        assert_eq!(said(&p), Some(Verdict::Differs));
-        // A SHA-1 that doesn't match.
-        p.check(Some(SHA1_EMPTY.into()), &mut start);
-        p.poll();
-        assert_eq!(said(&p), Some(Verdict::Differs));
-        assert_eq!(started, vec![Kind::Sha256, Kind::Md5, Kind::Sha1], "each read once");
+        let mut p = Print::new(&a_file(), finished(Some(KINDS.map(abc))));
+        assert_eq!((p.code(Kind::Sha256), p.lines()), (None, 1));
+        p.check(Some(MD5_ABC.into()));
+        assert_eq!(p.check, None, "nothing to compare with yet");
+        assert!(p.poll() && !p.poll(), "taken in once");
+        for kind in KINDS {
+            assert_eq!(p.code(kind), Some(abc(kind)));
+        }
+        assert_eq!(p.lines(), 5, "three codes, Check and what it says");
+        // Nothing copied; then each kind's own code (as `copied_code` gives it) and another one.
+        p.check(None);
+        assert_eq!(p.check, Some(Verdict::NoCode));
+        for (kind, other) in KINDS.into_iter().zip([MD5_EMPTY, SHA1_EMPTY, SHA256_EMPTY]) {
+            p.check(copied_code(&abc(kind).to_uppercase()));
+            assert_eq!(p.check, Some(Verdict::Matches), "{kind:?}");
+            p.check(Some(other.into()));
+            assert_eq!(p.check, Some(Verdict::Differs), "{kind:?}");
+        }
+        assert_eq!(p.lines(), 5, "nothing moves when it says something");
 
-        // A file that can't be read: no code, and nothing to check.
-        let mut gone = Print::new(&a_file(), &mut |kind| finished(kind, None));
-        gone.poll();
-        assert!(matches!(gone.sha256, Step::Failed));
-        gone.check(Some(SHA256_ABC.into()), &mut |_| unreachable!());
-        assert!(gone.check.is_none());
-        // ...or that can't be read again for its MD5.
-        let mut once = Print::new(&a_file(), &mut |kind| finished(kind, Some(abc(kind))));
-        once.poll();
-        once.check(Some(MD5_ABC.into()), &mut |kind| finished(kind, None));
-        once.poll();
-        assert_eq!(said(&once), Some(Verdict::Unreadable));
+        // A file that can't be read: no codes, and nothing to check.
+        let mut gone = Print::new(&a_file(), finished(None));
+        assert!(gone.poll());
+        assert!(matches!(gone.step, Step::Failed));
+        gone.check(Some(SHA256_ABC.into()));
+        assert_eq!((gone.check, gone.lines()), (None, 1));
+        // One in an archive whose password hasn't been typed.
+        let job = finished(None);
+        job.0.locked.store(true, Ordering::Relaxed);
+        let mut locked = Print::new(&a_file(), job);
+        locked.poll();
+        assert!(matches!(locked.step, Step::Locked));
+    }
+
+    #[test]
+    fn a_button_half_scrolled_away_is_pressed_only_where_it_shows() {
+        let view = Rect::new(0.0, 100.0, 200.0, 50.0);
+        let b = |y: f32| in_view(Rect::new(10.0, y, 60.0, 20.0), view);
+        assert_eq!(b(110.0), Some(Rect::new(10.0, 110.0, 60.0, 20.0)));
+        assert_eq!(b(90.0), Some(Rect::new(10.0, 100.0, 60.0, 10.0)));
+        assert_eq!(b(140.0), Some(Rect::new(10.0, 140.0, 60.0, 10.0)));
+        assert_eq!((b(80.0), b(150.0)), (None, None));
+    }
+
+    #[test]
+    fn the_wheel_scrolls_only_as_far_as_there_is_more() {
+        let mut p = DetailsPanel::new();
+        let e = |wheel: f32| MouseEvent { pos: Point::new(1.0, 1.0), button: MouseButton::Middle, mods: crate::ui::Mods::default(), wheel };
+        assert!(matches!(p.wheel(&e(-1.0)), Effect::None), "everything fits");
+        p.scroll_max = 70.0;
+        assert!(matches!(p.wheel(&e(-1.0)), Effect::Redraw));
+        assert_eq!(p.scroll, 2.0 * dims::ROW_H);
+        p.wheel(&e(-5.0));
+        assert_eq!(p.scroll, 70.0);
+        assert!(matches!(p.wheel(&e(-1.0)), Effect::None));
+        p.wheel(&e(9.0));
+        assert_eq!(p.scroll, 0.0);
     }
 
     #[test]
