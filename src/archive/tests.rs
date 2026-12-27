@@ -892,6 +892,9 @@ fn the_7z_packer_is_sized_by_what_it_packs() {
     assert_eq!(lzma2_setup(64 * M, 2), (8 << 20, 2));
     assert_eq!(lzma2_setup(64 * M, 1), (8 << 20, 1));
     assert_eq!(lzma2_setup(64 * M, 0), (8 << 20, 1));
+    // One big file is more than 8 pieces: up to 16 threads, never more.
+    assert_eq!(lzma2_setup(28_000 * M, 15), (8 << 20, 15));
+    assert_eq!(lzma2_setup(28_000 * M, 64), (8 << 20, 16));
 
     // And it's what a packed 7z says it was packed with: one byte, an empty folder, a few KB.
     let t = Scratch::new("dict");
@@ -1402,6 +1405,49 @@ fn photos_videos_and_data_that_doesnt_shrink_are_stored_in_a_7z_and_come_out_exa
     extract(&s(&out), &[format!("{d}\\noise.bin")], &s(&one)).expect("take out");
     assert_eq!(std::fs::read(one.join("noise.bin")).expect("read"), noise(3_000_000, 3));
     assert_eq!(names(&read(&s(&out), &format!("{d}\\inner.zip"), "")), ["a.txt"]);
+}
+
+#[test]
+fn a_solid_block_gives_every_thread_two_pieces() {
+    const M: u64 = 1024 * 1024;
+    assert_eq!(solid_block(0), 64 * M);
+    assert_eq!(solid_block(1), 64 * M);
+    assert_eq!(solid_block(4), 64 * M);
+    assert_eq!(solid_block(8), 128 * M);
+    assert_eq!(solid_block(15), 240 * M);
+    assert_eq!(solid_block(16), 256 * M);
+    assert_eq!(solid_block(64), 256 * M);
+}
+
+#[test]
+fn pieces_that_dont_shrink_go_into_the_7z_as_they_are_and_come_back_whole() {
+    use sevenz_rust2::encoder_options::Lzma2Options;
+    // Random (stored), zeros (packed), random again, and a short random end: on 4 threads, with
+    // 1 MB pieces.
+    let mut data = noise(6 << 20, 21);
+    data.extend(vec![0u8; 3 << 20]);
+    data.extend(noise(5 << 20, 22));
+    data.extend(noise(300_000, 23));
+    let mut w = sevenz_rust2::ArchiveWriter::new(io::Cursor::new(Vec::new())).expect("writer");
+    let mut options = Lzma2Options::from_level_mt(3, 4, 0);
+    options.set_dictionary_size(1 << 20);
+    w.set_content_methods(vec![options.into()]);
+    let entry = sevenz_rust2::ArchiveEntry { name: "mixed.bin".into(), has_stream: true, ..Default::default() };
+    w.push_archive_entries(vec![entry], vec![sevenz_rust2::SourceReader::new(io::Cursor::new(&data[..]))]).expect("pack");
+    let packed = w.finish().expect("finish").into_inner();
+    // The random parts went in as they are (a few bytes per 64 KB more), the zeros shrank to
+    // almost nothing.
+    let random = (11 << 20) + 300_000;
+    assert!(packed.len() < random + random / 100, "{} bytes", packed.len());
+    assert!(packed.len() > random, "{} bytes", packed.len());
+    let mut back = Vec::new();
+    let mut r = sevenz_rust2::ArchiveReader::new(io::Cursor::new(packed), sevenz_rust2::Password::empty()).expect("reader");
+    r.for_each_entries(|_, rd| {
+        rd.read_to_end(&mut back)?;
+        Ok(true)
+    })
+    .expect("unpack");
+    assert!(back == data);
 }
 
 #[test]
@@ -2413,4 +2459,13 @@ fn a_take_out_folder_is_made_even_when_its_archives_folder_was_just_cleared_away
     assert!(Path::new(&made).is_dir(), "{made}");
     assert_eq!(crate::folder::file_name(&made), "1");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A big 7z packs at LZMA2's fast level, a small one at the usual level 6.
+#[test]
+fn big_7z_jobs_pack_at_the_fast_level() {
+    assert_eq!(pack_level(0), 6);
+    assert_eq!(pack_level((2 << 30) - 1), 6);
+    assert_eq!(pack_level(2 << 30), 3);
+    assert_eq!(pack_level(224_000_000_000), 3);
 }

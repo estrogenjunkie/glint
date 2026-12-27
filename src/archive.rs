@@ -55,8 +55,11 @@ const DAMAGED_RAR: &str = "This rar file is damaged or uses a kind of packing Gl
 const CHECK_AT_MOST: u64 = 32 * 1024 * 1024;
 /// What unpacking or packing says when CANCEL was clicked in the copy queue's list.
 const CANCELLED: &str = "Cancelled.";
-/// How much a 7z packs into one solid block (more packs smaller; less unpacks one file faster).
+/// How much a 7z packs into one solid block at least (more packs smaller and keeps more threads
+/// busy; less unpacks one file faster). See [`solid_block`].
 const SOLID_BLOCK: u64 = 64 * 1024 * 1024;
+/// The most one solid block holds, however many threads pack it.
+const SOLID_BLOCK_MOST: u64 = 256 * 1024 * 1024;
 /// Zip files bigger than about this need the zip64 extension.
 const ZIP64_FROM: u64 = 0xFFFF_0000;
 
@@ -2449,24 +2452,31 @@ fn pack_7z(plan: &Packing, file: File, out: &Path, password: Option<&str>, meter
     // are, in blocks of their own: (files, bytes) for each kind.
     let mut packed: (Vec<&Packed>, u64) = (Vec::new(), 0);
     let mut stored: (Vec<&Packed>, u64) = (Vec::new(), 0);
-    for p in &plan.items {
-        // (A file that was empty when found but has something in it now is packed as it is now,
-        // like a file whose size changed otherwise.)
-        let empty = p.size == 0 && std::fs::metadata(&p.path).map_or(true, |m| m.len() == 0);
-        if p.is_dir || empty {
-            w.push_archive_entry::<&[u8]>(sevenz_entry(p), None).map_err(seven_error)?;
-            continue;
-        }
-        let store = already_packed(p);
-        let block = if store { &mut stored } else { &mut packed };
-        block.0.push(p);
-        block.1 += p.size;
-        if block.1 >= SOLID_BLOCK {
-            push_block(&mut w, block, store, password, meter).map_err(seven_error)?;
+    let level = pack_level(plan.total);
+    let block_size = solid_block(pack_cores().min(packers_with_room()));
+    // Whether each file is stored or packed is decided a stretch of files ahead, on several
+    // threads (each look reads a little of the file), rather than one file at a time here.
+    for stretch in plan.items.chunks(DECIDE_AHEAD) {
+        let decided = decide_all(stretch);
+        for (p, decision) in stretch.iter().zip(decided) {
+            // (A file that was empty when found but has something in it now is packed as it is
+            // now, like a file whose size changed otherwise.)
+            let empty = p.size == 0 && std::fs::metadata(&p.path).map_or(true, |m| m.len() == 0);
+            if p.is_dir || empty {
+                w.push_archive_entry::<&[u8]>(sevenz_entry(p), None).map_err(seven_error)?;
+                continue;
+            }
+            let store = decision.unwrap_or_else(|| already_packed(p));
+            let block = if store { &mut stored } else { &mut packed };
+            block.0.push(p);
+            block.1 += p.size;
+            if block.1 >= block_size {
+                push_block(&mut w, block, store, level, password, meter).map_err(seven_error)?;
+            }
         }
     }
-    push_block(&mut w, &mut packed, false, password, meter).map_err(seven_error)?;
-    push_block(&mut w, &mut stored, true, password, meter).map_err(seven_error)?;
+    push_block(&mut w, &mut packed, false, level, password, meter).map_err(seven_error)?;
+    push_block(&mut w, &mut stored, true, level, password, meter).map_err(seven_error)?;
     // (The list of names is locked when the last methods set have AES in them: set them here too,
     // for a 7z of only folders and empty files, which has no blocks.)
     if let Some(pw) = password {
@@ -2475,6 +2485,45 @@ fn pack_7z(plan: &Packing, file: File, out: &Path, password: Option<&str>, meter
     }
     let mut f = w.finish().map_err(|e| meter.take_problem().unwrap_or_else(|| write_error(out, &e)))?;
     f.flush().map_err(|e| write_error(out, &e))
+}
+
+/// How many files [`pack_7z`] decides about at a time, ahead of packing them.
+const DECIDE_AHEAD: usize = 256;
+
+/// [`already_packed`] for each file of `items` that needs a look (files of 1 MB or more, of a kind
+/// that isn't known to be packed), on up to 8 threads at once; None for the rest, which are
+/// decided at once by name or size.
+fn decide_all(items: &[Packed]) -> Vec<Option<bool>> {
+    use std::sync::atomic::AtomicUsize;
+    let needs_look = |p: &Packed| !p.is_dir && p.size >= TRY_FROM && !is_packed_kind(&p.name);
+    let looks = items.iter().filter(|p| needs_look(p)).count();
+    let threads = pack_cores().min(8).min(looks);
+    if threads <= 1 {
+        return items.iter().map(|_| None).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let found: Vec<Mutex<Option<bool>>> = items.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(p) = items.get(i) else { break };
+                if needs_look(p) {
+                    *found[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(already_packed(p));
+                }
+            });
+        }
+    });
+    found.into_iter().map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
+}
+
+/// The most bytes one solid block of a 7z holds when `threads` pack it: two pieces for each
+/// thread (each piece is one dictionary, 8 MB), so all of them have work until the block is
+/// nearly done - a block of 64 MB was only 8 pieces, which left half of a 16-core PC waiting at
+/// the end of each block. 64 MB at least, 256 MB at most (unpacking one file from a 7z goes
+/// through its block from the start).
+fn solid_block(threads: usize) -> u64 {
+    (threads as u64 * 2 * u64::from(LEVEL_DICT)).clamp(SOLID_BLOCK, SOLID_BLOCK_MOST)
 }
 
 /// The 7z entry for `p`: what sevenz_rust2's `ArchiveEntry::from_path` makes, but from what the
@@ -2515,12 +2564,21 @@ const TRY_FROM: u64 = 1 << 20;
 /// Whether `p` goes into the 7z stored as it is: a kind that's packed already, or a big file
 /// whose data doesn't shrink (random-looking: packed or encrypted data with another name).
 fn already_packed(p: &Packed) -> bool {
-    let name = p.name.rsplit('/').next().unwrap_or("");
-    let kind = match name.rfind('.') {
+    is_packed_kind(&p.name) || (p.size >= TRY_FROM && barely_shrinks(&p.path, p.size))
+}
+
+/// The extension of the file named `name` (a path inside the archive), in lower case.
+fn extension_of(name: &str) -> String {
+    let name = name.rsplit('/').next().unwrap_or("");
+    match name.rfind('.') {
         Some(i) if i > 0 => name[i + 1..].to_ascii_lowercase(),
         _ => String::new(),
-    };
-    PACKED_KINDS.contains(&kind.as_str()) || (p.size >= TRY_FROM && barely_shrinks(&p.path, p.size))
+    }
+}
+
+/// Whether the file named `name` is of a kind that's packed already ([`PACKED_KINDS`]).
+fn is_packed_kind(name: &str) -> bool {
+    PACKED_KINDS.contains(&extension_of(name).as_str())
 }
 
 /// Whether three samples of this file (its start, middle and end) shrink by less than 2% with a
@@ -2568,7 +2626,7 @@ fn barely_shrinks(path: &Path, size: u64) -> bool {
 
 /// Packs these files (`block.1` bytes in all) together as one solid block of the 7z: stored as
 /// they are, or with LZMA2 sized for them ([`lzma2_setup`]). Leaves `block` empty.
-fn push_block<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, block: &mut (Vec<&Packed>, u64), store: bool, password: Option<&str>, meter: &Meter) -> Result<(), sevenz_rust2::Error> {
+fn push_block<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, block: &mut (Vec<&Packed>, u64), store: bool, level: u32, password: Option<&str>, meter: &Meter) -> Result<(), sevenz_rust2::Error> {
     use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
     use sevenz_rust2::{EncoderConfiguration, EncoderMethod};
     let (files, bytes) = (std::mem::take(&mut block.0), std::mem::take(&mut block.1));
@@ -2583,9 +2641,9 @@ fn push_block<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, block
         let (dict, threads) = lzma2_setup(bytes, pack_cores().min(packers_with_room()));
         let mut options = if threads > 1 {
             // (Chunk size 0: one dictionary's worth for each thread, the smallest allowed.)
-            Lzma2Options::from_level_mt(PACK_LEVEL, threads, 0)
+            Lzma2Options::from_level_mt(level, threads, 0)
         } else {
-            Lzma2Options::from_level(PACK_LEVEL)
+            Lzma2Options::from_level(level)
         };
         options.set_dictionary_size(dict);
         w.set_content_methods([lock, vec![EncoderConfiguration::from(options)]].concat());
@@ -2597,12 +2655,29 @@ fn push_block<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, block
 
 /// The LZMA2 level Glint packs 7z files at (7-Zip's own "normal").
 const PACK_LEVEL: u32 = 6;
+/// The level for a big job: LZMA2's fast mode. On a 400 MB test it packed three and a half times
+/// as fast as level 6 (98 against 28 MB/s) and came out about 1% of the original bigger. A 28 GB
+/// game file took 14 minutes at level 6, which the person called slowing down for nothing.
+const FAST_LEVEL: u32 = 3;
+/// From this many bytes in all, a 7z is packed at [`FAST_LEVEL`]: below it, level 6 is done in
+/// about a minute anyway.
+const FAST_FROM: u64 = 2 << 30;
+
+/// The level a 7z of `total` bytes is packed at.
+fn pack_level(total: u64) -> u32 {
+    if total >= FAST_FROM {
+        FAST_LEVEL
+    } else {
+        PACK_LEVEL
+    }
+}
 /// The dictionary that level has: the most a block is given.
 const LEVEL_DICT: u32 = 8 << 20;
 /// The least a block is given.
 const MIN_DICT: u32 = 64 << 10;
-/// The most packers that run at once.
-const MOST_THREADS: usize = 8;
+/// The most packers that run at once. (It was 8, which left half of a 16-core PC idle: 15 threads
+/// packed 39 MB/s where 8 packed 28.)
+const MOST_THREADS: usize = 16;
 
 /// How the 7z packer is set up for a solid block of `bytes`, on a PC with `cores`: (dictionary
 /// size, threads). The packer's memory goes with its dictionary - its match tables are about
@@ -2610,7 +2685,7 @@ const MOST_THREADS: usize = 8;
 /// thread even for one small file - and a dictionary bigger than the data finds nothing more. So
 /// it's the next power of two up from the data (64 KB at least, 8 MB at most). Threads each pack a
 /// dictionary's worth of their own (and hold a packer each), so there's one for each such piece,
-/// up to 8 (a block is 8 pieces): a block smaller than one piece is packed by one packer, without
+/// up to 16 (a block of many files is 8 pieces, one big file can be more): a block smaller than one piece is packed by one packer, without
 /// a thread pool.
 fn lzma2_setup(bytes: u64, cores: usize) -> (u32, u32) {
     let dict = bytes.clamp(1, u64::from(LEVEL_DICT)).next_power_of_two().max(u64::from(MIN_DICT)) as u32;
@@ -2684,7 +2759,9 @@ impl Meter {
 /// its end. Read problems and CANCEL are kept in the meter, in plain words.
 struct Feed<'a> {
     path: &'a Path,
-    file: Option<File>,
+    /// Read 1 MB at a time: the packers ask for 4 KB at a time, which was one trip to the disk
+    /// each.
+    file: Option<BufReader<File>>,
     ended: bool,
     meter: &'a Meter,
 }
@@ -2700,6 +2777,9 @@ impl<'a> Feed<'a> {
     }
 }
 
+/// How much [`Feed`] reads from the disk at a time.
+const READ_AT_ONCE: usize = 1 << 20;
+
 impl Read for Feed<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.ended {
@@ -2707,7 +2787,7 @@ impl Read for Feed<'_> {
         }
         if self.file.is_none() {
             match File::open(self.path) {
-                Ok(f) => self.file = Some(f),
+                Ok(f) => self.file = Some(BufReader::with_capacity(READ_AT_ONCE, f)),
                 Err(e) => return Err(self.fail(read_error(self.path, &e))),
             }
         }
