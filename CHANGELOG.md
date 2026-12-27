@@ -1,6 +1,6 @@
 # Changelog
 
-## 26.12.10
+## 26.12.10 · 27/12/2026 08:33
 
 - Added a warning when closing Glint while copying files.
 - Fixed freezes when extracting RAR files or accessing unavailable drives.
