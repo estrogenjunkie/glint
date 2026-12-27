@@ -2591,16 +2591,26 @@ fn pack_7z(plan: &Packing, file: File, out: &Path, password: Option<&str>, meter
     let mut stored: (Vec<&Packed>, u64) = (Vec::new(), 0);
     let (level, most_dict) = pack_setup();
     let block_size = solid_block(pack_cores().min(packers_with_room()), most_dict);
+    // Folders go in first and empty files last. The 7z's list of which entries without data are
+    // files ends at the last such file, but readers want it as long as there are entries without
+    // data: with several folders after the last empty file (8 always did it) nothing could open the
+    // 7z (sevenz-rust2 0.24).
+    for p in plan.items.iter().filter(|p| p.is_dir) {
+        w.push_archive_entry::<&[u8]>(sevenz_entry(p), None).map_err(seven_error)?;
+    }
+    let mut empties: Vec<&Packed> = Vec::new();
     // Whether each file is stored or packed is decided a stretch of files ahead, on several
     // threads (each look reads a little of the file), rather than one file at a time here.
     for stretch in plan.items.chunks(DECIDE_AHEAD) {
         let decided = decide_all(stretch);
         for (p, decision) in stretch.iter().zip(decided) {
+            if p.is_dir {
+                continue;
+            }
             // (A file that was empty when found but has something in it now is packed as it is
             // now, like a file whose size changed otherwise.)
-            let empty = p.size == 0 && std::fs::metadata(&p.path).map_or(true, |m| m.len() == 0);
-            if p.is_dir || empty {
-                w.push_archive_entry::<&[u8]>(sevenz_entry(p), None).map_err(seven_error)?;
+            if p.size == 0 && std::fs::metadata(&p.path).map_or(true, |m| m.len() == 0) {
+                empties.push(p);
                 continue;
             }
             let store = decision.unwrap_or_else(|| already_packed(p));
@@ -2614,6 +2624,9 @@ fn pack_7z(plan: &Packing, file: File, out: &Path, password: Option<&str>, meter
     }
     push_block(&mut w, &mut packed, false, (level, most_dict), password, meter).map_err(seven_error)?;
     push_block(&mut w, &mut stored, true, (level, most_dict), password, meter).map_err(seven_error)?;
+    for p in empties {
+        w.push_archive_entry::<&[u8]>(sevenz_entry(p), None).map_err(seven_error)?;
+    }
     // (The list of names is locked when the last methods set have AES in them: set them here too,
     // for a 7z of only folders and empty files, which has no blocks.)
     if let Some(pw) = password {

@@ -1324,6 +1324,41 @@ fn packing_only_empty_things_makes_an_archive_that_opens() {
     }
 }
 
+/// An empty file with 8 or more folders after it: the 7z couldn't be opened. Packed in the order they
+/// are picked in, and again after a change to the archive.
+#[test]
+fn an_empty_file_before_many_folders_still_opens() {
+    let t = Scratch::new("emptyfirst");
+    let zero = t.join("zero.txt");
+    std::fs::write(&zero, b"").expect("write");
+    let full = t.join("full.txt");
+    std::fs::write(&full, b"some words").expect("write");
+    let dirs: Vec<String> = (0..17).map(|i| s(&t.dir(&format!("Folder {i:02}")))).collect();
+    let never = AtomicBool::new(false);
+    for format in [Format::Zip, Format::SevenZ] {
+        for n in [6, 7, 8, 15, 16, 17] {
+            let mut what = vec![s(&zero), s(&full)];
+            what.extend_from_slice(&dirs[..n]);
+            let plan = plan_pack(&what, &never).expect("plan").expect("not stopped");
+            let out = t.join(&format!("{n}{}", format.ext()));
+            pack(&plan, &s(&out), format).expect("pack");
+            assert_eq!(read(&s(&out), "", "").error, None, "{format:?}, {n} folders");
+            let back = t.dir(&format!("back{n}{}", format.ext()));
+            extract_all(&s(&out), &s(&back), &mut Vec::new()).expect("extract");
+            let mut want: Vec<_> = what[2..].iter().map(|p| (folder::file_name(p).to_string(), None)).collect();
+            want.push(("full.txt".to_string(), Some(b"some words".to_vec())));
+            want.push(("zero.txt".to_string(), Some(Vec::new())));
+            want.sort();
+            assert_eq!(tree(&back), want, "{format:?}, {n} folders");
+            // A new folder in it: the archive is made again.
+            let new = Change::New { into: String::new(), folder: true };
+            change(&s(&out), &new, &never).expect("change").expect("something to do");
+            let root = read(&s(&out), "", "");
+            assert_eq!((root.error, root.entries.len()), (None, n + 3), "{format:?}, {n} folders, one added");
+        }
+    }
+}
+
 #[test]
 fn an_old_dos_name_is_read_in_the_pcs_code_page_and_comes_out() {
     let t = Scratch::new("oem");
