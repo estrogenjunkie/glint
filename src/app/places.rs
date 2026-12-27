@@ -160,9 +160,10 @@ impl AppState {
     }
 }
 
-/// Whether a path can be pinned: a folder or a drive - not This PC, not the Recycle Bin.
+/// Whether a path can be pinned: a folder, a drive or a computer on the network - not This PC, not the
+/// Recycle Bin.
 pub fn can_pin(path: &str) -> bool {
-    !path.trim().is_empty() && !crate::folder::is_place(path)
+    !path.trim().is_empty() && (!crate::folder::is_place(path) || crate::extraplaces::is_server(path))
 }
 
 #[cfg(test)]

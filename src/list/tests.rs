@@ -881,3 +881,25 @@ fn a_ctrl_drag_keeps_the_items_selected_before_when_the_folder_is_read_again() {
     let picked: Vec<&str> = tab.folder.entries.iter().enumerate().filter(|(i, _)| tab.selected.get(*i) == Some(&true)).map(|(_, e)| e.name.as_str()).collect();
     assert_eq!(picked, ["b.txt", "c.txt"]);
 }
+
+/// Network, a computer and a tag's page say what they are when there's nothing on them, with no
+/// "New folder" button, and show only the columns that mean something there.
+#[test]
+fn the_extra_places_say_so_when_empty_and_have_their_own_columns() {
+    let mut app = AppState::for_tests(crate::settings::Settings::default());
+    for (path, said) in [
+        (extraplaces::NETWORK, "No computers found on the network."),
+        ("\\\\nas", "No shared folders here."),
+        ("glint:tag:red", "Nothing is tagged Red."),
+    ] {
+        let t = &mut app.tabs[0];
+        t.path = path.into();
+        t.folder = crate::folder::Folder { path: path.into(), ..Default::default() };
+        t.rebuild_view();
+        assert_eq!(ListView::message(t, false).as_deref(), Some(said));
+        assert!(ListView::page(t, false).is_some_and(|p| p.button.is_none() && format!("{}.", p.title) == said));
+    }
+    assert_eq!(ListView::wanted_columns(&app).last(), Some(&Col::Folder), "a tag's page says where each item is");
+    app.tabs[0].folder.path = extraplaces::NETWORK.into();
+    assert_eq!(ListView::wanted_columns(&app), [Col::Name, Col::Type]);
+}

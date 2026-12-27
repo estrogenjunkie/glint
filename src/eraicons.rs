@@ -157,7 +157,8 @@ fn drive_type_name(t: u32) -> &'static str {
 
 /// What a place (a folder's path, "" for This PC, Glint's Home, the Recycle Bin) shows.
 pub fn role_of_path(path: &str) -> Role {
-    if path.is_empty() || path.eq_ignore_ascii_case(crate::details::THIS_PC_ID) {
+    // (Network and the computers on it too: older Windows drew those as computers.)
+    if path.is_empty() || path.eq_ignore_ascii_case(crate::details::THIS_PC_ID) || crate::extraplaces::is_machines(path) {
         return Role::Computer;
     }
     if path.eq_ignore_ascii_case(crate::recent::LOCATION) {
@@ -177,6 +178,8 @@ pub fn role_of_path(path: &str) -> Role {
 /// What an entry of folder `dir` shows.
 pub fn role_of_entry(dir: &str, e: &Entry) -> Role {
     match e.kind {
+        EntryKind::Drive if &*e.type_name == crate::extraplaces::COMPUTER => Role::Computer,
+        EntryKind::Drive if &*e.type_name == crate::extraplaces::SHARE => Role::Folder,
         EntryKind::Drive => Role::Drive(drive_kind(&e.type_name, e.target.as_deref().unwrap_or(""))),
         EntryKind::Folder => match role_of_path(&e.path_in(dir)) {
             Role::Drive(_) | Role::Computer => Role::Folder,

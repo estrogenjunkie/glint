@@ -146,6 +146,13 @@ pub struct Tagged {
 /// Every tagged item, by its path in lower case.
 pub type Map = HashMap<String, Tagged>;
 
+/// The paths of the items that have `tag`, in order (its page: extraplaces.rs).
+pub fn with_tag(map: &Map, tag: Tag) -> Vec<String> {
+    let mut paths: Vec<String> = map.values().filter(|t| t.tag == tag).map(|t| t.path.clone()).collect();
+    paths.sort_unstable();
+    paths
+}
+
 /// The key a path is kept under: Windows doesn't mind capitals in names, so neither do the tags.
 fn key(path: &str) -> String {
     path.to_lowercase()
@@ -725,7 +732,7 @@ fn gone_items(map: &Map, binned: &HashSet<String>) -> Vec<String> {
 /// Whether a drive is one of this computer's own disks: not a USB stick or disk, a memory card, a
 /// disc or a network drive, which may just be away (or slow to answer), with another drive taking
 /// its letter meanwhile.
-fn own_disk(letter: u8) -> bool {
+pub(crate) fn own_disk(letter: u8) -> bool {
     let root = wide(&format!("{}:\\", letter as char));
     // SAFETY: a NUL-terminated path that outlives the call.
     matches!(unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) }, 3 | 6) /* DRIVE_FIXED, DRIVE_RAMDISK */ && !plugged_in(letter)
@@ -761,7 +768,7 @@ fn plugged_in(letter: u8) -> bool {
 }
 
 /// Whether nothing is at `path` any more (not just out of reach: no permission, say).
-fn is_gone(path: &str) -> bool {
+pub(crate) fn is_gone(path: &str) -> bool {
     let w = wide_path(path);
     // SAFETY: a NUL-terminated path that outlives the call; its error is read right after it.
     unsafe {
@@ -806,6 +813,17 @@ pub fn on_tile(r: &mut Renderer, theme: &Theme, tag: Option<Tag>, picture: Rect,
     let Some(tag) = tag else { return };
     let x = (picture.right() + 2.0 + DOT / 2.0).min(tile.right() - 1.0 - DOT / 2.0);
     dot(r, theme, tag, Point::new(x, picture.y + DOT / 2.0), selected);
+}
+
+/// Draws a tag's page's picture in the box `at`, where a folder has its icon: a big dot.
+pub fn picture(r: &mut Renderer, theme: &Theme, tag: Tag, at: Rect) {
+    let radius = at.w.min(at.h) * 0.32;
+    let (color, edge) = look(theme, tag, false);
+    let c = Point::new(at.x + at.w / 2.0, at.y + at.h / 2.0);
+    r.fill_ellipse(c, radius, radius, edge.unwrap_or(color));
+    if edge.is_some() {
+        r.fill_ellipse(c, radius - 1.0, radius - 1.0, color);
+    }
 }
 
 /// One dot, round `c`. Whole pixels across and centred so its edges fall where pixels do: as sharp

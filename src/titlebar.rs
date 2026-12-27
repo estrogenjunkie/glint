@@ -630,8 +630,14 @@ fn caption_hover(theme: &Theme, pressed: bool) -> Color {
 
 /// A tab's picture in `at`: the folder's, a drive's, This PC's (the era's own where the skin has one).
 fn tab_icon(r: &mut Renderer, theme: &Theme, app: &AppState, path: &str, at: Rect) {
-    let icon = if crate::eraicons::draw_place(r, theme.icons, path, at) {
+    let icon = if let Some(tag) = crate::extraplaces::tag_of(path) {
+        return crate::tags::picture(r, theme, tag, at);
+    } else if crate::eraicons::draw_place(r, theme.icons, path, at) {
         None
+    } else if crate::extraplaces::is_network(path) {
+        Some(app.icons.drive(path, crate::extraplaces::NETWORK_NAME))
+    } else if crate::extraplaces::is_server(path) {
+        Some(app.icons.drive(path, crate::extraplaces::COMPUTER))
     } else if path.is_empty() {
         Some(app.icons.for_path("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"))
     } else if path.len() <= 3 {

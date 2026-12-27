@@ -818,6 +818,9 @@ pub fn magnifier(r: &mut Renderer, theme: &Theme, m: Point, active: bool) {
 
 /// The address box's picture of the place (the folder, a drive, This PC...), 16 DIPs at `at`.
 pub fn place_icon(r: &mut Renderer, theme: &Theme, path: &str, at: Rect) {
+    if let Some(tag) = crate::extraplaces::tag_of(path) {
+        return crate::tags::picture(r, theme, tag, at);
+    }
     let set = if theme.icons == IconSet::Windows {
         match theme.era {
             Era::Win98 | Era::Win2000 => IconSet::Classic,

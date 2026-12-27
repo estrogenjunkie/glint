@@ -200,7 +200,7 @@ pub const SELECT_SEP: char = '|';
 /// glint.exe that is about to hand over - never on the main window's thread).
 pub fn resolve_target(arg: &str, cwd: &str) -> Target {
     let path = folder::resolve(arg, cwd);
-    if !path.is_empty() && !crate::archive::is_archive_name(&path) && std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+    if !path.is_empty() && !folder::is_place(&path) && !crate::archive::is_archive_name(&path) && std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
         if let Some(parent) = folder::parent(&path) {
             return Target { select: Some(folder::file_name(&path).to_string()), folder: parent };
         }
@@ -209,9 +209,10 @@ pub fn resolve_target(arg: &str, cwd: &str) -> Target {
 }
 
 /// Places Glint can't show (Control Panel, "shell:" places, ::{CLSID}) go to File Explorer - all but
-/// the Recycle Bin (its "::{645FF040-…}" path, shell:RecycleBinFolder), which Glint shows itself.
+/// the Recycle Bin (its "::{645FF040-…}" path, shell:RecycleBinFolder) and Network, which Glint shows
+/// itself.
 pub fn is_shell_location(arg: &str) -> bool {
-    !crate::recycle::means_bin(arg) && (arg.starts_with("::") || arg.contains("::{") || arg.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("shell:")))
+    !crate::recycle::means_bin(arg) && !crate::extraplaces::is_network(arg) && (arg.starts_with("::") || arg.contains("::{") || arg.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("shell:")))
 }
 
 /// Opens `arg` in File Explorer now (before Glint ends; the caller quits right after).

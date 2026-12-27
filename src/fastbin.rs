@@ -313,7 +313,7 @@ pub fn info_bytes(original: &str, size: u64, deleted: u64) -> Vec<u8> {
 }
 
 /// Your user id ("S-1-5-21-…"): the name of your folder in each drive's bin.
-fn user_sid() -> Option<String> {
+pub(crate) fn user_sid() -> Option<String> {
     // SAFETY: our own process's token, read into a buffer of the size Windows asks for, closed
     // after; the string Windows makes is freed with LocalFree.
     unsafe {

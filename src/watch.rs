@@ -107,11 +107,12 @@ pub fn verbose() -> bool {
     *ON.get_or_init(|| std::env::var_os("GLINT_WATCH_LOG").is_some())
 }
 
-/// Whether a path is something that can be watched: a folder path, not This PC ("").
+/// Whether a path is something that can be watched: a folder path, not This PC ("") or a computer on
+/// the network (\\server).
 pub fn can_watch(path: &str) -> bool {
     let b = path.as_bytes();
     // (Not inside a .zip or .7z: archive.rs reads it, and nothing changes it while it's shown.)
-    (path.starts_with("\\\\") || (b.get(1) == Some(&b':') && b.get(2) == Some(&b'\\'))) && crate::archive::split(path).is_none()
+    (path.starts_with("\\\\") || (b.get(1) == Some(&b':') && b.get(2) == Some(&b'\\'))) && !crate::extraplaces::is_server(path) && crate::archive::split(path).is_none()
 }
 
 // ---------------------------------------------------------------- the app's side

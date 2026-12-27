@@ -159,7 +159,7 @@ fn is_drive_root(path: &str) -> bool {
 
 /// An entry for a path without asking the disk: a folder with `Some(true)`, a file with
 /// `Some(false)`, else a file when its name has an extension.
-fn unchecked_entry(path: &str, folder: Option<bool>) -> Entry {
+pub(crate) fn unchecked_entry(path: &str, folder: Option<bool>) -> Entry {
     let name = folder::file_name(path).to_string();
     let ext = if folder == Some(true) { String::new() } else { name.rsplit_once('.').map(|(_, x)| x.to_lowercase()).unwrap_or_default() };
     let kind = if folder.unwrap_or(ext.is_empty()) { EntryKind::Folder } else { EntryKind::File };
@@ -217,7 +217,7 @@ fn expand(path: &str) -> String {
 
 /// The entry for a file or folder that's still there (only a folder with `Some(true)`, only a file
 /// with `Some(false)`), None otherwise.
-fn item_entry(path: &str, types: &mut HashMap<String, Arc<str>>, folder: Option<bool>) -> Option<Entry> {
+pub(crate) fn item_entry(path: &str, types: &mut HashMap<String, Arc<str>>, folder: Option<bool>) -> Option<Entry> {
     let w = wide_path(path);
     // FindFirstFile can't open a drive's root (D:\), so a drive is checked by its attributes.
     if is_drive_root(path) {

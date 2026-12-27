@@ -176,10 +176,11 @@ pub const NOT_A_FOLDER: &str = "This is a file, not a folder.";
 /// A network folder whose server can't be reached (lastseen.rs shows its last seen files then).
 pub const NETWORK_GONE: &str = "The network location can't be reached.";
 
-/// Whether `path` is one of Glint's places that aren't folders: the Recycle Bin or Recent. Nothing
-/// can be made, pasted or dropped there.
+/// Whether `path` is one of Glint's places that aren't folders: the Recycle Bin, Home, Disk space,
+/// Network, a computer on it or a tag's page. Nothing can be made, pasted or dropped there. (What's on
+/// a tag's page can be worked on, though: app/files.rs, `files_here`.)
 pub fn is_place(path: &str) -> bool {
-    recycle::is_bin(path) || crate::recent::is_recent(path) || crate::diskspace::is_disk(path)
+    recycle::is_bin(path) || crate::recent::is_recent(path) || crate::diskspace::is_disk(path) || crate::extraplaces::is_machines(path) || crate::extraplaces::is_tag_page(path)
 }
 
 /// Reads one folder. Never panics; problems end up in `Folder::error`.
@@ -194,6 +195,9 @@ pub fn read(path: &str) -> Folder {
         Folder { path: path.to_string(), ..Default::default() }
     } else if path.is_empty() {
         this_pc()
+    } else if let Some(f) = crate::extraplaces::read(path) {
+        // Network, a computer on it, a tag's page.
+        f
     } else if !is_absolute(path) {
         // A bare name typed while on This PC: there's no folder to start from (and the process's
         // current folder has nothing to do with what's on screen).
@@ -494,7 +498,7 @@ pub(crate) fn is_file(path: &str) -> bool {
 }
 
 /// Turns a Windows error into a sentence a person understands.
-fn explain(code: u32, system: &str) -> String {
+pub(crate) fn explain(code: u32, system: &str) -> String {
     match code & 0xFFFF {
         5 => "You don't have permission to open this folder.".into(),
         2 | 3 => "This folder doesn't exist.".into(),
@@ -1563,8 +1567,10 @@ pub fn resolve(input: &str, base: &str) -> String {
             return normalize(&here);
         }
     }
-    // Already complete, This PC, the Recycle Bin, or "D:something" (rare; left to Windows).
-    if path.is_empty() || base.is_empty() || is_absolute(&path) || is_place(&path) || path.as_bytes().get(1) == Some(&b':') {
+    // Already complete, This PC, the Recycle Bin, or "D:something" (rare; left to Windows). Network and
+    // a tag's page have no folder of their own for a name to start from, as This PC hasn't.
+    let nowhere = base.is_empty() || crate::extraplaces::is_network(base) || crate::extraplaces::is_tag_page(base);
+    if path.is_empty() || nowhere || is_absolute(&path) || is_place(&path) || path.as_bytes().get(1) == Some(&b':') {
         return path;
     }
     if path.starts_with('\\') {
@@ -1586,8 +1592,8 @@ fn place_name_folder(input: &str, path: &str, base: &str) -> Option<String> {
 }
 
 /// Cleans up what a person typed into a folder path: quotes, `/`, `~` (the home folder, as in
-/// "~\Downloads"), `%VARIABLES%`, `..`, "c:", "This PC", "Recycle Bin", "Home". Returns "" for This
-/// PC.
+/// "~\Downloads"), `%VARIABLES%`, `..`, "c:", "This PC", "Recycle Bin", "Home", "Network",
+/// "Tag: Red". Returns "" for This PC.
 pub fn normalize(input: &str) -> String {
     let mut s = input.trim().trim_matches('"').trim().replace('/', "\\");
     // A folder whose name really ends in a space ("draft ", made on another system) keeps it: only
@@ -1607,6 +1613,9 @@ pub fn normalize(input: &str) -> String {
     }
     if crate::recent::means_home(&s) {
         return crate::recent::LOCATION.to_string();
+    }
+    if let Some(place) = crate::extraplaces::typed(&s) {
+        return place;
     }
     if s == "~" || s.starts_with("~\\") {
         s = format!("{}{}", crate::shell::home(), &s[1..]);
@@ -1934,6 +1943,13 @@ mod tests {
         // What the path box shows on Home goes back there, from anywhere.
         assert_eq!(resolve("Home", crate::recent::LOCATION), crate::recent::LOCATION);
         assert_eq!(resolve(" home ", "C:\\Users"), crate::recent::LOCATION);
+        // Network, a computer on it and a tag's page.
+        assert_eq!(resolve("Network", ""), crate::extraplaces::NETWORK);
+        assert_eq!(resolve("Tag: Red", "C:\\Users"), "glint:tag:red");
+        assert_eq!(resolve("\\\\nas\\", "C:\\Users"), "\\\\nas");
+        assert_eq!(resolve("photos", "\\\\nas"), "\\\\nas\\photos");
+        assert_eq!(resolve("photos", "glint:tag:red"), "photos", "there's no folder to start from");
+        assert!(is_place("glint:tag:red") && is_place("\\\\nas") && !is_place("\\\\nas\\photos"));
     }
 
     #[test]

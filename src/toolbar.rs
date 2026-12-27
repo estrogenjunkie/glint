@@ -269,8 +269,11 @@ impl Toolbar {
             }
         }
         let path = &app.tab().path;
+        let page = crate::extraplaces::name_of(path).filter(|_| !crate::extraplaces::is_server(path));
         self.path_box.set_text(if path.is_empty() {
             "This PC"
+        } else if let Some(name) = &page {
+            name // "Network", "Tag: Red": typing it goes there too
         } else if crate::recycle::is_bin(path) {
             crate::recycle::NAME // typing it goes there too
         } else if crate::recent::is_recent(path) {
@@ -1429,11 +1432,12 @@ impl Component for Toolbar {
 
 /// The search bar's grey hint in the place at `path`. On Home it says it searches Home, whatever
 /// the "Search subfolders" switch says (Home has no subfolders to search). Elsewhere it says
-/// whether subfolders are searched too; This PC ("") has its own search of every drive.
+/// whether subfolders are searched too; This PC ("") has its own search of every drive, and Network
+/// and a tag's page have no subfolders to search either.
 fn search_hint(subfolders: bool, path: &str) -> &'static str {
     if crate::recent::is_recent(path) {
         "Search Home"
-    } else if subfolders && !path.is_empty() {
+    } else if subfolders && !path.is_empty() && !crate::extraplaces::is_machines(path) && !crate::extraplaces::is_tag_page(path) {
         "Search subfolders"
     } else {
         "Search bar"
@@ -1535,6 +1539,10 @@ mod tests {
         for folder in ["C:\\t", "C:\\Home", "D:\\Fotos #1 \u{130}\u{f1} \u{1F600}", "\\\\server\\share", long.as_str()] {
             assert_eq!(search_hint(false, folder), "Search bar", "{folder}");
             assert_eq!(search_hint(true, folder), "Search subfolders", "{folder}");
+        }
+        // Network, a computer on it and a tag's page: nothing below them is searched.
+        for place in [crate::extraplaces::NETWORK, "\\\\server", "glint:tag:red"] {
+            assert_eq!(search_hint(true, place), "Search bar", "{place}");
         }
         // This PC, as before: never the subfolders hint.
         assert_eq!((search_hint(false, ""), search_hint(true, "")), ("Search bar", "Search bar"));

@@ -59,6 +59,7 @@ All code is in `src/`.
 | `sidebar.rs` | Quick access, Pinned and This PC (drives with usage bars), their menus and drop targets. |
 | `home.rs` | Home's page, laid out like File Explorer's: Quick access tiles, then Recent and Favorites. |
 | `recent.rs` | Home's items: your folders, pinned folders, files opened lately, and favorites. |
+| `extraplaces.rs` | Network, a computer's shared folders, a colour tag's page, and finding the OneDrive, other cloud and Linux folders. |
 | `list.rs` | The virtualised file list in every view: header, rows, tiles, tree arrows, selection, keys, scrolling, columns, renaming, dragging. |
 | `media.rs` | The Image dimensions and Duration columns: read in the background, kept per folder, and sorted by. |
 | `tags.rs` | Colour tags: kept in their own file, the dot by a name, the `tag:` filter, and following moves and renames. |

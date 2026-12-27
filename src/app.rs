@@ -20,6 +20,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, WM_APP};
 
 pub use crate::folder::SortKey;
+use crate::extraplaces;
 use crate::fileops::{self, Outcome};
 use crate::groups::{Group, GroupBy};
 use crate::folder::{self, Drive, Entry, Folder, NameFilter};
@@ -200,12 +201,12 @@ pub struct Tab {
 
 impl Tab {
     /// The custom sort order, when it decides this folder's order: it's on, this is a real folder
-    /// (This PC's drives keep their own order, and duplicates their sets), and some of its rules
-    /// are for this folder. In a folder none are for (only "in …" rules, for other folders), the
+    /// (This PC's drives and Network's computers keep their own order, and duplicates their sets),
+    /// and some of its rules are for this folder. In a folder none are for (only "in …" rules, for other folders), the
     /// column sorts as usual.
     pub fn custom_here(&self) -> Option<&Arc<Recipe>> {
         let dupes = self.search.as_ref().is_some_and(|s| s.is_dupes());
-        self.custom.as_ref().filter(|r| !self.column_now && !dupes && !self.folder.path.is_empty() && !recent::is_recent(&self.folder.path) && r.applies(&self.folder.path))
+        self.custom.as_ref().filter(|r| !self.column_now && !dupes && !self.folder.path.is_empty() && !recent::is_recent(&self.folder.path) && !extraplaces::is_machines(&self.folder.path) && r.applies(&self.folder.path))
     }
 
     pub(crate) fn new(id: u64, path: String) -> Tab {
@@ -264,10 +265,10 @@ impl Tab {
     }
 
     /// Whether the list shows groups now: Group by is on, the view is Details or icons (List and
-    /// Tree stay as they are), and this is a folder or search results, not This PC, Home or the
-    /// duplicates.
+    /// Tree stay as they are), and this is a folder or search results, not This PC, Home, Network or
+    /// the duplicates.
     pub fn grouped_here(&self) -> bool {
-        !self.group_by.is_none() && self.groups_can_show() && !self.folder.path.is_empty() && !recent::is_recent(&self.folder.path)
+        !self.group_by.is_none() && self.groups_can_show() && !self.folder.path.is_empty() && !recent::is_recent(&self.folder.path) && !extraplaces::is_machines(&self.folder.path)
     }
 
     /// Whether this view can show groups at all: Details or icons (List and Tree stay as they
@@ -280,9 +281,10 @@ impl Tab {
     /// which have their own layout.
     /// Nor in List or Tree view or the duplicates, where groups never show (picking it there did
     /// nothing you could see).
-    /// Nor on Disk space's page, which has its own layout too.
+    /// Nor on Disk space's page, which has its own layout too, or for Network's computers and what
+    /// they share, which have no dates and are all of one type.
     pub fn can_group(&self) -> bool {
-        !self.path.is_empty() && !recent::is_recent(&self.path) && !crate::diskspace::is_disk(&self.path) && self.groups_can_show()
+        !self.path.is_empty() && !recent::is_recent(&self.path) && !crate::diskspace::is_disk(&self.path) && !extraplaces::is_machines(&self.path) && self.groups_can_show()
     }
 
     /// Folds a group shut, or opens it again (a click on its heading).
@@ -394,9 +396,9 @@ impl Tab {
 
     /// Re-applies the hidden-files choice, filter and sort (keeps the selection).
     pub fn rebuild_view(&mut self) {
-        if self.sort == SortKey::Folder && self.search.is_none() {
-            // Sorted by the search results' Folder column (a tab copied or reopened from a search):
-            // without results there's no such column, so by name.
+        if self.sort == SortKey::Folder && self.search.is_none() && !extraplaces::is_tag_page(&self.folder.path) {
+            // Sorted by the Folder column of search results or a tag's page (a tab copied or reopened
+            // from one, or gone on to a folder): without them there's no such column, so by name.
             (self.sort, self.descending) = (SortKey::Name, false);
         }
         let filter = NameFilter::new(&self.filter);
@@ -1097,7 +1099,7 @@ impl AppState {
     pub fn custom_order_waits(&self) -> bool {
         let t = self.tab();
         let dupes = t.search.as_ref().is_some_and(|s| s.is_dupes());
-        t.column_now && !dupes && !t.folder.path.is_empty() && !recent::is_recent(&t.folder.path) && t.custom.as_ref().is_some_and(|r| r.applies(&t.folder.path))
+        t.column_now && !dupes && !t.folder.path.is_empty() && !recent::is_recent(&t.folder.path) && !extraplaces::is_machines(&t.folder.path) && t.custom.as_ref().is_some_and(|r| r.applies(&t.folder.path))
     }
 
     /// A click on "Sorted by Name." (or "Column for now") in the status bar: the custom sort order
@@ -1523,7 +1525,7 @@ impl AppState {
 
     pub fn up(&mut self) {
         let t = self.tab_mut();
-        let Some(parent) = folder::parent(&t.path) else { return };
+        let Some(parent) = extraplaces::above(&t.path) else { return };
         let old = std::mem::replace(&mut t.path, parent);
         t.select_after_load = child_name(&t.path, &old);
         t.back.push(old);
@@ -1678,8 +1680,8 @@ impl AppState {
             let _com = ComGuard::init();
             armed.wait();
             // A network folder that doesn't answer within a second shows its last seen files
-            // meanwhile (lastseen.rs).
-            if crate::lastseen::is_network(&path) && crate::archive::split(&path).is_none() {
+            // meanwhile (lastseen.rs). (Not a computer's own list of what it shares: that isn't kept.)
+            if crate::lastseen::is_network(&path) && !extraplaces::is_server(&path) && crate::archive::split(&path).is_none() {
                 let (tx2, hwnd2) = (tx.clone(), hwnd.clone());
                 crate::lastseen::read(
                     &path,
@@ -1784,6 +1786,7 @@ impl AppState {
                     if t.loading.is_some() || folder.path != t.path || t.is_searching() {
                         continue;
                     }
+                    let tag_page = extraplaces::is_tag_page(&t.path);
                     let merging = Instant::now();
                     let read_ms = folder.read_ms;
                     let renamed = std::mem::take(&mut t.renamed);
@@ -1813,7 +1816,11 @@ impl AppState {
                     // A folder that takes long to read isn't read again sooner than four times that
                     // (a folder of 100,000 files that keeps changing would otherwise be read nonstop).
                     let cost = Duration::try_from_secs_f64(read_ms / 1000.0).unwrap_or_default() + merging.elapsed();
-                    self.watcher.set_gap(cost.saturating_mul(4));
+                    // (A tag's page isn't watched: waiting for a drive that's away says nothing about the
+                    // folder that is.)
+                    if !tag_page {
+                        self.watcher.set_gap(cost.saturating_mul(4));
+                    }
                 }
                 Loaded::FileOp { after, outcome } => {
                     self.after_file_op(after, outcome);
@@ -2199,9 +2206,10 @@ impl AppState {
         let path = e.path_in(&t.folder.path);
         if e.is_container() {
             self.navigate(&path);
-        } else if recent::guessed(&t.folder, index) {
-            // A favorite on another computer that looks like a file by its name: going there shows
-            // it if it's a folder after all, and opens it if it's a file (see `go`).
+        } else if recent::guessed(&t.folder, index) || extraplaces::guessed(&t.folder, index) {
+            // A favorite on another computer (or a tagged item on a drive that didn't answer) that
+            // looks like a file by its name: going there shows it if it's a folder after all, and
+            // opens it if it's a file (see `go`).
             self.navigate(&path);
         } else if crate::archive::is_archive_name(&e.name) {
             // A .zip or .7z opens like a folder (archive.rs) - one inside another too, at its path
@@ -2249,6 +2257,11 @@ impl AppState {
             self.say("This PC has no path to copy.");
             return;
         }
+        // (Nor has a tag's page, with nothing selected.)
+        if extraplaces::is_tag_page(&paths[0]) {
+            self.say("This page has no path to copy.");
+            return;
+        }
         let hwnd = HWND(self.hwnd.load(Ordering::SeqCst) as *mut _);
         let text = paths.iter().map(|p| if p.contains(' ') { format!("\"{p}\"") } else { p.clone() }).collect::<Vec<_>>().join("\r\n");
         // (Inside a .zip or .7z it's the path Glint shows there, through the archive: said so. At
@@ -2267,7 +2280,9 @@ impl AppState {
     fn show_in_explorer(&mut self) {
         let t = self.tab();
         let chosen = t.selected_entries();
-        if chosen.is_empty() {
+        if chosen.is_empty() && extraplaces::is_tag_page(&t.path) {
+            self.say("Only Glint can show this page. Select an item to see it in File Explorer.");
+        } else if chosen.is_empty() {
             shell::show_in_explorer(&t.path, false);
         } else {
             // All of them selected there, not just the first. (Search results from several
@@ -2344,8 +2359,8 @@ impl AppState {
     /// Alt+Enter, "Properties": Windows' Properties window for the selection, or for the folder.
     fn properties(&mut self) {
         let t = self.tab();
-        if t.path.is_empty() && t.selected_entries().is_empty() {
-            return; // This PC itself has none worth showing here
+        if (t.path.is_empty() || extraplaces::is_network(&t.path) || extraplaces::is_tag_page(&t.path)) && t.selected_entries().is_empty() {
+            return; // This PC and Network themselves have none worth showing here, and a tag's page none
         }
         let all = self.selected_paths();
         // Windows' Properties is for items of one folder (search results can come from several:
@@ -2359,9 +2374,9 @@ impl AppState {
         }
     }
 
-    /// Ctrl+`, "Open in terminal". On This PC (no folder), in the home folder.
+    /// Ctrl+`, "Open in terminal". On This PC, Network and a tag's page (no folder), in the home folder.
     fn open_terminal(&mut self, dir: String) {
-        let dir = if dir.is_empty() { shell::home() } else { dir };
+        let dir = if dir.is_empty() || extraplaces::is_network(&dir) || extraplaces::is_tag_page(&dir) { shell::home() } else { dir };
         shell::open_terminal(self.owner(), &dir, self.settings.terminal);
     }
 
@@ -2421,6 +2436,10 @@ impl AppState {
         }
         if recent::is_recent(&self.tab().path) {
             self.say("Can't search subfolders in Home.");
+            return;
+        }
+        if extraplaces::is_machines(&self.tab().path) || extraplaces::is_tag_page(&self.tab().path) {
+            self.say("Can't search subfolders here.");
             return;
         }
         self.subfolders = !self.subfolders;
@@ -2628,7 +2647,8 @@ impl AppState {
 
     // ------------------------------------------------------------ names
 
-    /// What a folder is called on screen: "This PC", "Local Disk (C:)", "Downloads", "Recycle Bin".
+    /// What a folder is called on screen: "This PC", "Local Disk (C:)", "Downloads", "Recycle Bin",
+    /// "Network", "Tag: Red".
     pub fn display_name(&self, path: &str) -> String {
         if path.is_empty() {
             return "This PC".into();
@@ -2638,6 +2658,9 @@ impl AppState {
         }
         if recent::is_recent(path) {
             return recent::NAME.into();
+        }
+        if let Some(name) = extraplaces::name_of(path) {
+            return name;
         }
         if let Some(drive) = crate::diskspace::drive_of_location(path) {
             return format!("{} \u{b7} {}", crate::diskspace::NAME, self.display_name(&drive));
@@ -2669,12 +2692,15 @@ impl AppState {
         if recent::is_recent(path) {
             return vec![(recent::NAME.to_string(), path.to_string())];
         }
+        if extraplaces::is_tag_page(path) {
+            return vec![(self.display_name(path), path.to_string())];
+        }
         if crate::diskspace::is_disk(path) {
             return vec![("This PC".to_string(), String::new()), (self.display_name(path), path.to_string())];
         }
         let mut chain = vec![path.to_string()];
         let mut cur = path.to_string();
-        while let Some(p) = folder::parent(&cur) {
+        while let Some(p) = extraplaces::above(&cur) {
             chain.push(p.clone());
             cur = p;
         }
@@ -2685,9 +2711,9 @@ impl AppState {
 
 /// If `child` is directly inside `parent`, its name (so going up can select where you came from).
 fn child_name(parent: &str, child: &str) -> Option<String> {
-    (folder::parent(child).as_deref() == Some(parent)).then(|| {
-        if parent.is_empty() {
-            child.to_string() // a drive root; matched against drive entries by target below
+    (extraplaces::above(child).as_deref() == Some(parent)).then(|| {
+        if parent.is_empty() || extraplaces::is_network(parent) {
+            child.to_string() // a drive root or a computer; matched against the entries by target below
         } else {
             folder::file_name(child).to_string()
         }
@@ -3081,12 +3107,47 @@ mod tests {
         Folder { path: "C:\\x".into(), entries: names.iter().map(|n| file(n)).collect(), ..Default::default() }
     }
 
+    /// Network, the computers on it and a tag's page have names and steps of their own, and Up goes
+    /// from a shared folder to its computer (which is selected in Network then).
+    #[test]
+    fn network_and_a_tags_page_are_named_and_lead_up() {
+        let mut app = AppState::for_tests(Settings::default());
+        let steps = |app: &AppState, p: &str| app.path_steps(p).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        assert_eq!(steps(&app, "\\\\NAS\\Photos\\2026"), ["This PC", "Network", "NAS", "Photos", "2026"]);
+        assert_eq!(steps(&app, extraplaces::NETWORK), ["This PC", "Network"]);
+        assert_eq!(steps(&app, "glint:tag:red"), ["Tag: Red"]);
+        assert_eq!(steps(&app, "\\\\wsl.localhost\\Ubuntu"), ["This PC", "Linux", "Ubuntu"]);
+        assert_eq!(child_name(extraplaces::NETWORK, "\\\\NAS").as_deref(), Some("\\\\NAS"));
+        assert_eq!(child_name("\\\\NAS", "\\\\NAS\\Photos").as_deref(), Some("Photos"));
+        assert_eq!(app.display_name("glint:tag:purple"), "Tag: Purple");
+        // Neither is searched below, nor has it a path to copy.
+        app.tabs[0].path = "glint:tag:red".into();
+        app.tabs[0].folder.path = "glint:tag:red".into();
+        app.toggle_subfolders();
+        assert!(!app.subfolders);
+        app.copy_paths();
+        assert_eq!(app.note(), Some("This page has no path to copy."));
+    }
+
+    /// A tag's page can be sorted by where its items are, as search results can; another folder can't.
+    #[test]
+    fn a_tags_page_sorts_by_location() {
+        let mut t = Tab::new(1, "glint:tag:red".into());
+        let entries = ["D:\\b\\1.txt", "C:\\z\\2.txt", "C:\\a\\3.txt"].iter().map(|p| Entry { target: Some(p.to_string()), ..file(folder::file_name(p)) }).collect::<Vec<_>>();
+        apply_listing(&mut t, Folder { path: "glint:tag:red".into(), entries, ..Default::default() });
+        t.set_sort(SortKey::Folder, false);
+        let names = |t: &Tab| t.view.iter().map(|&i| t.folder.entries[i as usize].name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&t), ["3.txt", "2.txt", "1.txt"]);
+        apply_listing(&mut t, listing(&["a.txt"]));
+        assert_eq!(t.sort, SortKey::Name);
+    }
+
     /// Group by is offered only where groups show; a pick anywhere else changes nothing.
     #[test]
     fn group_by_only_where_groups_show() {
         let mut app = AppState::for_tests(Settings::default());
         let t = &mut app.tabs[0];
-        for (path, offered) in [("", false), (recent::LOCATION, false), ("C:\\x", true), (crate::recycle::LOCATION, true)] {
+        for (path, offered) in [("", false), (recent::LOCATION, false), (extraplaces::NETWORK, false), ("\\\\nas", false), ("glint:tag:red", true), ("C:\\x", true), (crate::recycle::LOCATION, true)] {
             t.path = path.into();
             t.folder.path = path.into();
             t.view_mode = ViewMode::Details;

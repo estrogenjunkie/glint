@@ -92,7 +92,7 @@ pub struct One {
     pub shell_path: String,
     /// What Copy path copies (in the Recycle Bin: where it was deleted from).
     pub copy: String,
-    /// Where it is (search results) or was (the Recycle Bin).
+    /// Where it is (search results, a tag's page) or was (the Recycle Bin).
     pub location: Option<String>,
     /// A Recycle Bin item: its date is when it was deleted.
     pub deleted: bool,
@@ -134,11 +134,12 @@ pub fn one_at(tab: &Tab, index: usize) -> Option<One> {
     tab.row_of(index)?;
     let path = e.path_in(&tab.folder.path);
     let bin = tab.folder.bin.as_ref().filter(|b| b.items.len() == tab.folder.entries.len()).and_then(|b| b.items.get(index));
-    let shell_path = if e.kind == EntryKind::Drive && &*e.type_name == "Network Drive" { NETWORK_ID.to_string() } else { path.clone() };
+    // (Nor is a computer on the network, or what it shares, asked for its own picture.)
+    let shell_path = if (e.kind == EntryKind::Drive && &*e.type_name == "Network Drive") || crate::extraplaces::is_machine(e) { NETWORK_ID.to_string() } else { path.clone() };
     let copy = bin.map(|b| b.original.clone()).filter(|o| !o.is_empty()).unwrap_or_else(|| path.clone());
     let location = match bin {
         Some(b) => Some(b.location.clone()),
-        None if tab.is_searching() => Some(folder::result_folder(e).to_string()),
+        None if tab.is_searching() || crate::extraplaces::is_tag_page(&tab.folder.path) => Some(folder::result_folder(e).to_string()),
         None => None,
     }
     .filter(|l| !l.is_empty());
@@ -1209,7 +1210,7 @@ impl DetailsPanel {
     /// Whether the item has a Fingerprint row: a file, but not one in the Recycle Bin or Home. (A
     /// file inside an archive has one too: its code is worked out from its unpacked data.)
     fn can_print(&mut self, one: &One, app: &AppState) -> bool {
-        one.is_file() && !one.deleted && !folder::is_place(&app.tab().folder.path)
+        one.is_file() && !one.deleted && (!folder::is_place(&app.tab().folder.path) || crate::extraplaces::is_tag_page(&app.tab().folder.path))
     }
 
     /// Whether the item at `path` is inside a .zip or .7z (found out once for each item: it may ask
@@ -1289,7 +1290,16 @@ impl DetailsPanel {
         match sel {
             Sel::Many { count, .. } => draw_stack(r, theme, area, *count),
             Sel::Folder { path, .. } => {
-                let place = if path.is_empty() { THIS_PC_ID } else { path.as_str() };
+                if crate::extraplaces::is_tag_page(path) {
+                    let side = icon_max.min(area.w);
+                    let at = Rect::new(area.x + (area.w - side) / 2.0, area.y + (area.h - side) / 2.0, side, side);
+                    if let Some(tag) = crate::extraplaces::tag_of(path) {
+                        crate::tags::picture(r, theme, tag, at);
+                    }
+                    return;
+                }
+                // (A computer on the network isn't asked for its picture: it could take long to answer.)
+                let place = if path.is_empty() { THIS_PC_ID } else if crate::extraplaces::is_server(path) { NETWORK_ID } else { path.as_str() };
                 if let Some(pic) = thumbs::request(place, (icon_max * scale) as u32) {
                     draw_fitted(r, &pic, area, scale, icon_max);
                 }

@@ -36,7 +36,7 @@ use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     SHGetFileInfoW, SHGetStockIconInfo, SHParseDisplayName, SHFILEINFOW, SHGFI_FLAGS, SHGFI_ICON, SHGFI_PIDL, SHGFI_SMALLICON,
     SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGSI_ICON, SHGSI_SMALLICON, SHSTOCKICONINFO, SIID_DRIVECD, SIID_DRIVEFIXED,
-    SIID_DRIVENET, SIID_DRIVERAM, SIID_DRIVEREMOVE,
+    SIID_DRIVENET, SIID_DRIVERAM, SIID_DRIVEREMOVE, SIID_MYNETWORK, SIID_SERVER, SIID_SERVERSHARE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
@@ -244,6 +244,10 @@ impl Icons {
                 "CD Drive" => SIID_DRIVECD,
                 "Removable Disk" => SIID_DRIVEREMOVE,
                 "RAM Disk" => SIID_DRIVERAM,
+                // (Network, a computer on it and what one shares: extraplaces.rs.)
+                crate::extraplaces::NETWORK_NAME => SIID_MYNETWORK,
+                crate::extraplaces::COMPUTER => SIID_SERVER,
+                crate::extraplaces::SHARE => SIID_SERVERSHARE,
                 _ => SIID_DRIVEFIXED,
             };
             let mut info = SHSTOCKICONINFO { cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };

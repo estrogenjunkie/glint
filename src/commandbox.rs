@@ -228,7 +228,7 @@ pub fn actions(app: &AppState) -> Vec<Item> {
     });
     v.push(Item::new("Rename all\u{2026}", "F2", Action::RenameMany).guide(G::Files, "Renames all the selected items at once"));
     v.push(Item::new("Properties", "Alt+Enter", Run(Command::Properties)).guide(G::Files, "Opens Windows' Properties window"));
-    if !here.is_empty() {
+    if !here.is_empty() && !crate::extraplaces::is_machines(&here) && !crate::extraplaces::is_tag_page(&here) {
         v.push(Item::new("Open in terminal", "Ctrl+`", Run(Command::OpenTerminal(here.clone()))).guide(G::Places, "Opens a terminal in this folder"));
         v.push(Item::new("Disk space", "Ctrl+Shift+U", Run(Command::DiskSpace(None))).guide(G::Places, "Shows what fills this drive"));
     }

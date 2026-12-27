@@ -756,7 +756,7 @@ fn places(app: &AppState) -> Vec<Place> {
         }
     }
     let tab = app.tab();
-    if !tab.folder.path.is_empty() && !crate::recycle::is_bin(&tab.folder.path) && tab.search.is_none() {
+    if !tab.folder.path.is_empty() && !crate::folder::is_place(&tab.folder.path) && tab.search.is_none() {
         for e in tab.folder.entries.iter().filter(|e| e.kind == EntryKind::Folder && !e.is_hidden()).take(300) {
             out.push(Place { name: e.name.clone(), path: folder::join(&tab.folder.path, &e.name), hint: "subfolder".into() });
         }
@@ -846,10 +846,10 @@ fn column_name(key: folder::SortKey, bin: bool) -> &'static str {
 }
 
 /// Whether what's on screen keeps an order no rules change (as `Tab::custom_here` has it): This
-/// PC's drives, Home, Disk space's page, and duplicates in their sets.
+/// PC's drives, Home, Network, Disk space's page, and duplicates in their sets.
 fn keeps_its_order(tab: &Tab) -> bool {
     let path = &tab.folder.path;
-    path.is_empty() || recent::is_recent(path) || diskspace::is_disk(path) || tab.search.as_ref().is_some_and(|s| s.is_dupes())
+    path.is_empty() || recent::is_recent(path) || diskspace::is_disk(path) || crate::extraplaces::is_machines(path) || tab.search.as_ref().is_some_and(|s| s.is_dupes())
 }
 
 /// What the rules do for the folder on screen right now, in one plain sentence: "This folder:
@@ -3039,7 +3039,7 @@ mod tests {
     #[test]
     fn places_with_their_own_order_say_no_rules_sort_them() {
         let disk = diskspace::location("C:\\");
-        for path in ["", recent::LOCATION, disk.as_str()] {
+        for path in ["", recent::LOCATION, disk.as_str(), crate::extraplaces::NETWORK, "\\\\server"] {
             for (sort_on, column_now) in [(true, false), (true, true), (false, false)] {
                 let mut app = showing(path, RULES, sort_on, true);
                 app.tabs[0].column_now = column_now;

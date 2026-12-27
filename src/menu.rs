@@ -166,8 +166,8 @@ pub fn for_items(app: &AppState, at: Point, how: How) -> Effect {
     if single && !first.is_container() {
         items.push(MenuItem::new(PICK_OPEN_WITH, "Open with\u{2026}"));
     }
-    if single && (t.is_searching() || crate::recent::is_recent(&t.folder.path)) {
-        // A search result (or one of Home's): go to the folder it's in, with it selected.
+    if single && (t.is_searching() || crate::recent::is_recent(&t.folder.path) || crate::extraplaces::is_tag_page(&t.folder.path)) {
+        // A search result (or one of Home's or a tag's page's): go to the folder it's in, with it selected.
         items.push(MenuItem::new(PICK_LOCATION, "Open file location"));
     }
     if files && !inside {
@@ -285,7 +285,8 @@ pub fn for_background(app: &AppState, at: Point, how: How) -> Effect {
         return bin_background(app, at);
     }
     let t = app.tab();
-    // (Home is a page, not a folder: no path to copy, nothing to make or paste there. Inside a .zip
+    // (Home, Network and a tag's page are pages, not folders: no path to copy, nothing to make or
+    // paste there. Inside a .zip
     // or .7z things can be made and pasted, but it's no folder of the disk.)
     let inside = crate::archive::split(&t.path).is_some();
     let real = !t.path.is_empty() && !crate::folder::is_place(&t.path) && !inside;
@@ -344,12 +345,16 @@ pub fn for_background(app: &AppState, at: Point, how: How) -> Effect {
         items.push(MenuItem::new(PICK_TERMINAL_HERE, "Open in terminal\tCtrl+`"));
         items.push(MenuItem::new(PICK_COPY_PATH, "Copy folder path\tCtrl+Shift+C"));
     }
-    items.push(MenuItem::new(PICK_EXPLORER, "Open in File Explorer"));
+    // (A tag's page is Glint's own: File Explorer can't show it, and Windows has no items for it.)
+    let tag_page = crate::extraplaces::is_tag_page(&t.path);
+    if !tag_page {
+        items.push(MenuItem::new(PICK_EXPLORER, "Open in File Explorer"));
+    }
     items.push(MenuItem::new(PICK_NEW_WINDOW, "New window\tCtrl+N"));
     if real {
         items.push(MenuItem::new(PICK_PROPERTIES, "Properties\tAlt+Enter"));
     }
-    finish(items, MENU_BACKGROUND, 0, at, how, app, || (!inside).then(|| ShellTarget::Background(t.path.clone())))
+    finish(items, MENU_BACKGROUND, 0, at, how, app, || (!inside && !tag_page).then(|| ShellTarget::Background(t.path.clone())))
 }
 
 /// "Group by ›": None, Date modified and Type, the tab's checked (the SORT menu has it too, with
@@ -756,7 +761,8 @@ mod tests {
         };
         let folder_only = ["Copy folder path", "Open in terminal", "New folder", "New text file", "Paste", "Find duplicates", "Properties"];
         let has = |v: &[String], l: &str| v.iter().any(|x| x.split('\t').next() == Some(l));
-        for home in [crate::recent::LOCATION.to_string(), crate::recent::LOCATION.to_lowercase()] {
+        // (Nor have Network, a computer on it and a tag's page.)
+        for home in [crate::recent::LOCATION.to_string(), crate::recent::LOCATION.to_lowercase(), crate::extraplaces::NETWORK.into(), "\\\\nas".into(), "glint:tag:red".into()] {
             let v = labels(&home);
             for l in folder_only {
                 assert!(!has(&v, l), "{l} on Home: {v:?}");
@@ -835,6 +841,7 @@ mod tests {
         assert!(tag_menu(&mut app, "", &["a.txt"]).is_none());
         assert!(tag_menu(&mut app, crate::recent::LOCATION, &["a.txt"]).is_none());
         assert!(tag_menu(&mut app, crate::recycle::LOCATION, &["a.txt"]).is_none());
+        assert!(tag_menu(&mut app, "glint:tag:red", &["a.txt"]).is_some(), "a tag's page holds real files");
         let dir = std::env::temp_dir().join(format!("glint-menu-test-tags-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let zip = dir.join("box.zip");

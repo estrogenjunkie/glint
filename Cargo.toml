@@ -62,6 +62,8 @@ features = [
     "Win32_Networking_WinHttp",
     # Whether the connection is metered: "Update automatically" then asks instead (update.rs).
     "Win32_Networking_NetworkListManager",
+    # The folders a computer on the network shares (extraplaces.rs).
+    "Win32_NetworkManagement_WNet",
     "Win32_Security",
     # Your user id as text, for your folder in the Recycle Bin (fastbin.rs).
     "Win32_Security_Authorization",

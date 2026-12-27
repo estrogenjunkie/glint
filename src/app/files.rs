@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 
 use super::{wake, AppState, Loaded, Tab};
+use crate::extraplaces::is_tag_page;
 use crate::fileops::{self, check_name, dotted_extension, items_text, same_path, Job, NameCheck, Outcome};
 use crate::folder::{file_name, join, parent, EntryKind};
 use crate::keymap::{self, Action};
@@ -24,6 +25,8 @@ use crate::ui::MenuAbout;
 
 /// The status-bar note for file commands in This PC.
 pub const THIS_PC_NOTE: &str = "This PC only holds drives. Open a drive or folder first.";
+/// What pasting or making something on a tag's page says.
+const TAG_PAGE_NOTE: &str = "This page only shows what has the tag. Open a folder first.";
 /// The status-bar note for what can't be done inside a .zip or .7z.
 pub const ARCHIVE_NOTE: &str = "That can't be done inside a zip, 7z or rar file.";
 
@@ -153,7 +156,9 @@ impl AppState {
             self.say(THIS_PC_NOTE);
             return false;
         }
-        if crate::folder::is_place(&self.tab().path) || crate::folder::is_place(&self.tab().folder.path) {
+        // (A tag's page lists real files, worked on like search results.)
+        let place = |p: &str| crate::folder::is_place(p) && !is_tag_page(p);
+        if place(&self.tab().path) || place(&self.tab().folder.path) {
             return false;
         }
         if crate::archive::split(&self.tab().path).is_some() {
@@ -364,10 +369,10 @@ impl AppState {
         self.clip_turn = self.clip_turn.wrapping_add(1);
         self.taking_out = false;
         let t = self.tab();
-        // Faded by name in their folder - not search results, whose names can repeat across the
-        // folders they come from, nor items of folders open in the tree view (app/tree.rs).
+        // Faded by name in their folder - not search results or a tag's page, whose names can repeat
+        // across the folders they come from, nor items of folders open in the tree view (app/tree.rs).
         let own = t.selected_entries().iter().all(|&i| !t.tree.is_open() || t.folder.entries[i].target.is_none());
-        self.cut = (cut && !t.is_searching() && own && t.folder.home.is_none()).then(|| CutMark {
+        self.cut = (cut && !t.is_searching() && own && t.folder.home.is_none() && !is_tag_page(&t.folder.path)).then(|| CutMark {
             seq,
             folder: t.folder.path.clone(),
             names: t.selected_entries().iter().map(|&i| t.folder.entries[i].lower.clone()).collect(),
@@ -413,6 +418,7 @@ impl AppState {
                 Some(_) => return self.say("Items cut in an archive can be pasted in a folder, or in another folder of the same archive."),
                 None if !self.files_here() => return,
                 None if dest.is_empty() => return self.say(THIS_PC_NOTE),
+                None if is_tag_page(&dest) => return self.say(TAG_PAGE_NOTE),
                 None => Job::TakeOut { archive: cut.archive, items: cut.items, dest },
             };
             if self.tab().waiting_long() {
@@ -441,6 +447,10 @@ impl AppState {
         // (In This PC's search results only into a folder among them: This PC itself holds drives.)
         if into.is_none() && self.tab().path.is_empty() {
             self.say(THIS_PC_NOTE);
+            return;
+        }
+        if into.is_none() && is_tag_page(&self.tab().path) {
+            self.say(TAG_PAGE_NOTE);
             return;
         }
         if !fileops::clipboard_has_files() {
@@ -524,6 +534,10 @@ impl AppState {
         let first = (0..t.view.len()).find(|&r| picked(r))?;
         let last = (first..t.view.len()).rev().find(|&r| picked(r))?;
         let row = (last + 1..t.view.len()).find(|&r| !picked(r)).or(first.checked_sub(1))?;
+        // (A tag's page: by its full path, as names can repeat there. See `plan_selection`.)
+        if is_tag_page(&t.path) {
+            return t.entry_at(row).and_then(|e| e.target.clone());
+        }
         // (Selected again by name in the folder: not an item of a folder open in the tree view.)
         t.entry_at(row).filter(|e| !(t.tree.is_open() && e.target.is_some())).map(|e| e.name.clone())
     }
@@ -546,6 +560,10 @@ impl AppState {
         }
         if self.tab().path.is_empty() {
             self.say(THIS_PC_NOTE); // search results of every drive: no folder of its own to make it in
+            return;
+        }
+        if is_tag_page(&self.tab().path) {
+            self.say(TAG_PAGE_NOTE);
             return;
         }
         // The new item must be in sight to be named, and the filter might hide it (or search
@@ -808,7 +826,9 @@ impl AppState {
             let in_home = |f: &String| t.folder.home.is_some() && t.folder.entries.iter().any(|e| e.target.as_deref().and_then(parent).is_some_and(|d| same_path(&d, f)));
             // (And a tab inside an archive that changed.)
             let in_archive = |f: &String| crate::archive::is_archive_name(f) && fileops::is_same_or_inside(&t.path, f);
-            if !outcome.changed.iter().any(|f| same_path(f, &t.path) || t.tree.has(f) || in_home(f) || in_archive(f)) {
+            // (And a tag's page: its items are from anywhere, and one that isn't on it now may be back.)
+            let tagged = is_tag_page(&t.path);
+            if !outcome.changed.iter().any(|f| tagged || same_path(f, &t.path) || t.tree.has(f) || in_home(f) || in_archive(f)) {
                 continue;
             }
             if t.id == after.tab_id {
@@ -953,12 +973,16 @@ impl AppState {
         }
     }
 
-    /// The colour tags changed: tabs filtered by a tag (`tag:red`) show what has it now. (The rows
-    /// get their new dots anyway, the next time they're drawn.)
+    /// The colour tags changed: tabs filtered by a tag (`tag:red`), and tags' own pages, show what has
+    /// it now. (The rows get their new dots anyway, the next time they're drawn.)
     fn tags_changed(&mut self) {
-        for t in &mut self.tabs {
+        for i in 0..self.tabs.len() {
+            let t = &mut self.tabs[i];
             if crate::tags::in_filter(&t.filter) {
                 t.rebuild_view();
+            }
+            if is_tag_page(&t.path) {
+                self.reload(i, crate::watch::Armed::none());
             }
         }
     }
@@ -1025,6 +1049,19 @@ fn join_inner(inner: &str, name: &str) -> String {
 
 /// Decides what the tab that started a job selects when its folder has been read again.
 fn plan_selection(t: &mut Tab, after: &AfterJob, outcome: &Outcome) {
+    if is_tag_page(&t.path) {
+        // Items from all over, which can share a name: found again by their full path. A renamed one
+        // stays selected; after a delete, the next one is.
+        t.select_after_load = match (&after.renamed_from, &outcome.created) {
+            (Some(from), Some((dir, names))) => {
+                let was = join(dir, from);
+                let chosen = t.selected_entries().iter().any(|&i| t.folder.entries[i].target.as_deref().is_some_and(|p| same_path(p, &was)));
+                names.first().filter(|_| chosen).map(|n| join(dir, n))
+            }
+            _ => after.select_next.clone().filter(|_| outcome.ok),
+        };
+        return;
+    }
     // (Made in the folder - or in a folder open in its tree view, app/tree.rs.)
     let created = outcome.created.as_ref().filter(|(dir, names)| (same_path(dir, &t.path) || t.tree.has(dir)) && !names.is_empty());
     let into = created.map_or_else(|| t.path.clone(), |(dir, _)| dir.clone());
@@ -1348,6 +1385,38 @@ mod tests {
         a.tabs[0].path = String::new();
         a.tag_selected(Some(Tag::Green));
         assert_eq!(a.note(), Some(THIS_PC_NOTE));
+    }
+
+    /// On a tag's page the items are worked on by their own paths, and nothing can be pasted or made.
+    #[test]
+    fn a_tags_page_works_on_the_real_items() {
+        let mut a = AppState::for_tests(crate::settings::Settings::default());
+        let mut l = listing(&["a.txt", "a.txt", "b.txt"]);
+        l.path = "glint:tag:red".into();
+        for (e, dir) in l.entries.iter_mut().zip(["C:\\x", "D:\\y", "C:\\x"]) {
+            e.target = Some(join(dir, &e.name));
+            e.attributes = 0x20;
+        }
+        a.tabs[0].path = l.path.clone();
+        apply_listing(&mut a.tabs[0], l);
+        a.tab_mut().select_only_row(0);
+        assert!(a.files_here());
+        assert_eq!(a.chosen(), ["C:\\x\\a.txt"]);
+        // After a delete the next one is found by its path: the two share a name.
+        assert_eq!(a.next_after_selection().as_deref(), Some("D:\\y\\a.txt"));
+        a.paste(None);
+        assert_eq!(a.note(), Some(TAG_PAGE_NOTE));
+        a.note = None;
+        a.new_item(true);
+        assert_eq!(a.note(), Some(TAG_PAGE_NOTE));
+        // Renamed there: it stays selected under its new name.
+        let after = AfterJob { renamed_from: Some("a.txt".into()), ..AfterJob::new(a.tab().id) };
+        let done = Outcome { ok: true, created: Some(("C:\\x".into(), vec!["new.txt".into()])), ..Default::default() };
+        plan_selection(a.tab_mut(), &after, &done);
+        assert_eq!(a.tab().select_after_load.as_deref(), Some("C:\\x\\new.txt"));
+        // Network's computers aren't files.
+        a.tabs[0].path = crate::extraplaces::NETWORK.into();
+        assert!(!a.files_here());
     }
 
     /// A fresh folder under the temp folder for a test's real files, removed when it ends.

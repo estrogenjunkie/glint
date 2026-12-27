@@ -61,6 +61,7 @@ use crate::ui::{DragOut, DropTarget};
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDRAG, SM_CYDRAG};
 
 use crate::app::{AppState, SortKey, Tab, THIS_PC_NOTE};
+use crate::extraplaces;
 use crate::fileops;
 use crate::parts::P;
 use crate::home;
@@ -743,7 +744,8 @@ impl ListView {
 
     /// The columns the list shows for the tab on screen: This PC and the Recycle Bin have their
     /// own; elsewhere Name, the ones settings.json asks for, and
-    /// Folder for search results.
+    /// Folder for search results and a tag's page. Network's computers, and what one shares, have
+    /// only a name and a type.
     fn wanted_columns(app: &AppState) -> Vec<Col> {
         let t = app.tab();
         if Self::is_this_pc(t) {
@@ -755,6 +757,9 @@ impl ListView {
         if crate::recent::is_recent(&t.folder.path) {
             return vec![Col::Name, Col::Folder, Col::Modified, Col::Size, Col::Type];
         }
+        if extraplaces::is_machines(&t.folder.path) {
+            return vec![Col::Name, Col::Type];
+        }
         // Image dimensions and Duration only where something can have them (pictures, videos, songs).
         let here = |c: &Col| match c {
             Col::Dimensions => t.media_here.dims,
@@ -763,7 +768,7 @@ impl ListView {
         };
         let mut cols = vec![Col::Name];
         cols.extend(OPTIONAL.iter().copied().filter(|c| app.settings.shows_column(c.key()) && here(c)));
-        if t.is_searching() {
+        if t.is_searching() || extraplaces::is_tag_page(&t.folder.path) {
             cols.push(Col::Folder);
         }
         cols
@@ -1190,7 +1195,7 @@ impl ListView {
         let Some(e) = tab.folder.entries.get(index) else { return Effect::None };
         // Not drives, and not the Recycle Bin's deleted items. (This PC's search results carry their
         // full path.)
-        if e.kind == EntryKind::Drive || (tab.folder.path.is_empty() && e.target.is_none()) || folder::is_place(&tab.folder.path) || self.hwnd.is_invalid() {
+        if e.kind == EntryKind::Drive || (tab.folder.path.is_empty() && e.target.is_none()) || (folder::is_place(&tab.folder.path) && !extraplaces::is_tag_page(&tab.folder.path)) || self.hwnd.is_invalid() {
             return Effect::None;
         }
         let Some(row) = tab.row_of(index) else { return Effect::None }; // hidden by the filter
@@ -1630,6 +1635,8 @@ impl ListView {
         let this_pc = Self::is_this_pc(tab);
         let bin = recycle::is_bin(&tab.folder.path);
         let archive = self.in_archive(tab);
+        // (Its items come from all over: the column says where each one is.)
+        let tagged = extraplaces::is_tag_page(&tab.folder.path);
         // Home and Duplicates keep an order of their own until a column is clicked: till then no
         // column is the sorted one.
         let own_order = !tab.column_now && (crate::recent::is_recent(&tab.folder.path) || tab.search.as_ref().is_some_and(|s| s.is_dupes()));
@@ -1644,7 +1651,7 @@ impl ListView {
                 if cell.w <= 0.0 {
                     continue;
                 }
-                let label = p.col.title(this_pc, bin, crate::recent::is_recent(&tab.folder.path), archive);
+                let label = if tagged && p.col == Col::Folder { "Location" } else { p.col.title(this_pc, bin, crate::recent::is_recent(&tab.folder.path), archive) };
                 let right = p.col.right_aligned();
                 let text_rect = if i == 0 { Rect::new(cell.x + ROW_PAD + 4.0, cell.y, cell.w - ROW_PAD - 16.0, cell.h) } else { cell.inset(10.0, 0.0) };
                 let sorted = p.col.sort_key() == Some(tab.sort) && tab.custom_here().is_none() && !own_order && !(this_pc && p.col == Col::Free && tab.sort != SortKey::Date);
@@ -1669,7 +1676,7 @@ impl ListView {
                 // The line between two column titles (none in most skins).
                 r.fill_rect(Rect::new(cell.x, cell.y, 1.0, cell.h), theme.column_line);
             }
-            let label = p.col.title(this_pc, bin, crate::recent::is_recent(&tab.folder.path), archive);
+            let label = if tagged && p.col == Col::Folder { "Location" } else { p.col.title(this_pc, bin, crate::recent::is_recent(&tab.folder.path), archive) };
             let right = p.col.right_aligned();
             let text_rect = if i == 0 { Rect::new(cell.x + ROW_PAD + 4.0, cell.y, cell.w - ROW_PAD - 16.0, cell.h) } else { cell.inset(10.0, 0.0) };
             let mut style = TextStyle::new(theme.list_header_text).align(if right { Align::Right } else { Align::Left });
@@ -1825,13 +1832,13 @@ impl ListView {
             if crate::recent::is_recent(&tab.path) {
                 return None;
             }
-            return Some(Page::empty_folder(&tab.path));
+            return Some(Page::of_place(&tab.path).unwrap_or_else(|| Page::empty_folder(&tab.path)));
         }
         if tab.view.is_empty() && !tab.filter.is_empty() {
             return Some(Page::no_match(format!("\u{201c}{}\u{201d}", tab.filter)));
         }
         if tab.view.is_empty() && here && !recycle::is_bin(&tab.path) {
-            return Some(Page::empty_folder(&tab.path));
+            return Some(Page::of_place(&tab.path).unwrap_or_else(|| Page::empty_folder(&tab.path)));
         }
         None
     }
@@ -1901,7 +1908,9 @@ impl ListView {
         } else if tab.folder.entries.is_empty() && tab.loading.is_some() {
             Some("Loading\u{2026}".to_string())
         } else if tab.folder.entries.is_empty() && tab.folder.path == tab.path {
-            Some(if recycle::is_bin(&tab.path) {
+            Some(if let Some(p) = Page::of_place(&tab.path) {
+                return Some(format!("{}.", p.title));
+            } else if recycle::is_bin(&tab.path) {
                 "The Recycle Bin is empty."
             } else if crate::recent::is_recent(&tab.path) {
                 "Files you open show up here."
@@ -1913,7 +1922,7 @@ impl ListView {
         } else if tab.view.is_empty() && tab.folder.path == tab.path {
             // Everything here is hidden (see Tab::rebuild_view): hidden items and protected system
             // files are a Settings matter only, so the folder just reads as empty.
-            Some("This folder is empty.".to_string())
+            Some(Page::of_place(&tab.path).map_or_else(|| "This folder is empty.".to_string(), |p| format!("{}.", p.title)))
         } else {
             None
         }
@@ -2488,7 +2497,8 @@ pub(crate) fn picture(r: &mut Renderer, theme: &Theme, app: &AppState, dir: &str
     // With older Windows' icons, folders and drives show theirs, and so does any file without a
     // real picture of its own (Windows' icon for it would come back as its picture).
     let era = theme.icons != crate::theme::IconSet::Windows;
-    let wanted = !(era && e.is_container());
+    // (A computer on the network isn't asked for a picture: it could take long to answer.)
+    let wanted = !(era && e.is_container()) && !extraplaces::is_machine(e);
     if let Some(pic) = wanted.then(|| thumbs::request_versioned(&path, version, px)).flatten().filter(|pic| !(era && pic.is_icon())) {
         // In DIPs, fitted into the box; never blown up past its own size.
         let (w, h) = (pic.width() as f32 / scale, pic.height() as f32 / scale);
@@ -2663,8 +2673,9 @@ impl ListView {
         }
         let names: Vec<String> = paths.iter().map(|p| folder::file_name(p).to_string()).collect();
         // What the listing says about them goes along, so Windows needn't look each one up on disk
-        // again (not Home's: its dates are when files were opened).
-        if !crate::recent::is_recent(&tab.folder.path) {
+        // again (not Home's: its dates are when files were opened; nor a tag's page's, where an item
+        // on a drive that didn't answer has none).
+        if !crate::recent::is_recent(&tab.folder.path) && !extraplaces::is_tag_page(&tab.folder.path) {
             let listed = entries
                 .iter()
                 .zip(&names)
@@ -3414,7 +3425,7 @@ impl Component for ListView {
         if recycle::is_bin(&tab.path) {
             return Some(DropTarget::RecycleBin);
         }
-        if crate::recent::is_recent(&tab.path) {
+        if crate::recent::is_recent(&tab.path) || extraplaces::is_network(&tab.path) || extraplaces::is_tag_page(&tab.path) {
             return None;
         }
         // A folder that couldn't be read (gone, no permission) takes nothing.
@@ -3429,8 +3440,8 @@ impl Component for ListView {
             }
         }
         // Anywhere else (a file's row, empty space): into the folder on screen (the folder
-        // searched, for search results). This PC holds only drives.
-        (!tab.folder.path.is_empty()).then(|| DropTarget::Folder(tab.folder.path.clone()))
+        // searched, for search results). This PC holds only drives, and a computer what it shares.
+        (!tab.folder.path.is_empty() && !extraplaces::is_server(&tab.folder.path)).then(|| DropTarget::Folder(tab.folder.path.clone()))
     }
 
     fn drop_hover(&mut self, target: Option<&DropTarget>) -> Effect {
@@ -3629,6 +3640,19 @@ impl Page {
     /// The search bar (or a search) matches nothing: `what` is the words, in quotes.
     fn no_match(what: String) -> Page {
         Page { glyph: Glyph::Search, title: format!("No match for {what}"), hint: "Try other words.", button: Some(("Clear search bar", Command::SetFilter(String::new()))) }
+    }
+
+    /// Network, a computer that shares nothing, or a tag's page with nothing on it; None elsewhere.
+    fn of_place(path: &str) -> Option<Page> {
+        let page = |glyph, title: String, hint| Some(Page { glyph, title, hint, button: None });
+        if let Some(tag) = extraplaces::tag_of(path) {
+            return page(Glyph::Folder, format!("Nothing is tagged {}", tag.name()), "Right-click an item and pick a tag to add it here.");
+        }
+        if extraplaces::is_network(path) {
+            // (Whether it's switched off can't be told for sure, so it's only a hint.)
+            return page(Glyph::Search, extraplaces::NO_COMPUTERS.into(), "Network discovery may be turned off in Windows.");
+        }
+        extraplaces::is_server(path).then(|| page(Glyph::Folder, extraplaces::NO_SHARES.into(), "This computer shares nothing you can open.")).flatten()
     }
 
     /// A folder with nothing in it (or nothing shown). Inside a .zip or .7z there's no New folder.

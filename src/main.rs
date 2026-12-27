@@ -56,6 +56,7 @@ mod complete;
 mod ask;
 mod details;
 mod eraicons;
+mod extraplaces;
 mod skinmenu;
 mod dragdrop;
 mod droplist;
