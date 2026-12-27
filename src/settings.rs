@@ -1151,7 +1151,8 @@ pub struct Settings {
     /// "Ask before deleting": permanent | always | never.
     pub confirm_delete: ConfirmDelete,
     /// Other apps' items (Open with Code, Send to...) in Glint's right-click menus, not only under
-    /// "Show more options".
+    /// "Show more options" and Shift+right-click. Off in a new
+    /// Glint; a saved choice stays as it is.
     pub shell_items_in_menu: bool,
     /// The terminal "Open in terminal" starts: auto | wt | powershell | pwsh | cmd | gitbash.
     pub terminal: Terminal,
@@ -1377,7 +1378,7 @@ impl Default for Settings {
             show_hidden: false,
             show_system: false,
             confirm_delete: ConfirmDelete::Permanent,
-            shell_items_in_menu: true,
+            shell_items_in_menu: false,
             terminal: Terminal::Auto,
             error_log: true,
             skin: DEFAULT_SKIN.to_string(),
@@ -2275,7 +2276,7 @@ mod tests {
         assert!(s.error_log);
         assert_eq!(s.theme, ThemeMode::Dark);
         assert!(s.ask_before_deleting(true) && !s.ask_before_deleting(false));
-        assert!(s.shell_items_in_menu);
+        assert!(!s.shell_items_in_menu);
         assert_eq!(s.terminal, Terminal::Auto);
         assert!(s.stay_running && s.tray_icon && !s.start_with_windows);
     }
@@ -2287,7 +2288,7 @@ mod tests {
             startup: Startup::ThisPc,
             new_tab: NewTab::Home,
             theme: ThemeMode::System,
-            shell_items_in_menu: false,
+            shell_items_in_menu: true,
             terminal: Terminal::GitBash,
             ..Default::default()
         };
@@ -2296,7 +2297,7 @@ mod tests {
         s.bounds = Some([10, 20, 1000, 700]);
         s.column_width_map.insert("size".into(), 120.0);
         let text = s.to_json();
-        for name in ["\"ShowHidden\": true", "\"Startup\": \"thispc\"", "\"NewTab\": \"home\"", "\"Theme\": \"system\"", "\"ConfirmDelete\": \"permanent\"", "\"ErrorLog\": true", "\"ActiveTab\": 1", "\"ShellItemsInMenu\": false", "\"Terminal\": \"gitbash\""] {
+        for name in ["\"ShowHidden\": true", "\"Startup\": \"thispc\"", "\"NewTab\": \"home\"", "\"Theme\": \"system\"", "\"ConfirmDelete\": \"permanent\"", "\"ErrorLog\": true", "\"ActiveTab\": 1", "\"ShellItemsInMenu\": true", "\"Terminal\": \"gitbash\""] {
             assert!(text.contains(name), "{name} missing in {text}");
         }
         assert_eq!(parse(&text), Parsed::Good(s));
@@ -2499,7 +2500,7 @@ mod tests {
             ("Backspace", serde_json::json!("up")),
             ("DoubleClickUp", serde_json::json!(false)),
             ("NewTab", serde_json::json!("same")),
-            ("ShellItemsInMenu", serde_json::json!(true)),
+            ("ShellItemsInMenu", serde_json::json!(false)),
             ("ShowStatusBar", serde_json::json!(true)),
             ("Skin", serde_json::json!("lilac")),
             ("CustomSort", serde_json::json!(false)),
@@ -2594,6 +2595,27 @@ mod tests {
         let disk = choices_of(&before);
         let (written, _) = merge(&ours, Some(&choices_of(&before)), Some(disk), false);
         assert_eq!((looks(&written), written.settings_new_look), (new, true));
+    }
+
+    /// Other apps' items in the right-click menus: off in a new Glint; a file that says on or off
+    /// keeps what it says, from before that too, and after it's saved again.
+    #[test]
+    fn a_saved_menu_choice_stays() {
+        let read = |text: &str| {
+            let (Parsed::Good(mut s) | Parsed::Partly(mut s, _)) = parse(text) else { panic!("{text}") };
+            settle_new_look(&mut s);
+            s
+        };
+        assert!(!Settings::default().shell_items_in_menu);
+        for on in [true, false] {
+            // (Also from a file that has the new look already, or one partly unreadable.)
+            for rest in ["", ", \"SettingsNewLook\": true", ", \"Startup\": 7"] {
+                let old = format!("{{\"ShellItemsInMenu\": {on}{rest}}}");
+                let s = read(&old);
+                assert_eq!(s.shell_items_in_menu, on, "{old}");
+                assert_eq!(read(&s.to_json()).shell_items_in_menu, on, "{old}, saved again");
+            }
+        }
     }
 
     /// Changed shortcuts are written by name and read back after a restart; a file without them
