@@ -1,5 +1,16 @@
 # Changelog
 
+## 26.12.10
+
+- Added a warning when closing Glint while copying files.
+- Fixed freezes when extracting RAR files or accessing unavailable drives.
+- Fixed a crash when copying system information.
+- Fixed files being lost or renamed when editing ZIP and 7z archives.
+- Fixed split ZIP archives overwriting existing files.
+- Fixed 7z files that couldn't be opened after compression.
+- Improved parts of the UI, including Settings, the sidebar and right-click menus.
+- Improved speed in large folders and when copying many small files.
+
 ## 26.12.9 · 23/12/2026 02:38
 
 - Show in folder from a browser, now opens the file in glint
