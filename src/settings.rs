@@ -1196,6 +1196,11 @@ pub struct Settings {
     /// The Quick access places in the order they were dragged into (by id, as `hidden_places`);
     /// empty: Glint's own order.
     pub place_order: Vec<String>,
+    /// The sidebar's folded headings, by id: quick, pinned, pc, cloud, tags.
+    pub folded_headings: Vec<String>,
+    /// How wide the person dragged the sidebar, in DIPs, whatever the skin; 0: as the skin says.
+    /// (Not "SidebarWidth": older versions wrote that and it may still be in the file.)
+    pub sidebar_own_width: f32,
     /// Files and folders marked with right-click > Add to Favorites (full paths, newest last):
     /// Home's Favorites list (home.rs).
     pub favorites: Vec<String>,
@@ -1401,6 +1406,8 @@ impl Default for Settings {
             pin_names: BTreeMap::new(),
             hidden_places: Vec::new(),
             place_order: Vec::new(),
+            folded_headings: Vec::new(),
+            sidebar_own_width: 0.0,
             favorites: Vec::new(),
             tab_sets: Vec::new(),
             folder_sizes: true,
@@ -1508,6 +1515,8 @@ const CHOICES: &[&str] = &[
     "PinNames",
     "HiddenPlaces",
     "PlaceOrder",
+    "FoldedHeadings",
+    "SidebarOwnWidth",
     // Home's Favorites (home.rs).
     "Favorites",
     // Saved groups of tabs (app/forms.rs), and folder sizes (foldersize.rs).
@@ -1545,6 +1554,9 @@ pub fn video_fps_choice(fps: f32) -> f32 {
     }
     VIDEO_FPS.into_iter().min_by(|a, b| (a - fps).abs().total_cmp(&(b - fps).abs())).unwrap_or(30.0)
 }
+
+/// The narrowest and widest the sidebar can be dragged (as a skin's sidebar-width).
+pub const SIDEBAR_WIDTHS: (f32, f32) = (140.0, 400.0);
 
 /// How many pinned folders, and how many favorites, a settings file may bring back: far more than
 /// anyone adds (nothing stops adding, so what's past this would be lost at the next start).
@@ -1714,6 +1726,15 @@ impl Settings {
             }
             new
         });
+        let mut seen: Vec<String> = Vec::new();
+        self.folded_headings.retain(|id| {
+            let new = !id.trim().is_empty() && !seen.contains(id);
+            if new {
+                seen.push(id.clone());
+            }
+            new
+        });
+        self.sidebar_own_width = if self.sidebar_own_width.is_finite() && self.sidebar_own_width > 0.0 { self.sidebar_own_width.clamp(SIDEBAR_WIDTHS.0, SIDEBAR_WIDTHS.1) } else { 0.0 };
         // No skin is the default one; a skin that is no longer built in is Lilac.
         self.skin = crate::skin::id_or_default(&self.skin);
         // Where updates come from: a GitHub repository as owner/name, nothing else (update.rs).
@@ -2025,7 +2046,7 @@ fn merge(ours: &Settings, synced: Option<&Map<String, Value>>, disk: Option<Map<
 
 /// Choices that are lists or maps both windows add to and take from (pins, tab sets...): merged item
 /// by item, not taken whole.
-const LIST_CHOICES: &[&str] = &["Pinned", "PinNames", "HiddenPlaces", "Favorites", "TabSets", "FolderViews", "FolderIconSizes", "FolderGroups"];
+const LIST_CHOICES: &[&str] = &["Pinned", "PinNames", "HiddenPlaces", "FoldedHeadings", "Favorites", "TabSets", "FolderViews", "FolderIconSizes", "FolderGroups"];
 
 /// `ours` with the changes the file got since `base` made to it too (what the other window added or
 /// removed); an item both changed keeps ours.
@@ -2475,6 +2496,25 @@ mod tests {
         let json = Settings::default().to_json();
         for gone in ["ColumnWidths", "SidebarWidth", "Upgraded", "ThemeGuideHidden", "RailGroup"] {
             assert!(!json.contains(gone), "{gone}");
+        }
+    }
+
+    /// The sidebar's own width and folded headings come back; an older file's "SidebarWidth" is not
+    /// the person's width; a width that makes no sense is the skin's, one past an end that end.
+    #[test]
+    fn the_sidebars_width_and_folds_are_remembered() {
+        let s = Settings { sidebar_own_width: 263.0, folded_headings: vec!["pinned".into(), "pc".into()], ..Default::default() };
+        let text = s.to_json();
+        assert!(text.contains("\"SidebarOwnWidth\": 263.0") && text.contains("\"FoldedHeadings\": ["), "{text}");
+        let Parsed::Good(back) = parse(&text) else { panic!() };
+        assert_eq!((back.sidebar_own_width, &back.folded_headings), (263.0, &s.folded_headings));
+        let Parsed::Good(old) = parse("{\"SidebarWidth\": 300}") else { panic!() };
+        assert_eq!(old.sidebar_own_width, 0.0);
+        assert!(old.folded_headings.is_empty());
+        for (wrote, width) in [("-5", 0.0), ("0", 0.0), ("20", 140.0), ("9000", 400.0)] {
+            let Parsed::Good(s) = parse(&format!("{{\"SidebarOwnWidth\": {wrote}, \"FoldedHeadings\": [\"pc\", \"\", \"pc\"]}}")) else { panic!("{wrote}") };
+            assert_eq!(s.sidebar_own_width, width, "{wrote}");
+            assert_eq!(s.folded_headings, vec!["pc"]);
         }
     }
 

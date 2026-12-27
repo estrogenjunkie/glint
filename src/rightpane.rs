@@ -23,7 +23,8 @@ const DETAILS_MIN: f32 = 220.0;
 /// The narrowest the preview gets (its standard width is half of the room).
 const PREVIEW_MIN: f32 = 300.0;
 /// The list keeps at least this much room; when there isn't room for both, the pane doesn't show.
-const LIST_MIN: f32 = 280.0;
+/// (The sidebar, dragged wider, leaves it that much too.)
+pub const LIST_MIN: f32 = 280.0;
 /// The splitter can be grabbed this far into the pane too (the gap alone is thin).
 const GRAB: f32 = 3.0;
 /// The grip in the middle of the splitter: how tall and how thick.
@@ -115,6 +116,16 @@ impl Side {
             Showing::Preview => (if app.settings.preview_width > 0.0 { app.settings.preview_width } else { ((room - size::GAP) / 2.0).round() }, PREVIEW_MIN),
         };
         pane_width(wanted, min, room)
+    }
+
+    /// How much room the list and the pane on screen (if one is) need at least, side by side.
+    pub fn least_room(&self) -> f32 {
+        let pane = match self.showing {
+            Showing::Details if !self.rect.is_empty() => DETAILS_MIN + size::GAP,
+            Showing::Preview if !self.rect.is_empty() => PREVIEW_MIN + size::GAP,
+            _ => 0.0,
+        };
+        LIST_MIN + pane
     }
 
     /// The splitter was dragged (or double-clicked: `w` 0 means the standard width): remember the

@@ -68,6 +68,7 @@ pub enum P {
     FilterW,
     SidebarIcon,
     SidebarIndent,
+    SidebarIcons,
     SidebarHeadings,
     DriveBarH,
     DriveBars,
@@ -77,6 +78,7 @@ pub enum P {
     FoldersBold,
     ScrollEnds,
     ScrollShow,
+    SideScrollShow,
     ScrollGap,
     MenuRowH,
     MenuPick,
@@ -128,6 +130,7 @@ pub const ALL: [P; COUNT] = [
     P::FilterW,
     P::SidebarIcon,
     P::SidebarIndent,
+    P::SidebarIcons,
     P::SidebarHeadings,
     P::DriveBarH,
     P::DriveBars,
@@ -137,6 +140,7 @@ pub const ALL: [P; COUNT] = [
     P::FoldersBold,
     P::ScrollEnds,
     P::ScrollShow,
+    P::SideScrollShow,
     P::ScrollGap,
     P::MenuRowH,
     P::MenuPick,
@@ -167,6 +171,8 @@ const fn flag(key: &'static str, about: &'static str, standard: bool) -> Spec {
 const CORNER_OFFER: &[f32] = &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 16.0];
 const TEXT_OFFER: &[f32] = &[-2.0, -1.0, 0.0, 1.0, 2.0, 3.0];
 const ICON_OFFER: &[f32] = &[16.0, 20.0, 24.0];
+/// When a scroll bar shows (`scrollbar-show`, `sidebar-scrollbar-show`).
+const SHOW_WORDS: &[(&str, &str)] = &[("always", "Always"), ("using", "While you use them"), ("never", "Never")];
 const SEE_OFFER: &[f32] = &[0.0, 10.0, 25.0, 40.0, 50.0, 60.0, 75.0, 90.0, 100.0];
 
 /// Every setting, in [`P`]'s order.
@@ -205,6 +211,7 @@ pub const SPECS: [Spec; COUNT] = [
     words("filter-width", "how wide the search bar is: auto (by the window), narrow, normal or wide", &[("auto", "Automatic"), ("narrow", "Narrow"), ("normal", "Normal"), ("wide", "Wide")]),
     num("sidebar-icon-size", "the sidebar's icons, 12 to 32", 12.0, 32.0, 16.0, ICON_OFFER),
     num("sidebar-indent", "the space before the sidebar's icons, 4 to 40", 4.0, 40.0, 16.0, &[4.0, 8.0, 10.0, 12.0, 16.0, 20.0, 24.0, 28.0]),
+    words("sidebar-icons", "the sidebar's icons: simple (one-colour lines) or windows (Windows' own); a skin with older icons keeps those", &[("simple", "Simple"), ("windows", "Windows\u{2019} own")]),
     words("sidebar-headings", "the sidebar's headings (Quick access, This PC): shown, capitals or hidden", &[("shown", "Shown"), ("capitals", "CAPITALS"), ("hidden", "Hidden")]),
     num("drive-bar-height", "how thick the drives' usage bars are, 1 to 10", 1.0, 10.0, 3.0, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0]),
     words("drive-bars", "the drives' usage bars: always, full (only when nearly full) or never", &[("always", "Always"), ("full", "When nearly full"), ("never", "Never")]),
@@ -213,7 +220,8 @@ pub const SPECS: [Spec; COUNT] = [
     num("list-icon-size", "the file list's icons at the small size, 12 to 32", 12.0, 32.0, 16.0, ICON_OFFER),
     flag("folders-bold", "folders' names in bold: true or false", false),
     words("scrollbar-ends", "the scroll bars' ends: round or square", &[("round", "Round"), ("square", "Square")]),
-    words("scrollbar-show", "when the scroll bars show: always, using (while the mouse is over them or you scroll) or never", &[("always", "Always"), ("using", "While you use them"), ("never", "Never")]),
+    words("scrollbar-show", "when the file list's scroll bar shows: always, using (while the mouse is over it or you scroll) or never", SHOW_WORDS),
+    words("sidebar-scrollbar-show", "when the sidebar's scroll bar shows: always, using or never (as scrollbar-show if not set)", SHOW_WORDS),
     auto("scrollbar-gap", "the space beside the scroll bars, 0 to 8 (3 if not set)", 0.0, 8.0, &[0.0, 1.0, 2.0, 3.0, 4.0, 6.0]),
     num("menu-row-height", "how tall a row of Glint's menus is, 18 to 40", 18.0, 40.0, 22.0, &[20.0, 22.0, 24.0, 26.0, 28.0, 32.0]),
     words("menu-pick", "how a menu's picked row looks: accent, tint, or tint-line (a tint and a line)", &[("accent", "Accent colour"), ("tint", "Light tint"), ("tint-line", "Tint and line")]),
@@ -378,8 +386,10 @@ impl Parts {
         }
     }
 
-    /// Words setting `p`, as its place in the list.
+    /// Words setting `p`, as its place in the list. (The sidebar's scroll bar does as the file
+    /// list's until the skin says otherwise: skins from before it had its own set only that one.)
     pub fn word(&self, p: P) -> usize {
+        let p = if p == P::SideScrollShow && self.get(p).is_none() { P::ScrollShow } else { p };
         match (self.get(p), SPECS[p as usize].kind) {
             (Some(x), _) => x as usize,
             (None, Kind::Words { standard, .. }) => standard,
@@ -408,7 +418,6 @@ impl Parts {
     }
 
     /// What `p` is now as the skin writes it ("" for an Auto number that isn't set).
-    #[cfg(test)]
     pub fn written(&self, p: P) -> String {
         match SPECS[p as usize].kind {
             Kind::Num { auto: true, .. } if self.get(p).is_none() => String::new(),
@@ -463,13 +472,24 @@ impl Parts {
     pub fn square_scrollbars(&self) -> bool {
         self.word(P::ScrollEnds) == 1
     }
-    /// The scroll bars show only while they're used.
+    /// The file list's scroll bar shows only while it's used.
     pub fn scrollbars_while_used(&self) -> bool {
         self.word(P::ScrollShow) == 1
     }
-    /// The scroll bars never show (the mouse wheel still scrolls).
+    /// The file list's scroll bar never shows (the mouse wheel still scrolls).
     pub fn scrollbars_hidden(&self) -> bool {
         self.word(P::ScrollShow) == 2
+    }
+    /// The same two for the sidebar's.
+    pub fn sidebar_scrollbar_while_used(&self) -> bool {
+        self.word(P::SideScrollShow) == 1
+    }
+    pub fn sidebar_scrollbar_hidden(&self) -> bool {
+        self.word(P::SideScrollShow) == 2
+    }
+    /// The sidebar shows Windows' own icons rather than the simple ones (sideicons.rs).
+    pub fn windows_sidebar_icons(&self) -> bool {
+        self.word(P::SidebarIcons) == 1
     }
     pub fn menu_pick(&self) -> MenuPick {
         [MenuPick::Accent, MenuPick::Tint, MenuPick::TintLine][self.word(P::MenuPick).min(2)]
@@ -566,6 +586,8 @@ mod tests {
         assert_eq!(p.num(P::StatusH), 24.0);
         assert_eq!(p.num(P::HeaderH), 32.0);
         assert_eq!(p.num(P::SidebarW), 210.0);
+        // Dragged wider or narrower, the sidebar has the same limits (settings.rs).
+        assert!(matches!(SPECS[P::SidebarW as usize].kind, Kind::Num { min, max, .. } if (min, max) == crate::settings::SIDEBAR_WIDTHS));
         assert_eq!(p.get(P::Gap), None);
         assert_eq!(p.select_look(), SelectLook::Band);
         assert_eq!(p.select_line(), LineSide::Left);
@@ -600,6 +622,34 @@ mod tests {
         let mut notes = Vec::new();
         assert_eq!(read(&own, &HashMap::new(), &mut notes).num(P::TitleH), 40.0);
         assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    /// `scrollbar-show` alone speaks for the sidebar's scroll bar too, as before it had its own.
+    #[test]
+    fn the_sidebars_scroll_bar_follows_the_lists_until_it_is_set() {
+        let skin = |lines: &[(&str, &str)]| {
+            let own = lines.iter().map(|(k, v)| (k.to_string(), (v.to_string(), 1))).collect();
+            let mut notes = Vec::new();
+            let p = read(&own, &HashMap::new(), &mut notes);
+            assert!(notes.is_empty(), "{notes:?}");
+            p
+        };
+        let p = skin(&[]);
+        assert!(!p.scrollbars_hidden() && !p.sidebar_scrollbar_hidden() && !p.sidebar_scrollbar_while_used());
+        let p = skin(&[("scrollbar-show", "using")]);
+        assert!(p.scrollbars_while_used() && p.sidebar_scrollbar_while_used());
+        assert_eq!(p.label(P::SideScrollShow), "While you use them", "the Skins window shows what it does");
+        let p = skin(&[("scrollbar-show", "always"), ("sidebar-scrollbar-show", "never")]);
+        assert!(!p.scrollbars_hidden() && p.sidebar_scrollbar_hidden());
+        let p = skin(&[("scrollbar-show", "never"), ("sidebar-scrollbar-show", "always")]);
+        assert!(p.scrollbars_hidden() && !p.sidebar_scrollbar_hidden() && !p.sidebar_scrollbar_while_used());
+    }
+
+    #[test]
+    fn the_sidebars_icons_are_simple_unless_a_skin_says_otherwise() {
+        assert!(!Parts::default().windows_sidebar_icons());
+        let own = [("sidebar-icons".to_string(), ("windows".to_string(), 1))].into();
+        assert!(read(&own, &HashMap::new(), &mut Vec::new()).windows_sidebar_icons());
     }
 
     #[test]

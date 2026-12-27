@@ -247,6 +247,9 @@ pub struct Tags {
     /// Changes made here that aren't in the file yet. Normally none: a change is written at once,
     /// and one that couldn't be is tried again with the next one.
     pending: Vec<Change>,
+    /// The colours at least one item has, a bit each (`in_use`): kept with every change, so asking
+    /// costs nothing however many items are tagged.
+    used: u8,
     /// Why the last write didn't work, put in the error log once (until a write works again).
     problem: Option<String>,
 }
@@ -267,8 +270,19 @@ impl Tags {
     pub fn at(file: PathBuf) -> Tags {
         let mut tags = Tags { file: Some(file), ..Default::default() };
         tags.refresh();
-        publish(&tags.map);
+        tags.map_changed();
         tags
+    }
+
+    /// The colours in use, in the menu's order (the sidebar shows a row for each).
+    pub fn in_use(&self) -> impl Iterator<Item = Tag> + '_ {
+        Tag::ALL.into_iter().filter(|t| self.used & t.bit() != 0)
+    }
+
+    /// The tags aren't what they were: the search bar's copy and the colours in use follow.
+    fn map_changed(&mut self) {
+        self.used = self.map.values().fold(0, |bits, t| bits | t.tag.bit());
+        publish(&self.map);
     }
 
     /// The tag of the item at `path`.
@@ -369,7 +383,7 @@ impl Tags {
         }
         let changed = !Arc::ptr_eq(&before, &self.map) && *before != *self.map;
         if changed {
-            publish(&self.map);
+            self.map_changed();
         }
         changed
     }
@@ -384,7 +398,7 @@ impl Tags {
         }
         self.pending.push(change);
         self.save();
-        publish(&self.map);
+        self.map_changed();
         true
     }
 
@@ -875,7 +889,7 @@ fn luminance(c: Color) -> f32 {
 }
 
 /// How much two colours stand apart, 1 (not at all) to 21 (black and white), as the W3C measures it.
-fn contrast(a: Color, b: Color) -> f32 {
+pub fn contrast(a: Color, b: Color) -> f32 {
     let (x, y) = (luminance(a), luminance(b));
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
@@ -889,6 +903,24 @@ pub fn map_of(items: &[(&str, Tag)]) -> Arc<Map> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sidebar's rows: a colour is there while something has it, in the menu's order.
+    #[test]
+    fn the_colours_in_use_follow_the_tags() {
+        let mut tags = Tags::default();
+        let used = |t: &Tags| t.in_use().collect::<Vec<_>>();
+        assert!(used(&tags).is_empty());
+        let (a, b) = ("C:\\a".to_string(), "C:\\b".to_string());
+        tags.set(&[a.clone()], Some(Tag::Blue));
+        tags.set(&[b.clone()], Some(Tag::Red));
+        assert_eq!(used(&tags), vec![Tag::Red, Tag::Blue]);
+        tags.set(&[a], Some(Tag::Red));
+        assert_eq!(used(&tags), vec![Tag::Red]);
+        assert!(tags.deleted(&[b]));
+        assert_eq!(used(&tags), vec![Tag::Red], "the other one still has it");
+        tags.set(&["C:\\a".to_string()], None);
+        assert!(used(&tags).is_empty());
+    }
 
     /// "keep me.txt" was tagged, sent to the Recycle Bin, and Glint restarted (BINNED is empty):
     /// it's in the bin, so its line stays for when it comes back.

@@ -578,6 +578,8 @@ enum Loaded {
     Reached { tab_id: u64, folder: Folder },
     /// The drive list; the number tells reads apart, so one that finishes late can't undo a newer one.
     Drives(u64, Vec<Drive>),
+    /// The cloud and Linux folders found (extraplaces.rs).
+    Extras(Vec<crate::extraplaces::Extra>),
     /// A file job (copy, delete, rename...) finished; see app/files.rs.
     FileOp { after: files::AfterJob, outcome: Outcome },
     /// More results of a tab's subfolder search (search.rs).
@@ -640,6 +642,10 @@ pub struct AppState {
     closed: Vec<ClosedTab>,
     /// All drives (for This PC, the sidebar and drive names in paths). Filled shortly after start.
     pub drives: Vec<Drive>,
+    /// The cloud and Linux folders (the sidebar's "Cloud and Linux"), looked for in the background
+    /// at start and on refresh; `extras_asked`: a look is under way.
+    pub extras: Vec<crate::extraplaces::Extra>,
+    extras_asked: bool,
     pub icons: Icons,
     /// Watches for the folders open in the active tab's tree view (app/tree.rs).
     branch_watch: Vec<tree::BranchWatch>,
@@ -778,6 +784,8 @@ impl AppState {
             settings_tab: false,
             closed: Vec::new(),
             drives: Vec::new(),
+            extras: Vec::new(),
+            extras_asked: false,
             icons: Icons::new(),
             branch_watch: Vec::new(),
             startup_ms: None,
@@ -810,6 +818,7 @@ impl AppState {
             tags: crate::tags::Tags::open(),
         };
         app.refresh_drives();
+        app.refresh_extras();
         for saved in tabs {
             let mut tab = app.make_tab(saved.path.clone());
             tab.sort = settings::sort_key(saved.sort_column);
@@ -865,6 +874,8 @@ impl AppState {
             settings_tab: false,
             closed: Vec::new(),
             drives: Vec::new(),
+            extras: Vec::new(),
+            extras_asked: false,
             icons: Icons::new(),
             branch_watch: Vec::new(),
             startup_ms: None,
@@ -1542,6 +1553,7 @@ impl AppState {
         }
         self.start_load(self.active);
         self.refresh_drives();
+        self.refresh_extras();
     }
 
     fn open_tab(&mut self, path: String) {
@@ -1728,6 +1740,19 @@ impl AppState {
         });
     }
 
+    /// Looks for the cloud and Linux folders again (one look at a time: it can take a while).
+    fn refresh_extras(&mut self) {
+        if self.extras_asked {
+            return;
+        }
+        let (tx, hwnd) = (self.tx.clone(), self.hwnd.clone());
+        self.extras_asked = shell::background("cloud and Linux folders", move || {
+            if tx.send(Loaded::Extras(crate::extraplaces::find_extras())).is_ok() {
+                wake(&hwnd);
+            }
+        });
+    }
+
     /// Takes in finished background work. Returns true if anything visible changed.
     pub fn receive(&mut self) -> bool {
         let mut changed = false;
@@ -1738,6 +1763,11 @@ impl AppState {
                     changed = true;
                 }
                 Loaded::DiskProgress => changed = true,
+                Loaded::Extras(found) => {
+                    self.extras_asked = false;
+                    self.extras = found;
+                    changed = true;
+                }
                 Loaded::Drives(asked, d) => {
                     if asked < self.drives_shown {
                         continue; // an older read that took longer than a newer one

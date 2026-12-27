@@ -56,7 +56,8 @@ All code is in `src/`.
 | `toolbar.rs` | Sidebar switch, back / forward / up / refresh, the path, the search bar, and the SORT, VIEW and SETTINGS buttons. |
 | `commandbox.rs` | The command box (Ctrl+U): actions with their shortcuts, Go to a path, search here, and select by pattern. |
 | `pathbar.rs` | The clickable path, plus the shared box shapes (slanted, straight, rounded). |
-| `sidebar.rs` | Quick access, Pinned and This PC (drives with usage bars), their menus and drop targets. |
+| `sidebar.rs` | Quick access, Pinned, This PC (drives with usage bars, Network), Cloud and Linux, Tags, and the Recycle Bin and Settings at the bottom; folding, menus and drop targets. |
+| `sideicons.rs` | The sidebar's simple one-colour icons, drawn with lines. |
 | `home.rs` | Home's page, laid out like File Explorer's: Quick access tiles, then Recent and Favorites. |
 | `recent.rs` | Home's items: your folders, pinned folders, files opened lately, and favorites. |
 | `extraplaces.rs` | Network, a computer's shared folders, a colour tag's page, and finding the OneDrive, other cloud and Linux folders. |
@@ -78,7 +79,7 @@ All code is in `src/`.
 | `icons.rs` | File, drive and Recycle Bin icons, type names, and which extensions Windows knows. |
 | `app.rs` | The state: tabs, history, listings, selection, sorting, the filter and subfolder search, navigation, background reads and the folder watch. |
 | `app/files.rs` | File commands: copy, cut, paste, delete, rename, new folder and text file. |
-| `app/places.rs` | Pinned folders and the Quick access places shown in the sidebar. |
+| `app/places.rs` | Pinned folders, the Quick access places shown in the sidebar, and its folded headings. |
 | `app/bin.rs` | The Recycle Bin's commands and its watch. |
 | `app/dropping.rs` | Files dropped onto Glint: copy, move, shortcuts, delete, pin. |
 | `app/life.rs` | Hiding in the background, coming back, and folders sent from outside. |

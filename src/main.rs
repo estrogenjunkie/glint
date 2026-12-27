@@ -110,6 +110,7 @@ mod sortrecipe;
 mod sortwin;
 mod rightpane;
 mod sidebar;
+mod sideicons;
 mod status;
 mod tags;
 mod textbox;

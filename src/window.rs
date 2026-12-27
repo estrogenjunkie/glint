@@ -127,6 +127,8 @@ const FAST_RETRIES: u32 = 3;
 const RETRY_MS: u32 = 500;
 /// Split view: the strip with each half's folder name (DIPs).
 const SPLIT_STRIP_H: f32 = 24.0;
+/// The sidebar's edge can be grabbed over at least this many DIPs, however thin the gap is.
+const EDGE_GRAB: f32 = 5.0;
 /// The timer that saves the settings a moment after something worth remembering changed (a tab,
 /// a choice, the window's place), so a burst of changes is one write.
 const SAVE_TIMER: usize = 4;
@@ -239,6 +241,12 @@ pub struct Window {
     split_area: Rect,
     /// The line between the halves is being dragged.
     split_drag: bool,
+    /// The gap right of the sidebar, dragged to make it wider or narrower (empty while it's hidden);
+    /// `sidebar_drag`: being dragged (where the mouse went down, the sidebar's width then).
+    sidebar_edge: Rect,
+    sidebar_drag: Option<(f32, f32)>,
+    /// The mouse is over it: a line shows it can be dragged.
+    edge_hover: bool,
     status: StatusBar,
     /// Shows `app.question` ("Delete permanently?"); while one is open it gets all input.
     ask: AskBox,
@@ -412,6 +420,9 @@ pub fn create(app: AppState, options: Options) -> Result<HWND> {
             split_divider: Rect::default(),
             split_area: Rect::default(),
             split_drag: false,
+            sidebar_edge: Rect::default(),
+            sidebar_drag: None,
+            edge_hover: false,
             status: StatusBar::default(),
             ask: AskBox::default(),
             form: Default::default(),
@@ -1310,14 +1321,14 @@ impl Window {
         Self::PARTS.into_iter().find(|&part| rect(part).contains(p))
     }
 
-    /// How far the sidebar reaches into the gap before the file list. With the skin's scroll bars set
+    /// How far the sidebar reaches into the gap before the file list. With the sidebar's scroll bar set
     /// to never, a plain sidebar in the window's own colour keeps no strip there: its rows run right
     /// up to the file list, and long names are cut just before it. Otherwise 0 (a sidebar with its
     /// own colour or panels keeps the gap that parts it from the list).
     fn sidebar_reach(&self, gap: f32) -> f32 {
         let theme = &self.app.theme;
         let flush = self.app.settings.show_sidebar
-            && theme.parts.scrollbars_hidden()
+            && theme.parts.sidebar_scrollbar_hidden()
             && theme.sidebar_style != crate::theme::SidebarStyle::Panels
             && theme.sidebar_paint == theme.window_paint;
         if flush { gap } else { 0.0 }
@@ -1338,7 +1349,7 @@ impl Window {
         let body_h = (b + h - status_h - body_y).max(0.0);
         crate::settingswin::main_bars(title_h + toolbar_h, if self.app.settings.show_status_bar { status_h } else { 0.0 });
         // Ctrl+B hides the sidebar ("ShowSidebar"): the list then takes its room.
-        let sidebar_w = if self.app.settings.show_sidebar { self.app.theme.sidebar_w() } else { 0.0 };
+        let sidebar_w = if self.app.settings.show_sidebar { crate::sidebar::width(&self.app, w - 2.0 * gap) } else { 0.0 };
         // The details panel or the Space preview takes its width from the list's room, with the
         // same gap before it as between the other panels (rightpane.rs; 0 when neither shows).
         let room = (w - sidebar_w - 2.0 * gap).max(0.0);
@@ -1346,6 +1357,14 @@ impl Window {
         let list_w = if pane > 0.0 { room - pane - gap } else { room };
         let list = Rect::new(b + sidebar_w + gap, body_y, list_w, body_h);
         let side = if pane > 0.0 { Rect::new(list.right(), body_y, gap + pane, body_h) } else { Rect::default() };
+        // The sidebar's edge: the gap, from where its rows and scroll bar end. A gap too thin to
+        // grab takes the list's first few DIPs too, where only the space before the icons is.
+        self.sidebar_edge = if self.app.settings.show_sidebar {
+            let x = b + sidebar_w + self.sidebar_reach(gap);
+            Rect::new(x, body_y, (list.x - x).max(EDGE_GRAB), body_h)
+        } else {
+            Rect::default()
+        };
         // Split view: two halves (the left one as wide as dragged), the gap between them, and a
         // strip with its folder's name over each (the half Glint works in on its side).
         let split_gap = gap.max(4.0);
@@ -1559,6 +1578,22 @@ impl Window {
         // (With the shortcut as it is now: it may have been changed.)
         let keys = KeyMap::of_settings(&self.app.settings).text(Action::Sidebar);
         self.app.say(&shown_or_hidden("Sidebar", show, &keys));
+    }
+
+    /// The sidebar's right edge dragged to `x`: as wide as that, leaving the file list (and the
+    /// details panel or preview, if one shows) its room. `from`: where the drag began and the width then.
+    fn drag_sidebar(&mut self, x: f32, from: (f32, f32)) {
+        let b = frame::classic_border(&self.app.theme, self.maximized);
+        let room = self.size.0 - 2.0 * b - 2.0 * self.app.theme.gap() - self.side.least_room();
+        let w = crate::sidebar::fit_width(from.1 + x - from.0, room).round();
+        // (A click that hardly moved leaves the width the skin's.)
+        let now = self.app.settings.sidebar_own_width;
+        if (now == 0.0 && (x - from.0).abs() < 2.0) || now == w {
+            return;
+        }
+        self.app.settings.sidebar_own_width = w;
+        self.layout();
+        self.invalidate();
     }
 
     /// Shows or hides the details panel (Alt+P, the Settings window).
@@ -2222,6 +2257,7 @@ impl Window {
         marks.mark("theme and ticks");
         let shown = self.renderer.begin() && {
             marks.mark("begin (render target)");
+            let (dragging_edge, edge_hover) = (self.sidebar_drag.is_some(), self.edge_hover);
             let Window { renderer, app, titlebar, toolbar, sidebar, list, list2, split_strips, split_area, status, side, ask, form, queue, palette, hwnd, size: client, maximized, .. } = self;
             // (7's panes are parted by thin pale lines: all that shows of the window there.)
             let seven = app.theme.era == crate::theme::Era::Win7;
@@ -2314,6 +2350,13 @@ impl Window {
             side.paint(renderer, &app.theme, app, &ctx);
             if round > 0.0 && pane.w > 0.0 {
                 renderer.pop_round_clip();
+            }
+            // The sidebar's edge, under the mouse or dragged: a line down the gap (as rightpane.rs's).
+            if app.settings.show_sidebar && (dragging_edge || edge_hover) {
+                let gap = app.theme.gap();
+                let w = if dragging_edge { 2.0 } else { 1.0 };
+                let line = Rect::new(renderer.snap(split_area.x - gap / 2.0 - w / 2.0), split_area.y, w, split_area.h);
+                renderer.fill_rect(line, if dragging_edge { app.theme.accent } else { app.theme.scroll_thumb_hover });
             }
             // The copy queue's list: over the bottom right of the files (in split view, of both).
             let files = match app.split_index() {
@@ -2510,6 +2553,15 @@ impl Window {
             }
             return;
         }
+        if let Some(from) = self.sidebar_drag {
+            self.drag_sidebar(p.x, from);
+            return;
+        }
+        let over = self.over_sidebar_edge(p);
+        if over != self.edge_hover {
+            self.edge_hover = over;
+            self.invalidate();
+        }
         if self.app.question.is_some() && self.capture.is_none() {
             if !self.question_shown() {
                 return;
@@ -2552,9 +2604,22 @@ impl Window {
         }
     }
 
+    /// Whether the mouse at `p` would take the sidebar's edge (nothing lies over it there).
+    fn over_sidebar_edge(&self, p: Point) -> bool {
+        self.sidebar_edge.contains(p)
+            && self.capture.is_none()
+            && self.app.question.is_none()
+            && self.app.form.is_none()
+            && !self.palette.is_open()
+            && !self.queue.contains(p)
+    }
+
     fn mouse_leave(&mut self) {
         if self.capture.is_some() {
             return;
+        }
+        if std::mem::take(&mut self.edge_hover) {
+            self.invalidate();
         }
         if let Some(old) = self.hover.take() {
             let ctx = self.ctx();
@@ -2595,6 +2660,21 @@ impl Window {
                 self.queue.click(p);
                 self.invalidate();
             }
+            return;
+        }
+        if button == MouseButton::Left && self.over_sidebar_edge(p) {
+            // The sidebar's edge: drag it to change its width; a double-click goes back to the skin's.
+            if double {
+                self.app.settings.sidebar_own_width = 0.0;
+                self.layout();
+            } else {
+                self.sidebar_drag = Some((p.x, self.sidebar.rect().w - self.sidebar_reach(self.app.theme.gap())));
+                // SAFETY: capturing the mouse for our own window.
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+            }
+            self.invalidate();
             return;
         }
         if self.app.split_index().is_some() && button == MouseButton::Left {
@@ -2650,8 +2730,11 @@ impl Window {
 
     fn mouse_up(&mut self, p: Point, button: MouseButton) {
         self.last_mouse = p;
-        if self.split_drag {
+        if self.split_drag || self.sidebar_drag.is_some() {
             self.split_drag = false;
+            if self.sidebar_drag.take().is_some() {
+                self.invalidate();
+            }
             // SAFETY: releasing our own capture.
             unsafe {
                 let _ = ReleaseCapture();
@@ -2719,6 +2802,9 @@ impl Window {
 
     fn cursor(&self, p: Point) -> CursorKind {
         if self.split_drag || (self.capture.is_none() && self.app.split_index().is_some() && self.split_divider.contains(p)) {
+            return CursorKind::SizeWE;
+        }
+        if self.sidebar_drag.is_some() || self.over_sidebar_edge(p) {
             return CursorKind::SizeWE;
         }
         if self.capture.is_none() && self.palette.contains(p) {
@@ -3024,8 +3110,8 @@ impl Window {
             }
             WM_CAPTURECHANGED => {
                 // Someone else took the mouse (a menu, Alt+Tab): finish any drag (the split view's
-                // divider too).
-                if self.capture.is_some() || self.split_drag {
+                // divider and the sidebar's edge too).
+                if self.capture.is_some() || self.split_drag || self.sidebar_drag.is_some() {
                     let p = self.last_mouse;
                     self.mouse_up(p, MouseButton::Left);
                 }

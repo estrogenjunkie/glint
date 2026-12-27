@@ -1,7 +1,7 @@
 //! The sidebar's places as the app keeps them: folders pinned to the sidebar (Ctrl+D, "Pin to
 //! sidebar", or dropped on "Pinned") with the names given to them, and the Quick access places
-//! taken out of the sidebar. All of it lives in the settings ("Pinned", "PinNames",
-//! "HiddenPlaces"), so the window saves it a moment after a change.
+//! taken out of the sidebar, and the headings folded there. All of it lives in the settings ("Pinned", "PinNames",
+//! "HiddenPlaces", "FoldedHeadings"), so the window saves it a moment after a change.
 
 use super::AppState;
 use crate::fileops::same_path;
@@ -98,6 +98,21 @@ impl AppState {
         self.settings.hidden_places.retain(|h| h != id);
         if hidden {
             self.settings.hidden_places.push(id.to_string());
+        }
+    }
+
+    /// Whether one of the sidebar's headings (by its id: "quick", "pinned", "pc", "cloud", "tags") is
+    /// folded: only the heading shows.
+    pub fn is_heading_folded(&self, id: &str) -> bool {
+        self.settings.folded_headings.iter().any(|h| h == id)
+    }
+
+    /// A click on a heading: folds it, or unfolds it.
+    pub fn toggle_heading(&mut self, id: &str) {
+        if self.is_heading_folded(id) {
+            self.settings.folded_headings.retain(|h| h != id);
+        } else {
+            self.settings.folded_headings.push(id.to_string());
         }
     }
 
@@ -252,6 +267,17 @@ mod tests {
         assert!(a.settings.pin_names.is_empty(), "its name goes with it");
         a.rename_pin("C:\\Elsewhere", "Nope");
         assert!(a.settings.pin_names.is_empty(), "only pinned folders get names");
+    }
+
+    #[test]
+    fn headings_fold_and_unfold() {
+        let mut a = app();
+        assert!(!a.is_heading_folded("pinned"));
+        a.toggle_heading("pinned");
+        a.toggle_heading("pc");
+        assert_eq!(a.settings.folded_headings, vec!["pinned", "pc"]);
+        a.toggle_heading("pinned");
+        assert!(!a.is_heading_folded("pinned") && a.is_heading_folded("pc"));
     }
 
     #[test]

@@ -646,6 +646,7 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
                 (Ctl::SidebarRow, "Sidebar row height", ""),
                 part(P::SidebarText, "Sidebar text size"),
                 part(P::SidebarIcon, "Sidebar icon size"),
+                (Ctl::Part(P::SidebarIcons), "Sidebar icons", "Older icon sets keep their own"),
                 part(P::SidebarIndent, "Indent"),
                 part(P::SidebarHeadings, "Headings"),
                 part(P::DriveBars, "Drive bars"),
@@ -701,7 +702,8 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
             "Scroll bars",
             vec![
                 (Ctl::ScrollWidth, "Scroll bar width", ""),
-                part(P::ScrollShow, "When scroll bars show"),
+                part(P::ScrollShow, "File list scroll bar"),
+                part(P::SideScrollShow, "Sidebar scroll bar"),
                 part(P::ScrollEnds, "Scroll bar ends"),
                 part(P::ScrollGap, "Space from the edge"),
                 (Ctl::Grip, "Show grip lines", ""),
@@ -5140,8 +5142,18 @@ impl SkinWindow {
                 },
             },
             Ctl::Part(q) => {
+                use crate::parts::P;
                 let key = crate::parts::SPECS[q as usize].key;
+                // A width picked here shows at once, also over one the person dragged the sidebar to.
+                if q == P::SidebarW {
+                    app.settings.sidebar_own_width = 0.0;
+                }
                 match crate::parts::choices(q).into_iter().nth(n) {
+                    // The sidebar's scroll bar still goes by the file list's: it stays as it is,
+                    // only the file list's changes.
+                    Some((_, Some(word))) if q == P::ScrollShow && t.parts.get(P::SideScrollShow).is_none() => {
+                        vec![(key, word), (crate::parts::SPECS[P::SideScrollShow as usize].key, t.parts.written(P::SideScrollShow))]
+                    }
                     Some((_, Some(word))) => vec![(key, word)],
                     // Auto: the skin's line goes.
                     Some((_, None)) => return self.change_text(app, |text| skin::without_value(text, key)),
@@ -6106,7 +6118,9 @@ fn row_found(card: &str, ctl: Ctl, title: &str, _note: &str, typed: &str) -> boo
 }
 
 /// Rows renamed short (2026-12-17): their old names still find them.
-const OLD_NAMES: [(&str, &str); 10] = [
+const OLD_NAMES: [(&str, &str); 12] = [
+    ("File list scroll bar", "When scroll bars show"),
+    ("Sidebar scroll bar", "When scroll bars show"),
     ("Text size", "Text size, whole window"),
     ("Path separator", "Sign between folders in the path"),
     ("Current folder", "Current folder in the path"),

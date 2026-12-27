@@ -1,13 +1,16 @@
-//! The sidebar on the left: "Quick access" (Home, Desktop, Documents, Downloads, Pictures, Music,
-//! Videos and the Recycle Bin), "Pinned" (folders you pinned) and "This PC" (the drives, each with a
-//! thin red bar showing how full it is).
+//! The sidebar on the left: "Quick access" (Home, Desktop, Documents, Downloads, Pictures, Music and
+//! Videos), "Pinned" (folders you pinned), "This PC" (the drives, each with a thin red bar showing
+//! how full it is, and Network), "Cloud and Linux" (OneDrive, Ubuntu...: only on a PC that has them)
+//! and "Tags" (a row for each colour in use). The Recycle Bin and Settings sit below a thin line at
+//! the bottom and never scroll away.
 //!
 //! What it does: hover highlights; the place you're in is marked (or the closest place that holds
 //! it: Documents while you're in Documents\Projects, like Explorer); click goes there, middle-click
-//! opens it in a new tab, right-click gives a menu; clicking the "This PC" heading shows all
-//! drives; smooth wheel scrolling and a thin scrollbar when it doesn't fit.
+//! opens it in a new tab, right-click gives a menu; clicking a heading folds its group (the arrow
+//! that says so shows only under the mouse), except on the words "This PC", which show all drives;
+//! smooth wheel scrolling and a thin scrollbar when it doesn't fit.
 //!
-//! A skin with `sidebar-style: panels` puts each of the three groups in a rounded panel of its own,
+//! A skin with `sidebar-style: panels` puts each group in a rounded panel of its own,
 //! its heading in a header bar along the panel's top, the place you're in a rounded bar.
 //!
 //! Quick access places can be taken out (right-click > Remove from Quick access) and brought back
@@ -16,7 +19,12 @@
 //! down (also by dragging) and unpinned. Quick access places can be dragged into a new order too.
 //! All of it is kept in the settings (app/places.rs).
 //!
-//! Icons: each place's real Windows icon is looked up on a background thread - asking a sleeping
+//! How wide it is: as the skin says, or as the person dragged its right edge ([`width`]; window.rs
+//! has the mouse there, as the edge is the gap beside the sidebar).
+//!
+//! Icons: simple one-colour ones (sideicons.rs), unless the skin asks for Windows' own
+//! (`sidebar-icons: windows`) or has an older Windows' (`icons`).
+//! Each place's real Windows icon is looked up on a background thread - asking a sleeping
 //! DVD drive or a lost network drive for its icon can take seconds, and the window must never wait
 //! for that. The icons go into the shared icon cache when they arrive (so This PC in the file list
 //! gets the drive icons for free); until then a folder shows the plain folder icon and a drive a
@@ -39,23 +47,36 @@ use crate::folder::Drive;
 use crate::icons::{self, IconId, Icons, LoadedIcon};
 use crate::parts::{DriveBars, Headings, P};
 use crate::recent;
-use crate::settings::HomePage;
+use crate::settings::{HomePage, SIDEBAR_WIDTHS};
 use crate::recycle;
 use crate::list::{paint_scrollbar, ThumbState};
 use crate::render::{Renderer, TextStyle};
 use crate::shell::{self, ComGuard, KnownFolder};
 use crate::textbox::{TextBox, TextEvent, TextEventKind};
 use crate::eraicons::{self, Role};
+use crate::extraplaces;
+use crate::sideicons::{self, Glyph};
+use crate::tags::{self, Tag};
 use crate::theme::{size, Color, IconSet, SidebarStyle, Theme};
 use crate::ui::{Anim, Command, Component, Ctx, DropTarget, Effect, Menu, MenuItem, MouseButton, MouseEvent, Point, Rect};
 
 /// A heading's height: the same as the file list's column titles, so "Quick access" and "Name"
 /// sit on one line.
 const HEADING_H: f32 = size::HEADER_H;
-/// Extra room above the "Pinned" and "This PC" headings, between the groups.
+/// Extra room above every heading but the first, between the groups.
 const GROUP_GAP: f32 = 6.0;
 /// Room after the last row, so it doesn't touch the status bar when scrolled to the end.
 const BOTTOM_PAD: f32 = 6.0;
+/// The bottom block (Recycle Bin, Settings): the line over it, and the room above and below its rows.
+const FIXED_LINE: f32 = 1.0;
+const FIXED_PAD: f32 = 4.0;
+/// A heading's arrow: how far its middle is from the row's right end.
+const ARROW_IN: f32 = 16.0;
+/// How far past the words "This PC" a click still shows all drives rather than folding.
+const WORDS_PAD: f32 = 6.0;
+/// An icon that stands out from what's behind it less than this (see `tags::contrast`) is drawn in
+/// the colour of the name beside it.
+const FAINT_BELOW: f32 = 1.6;
 /// Where icons and headings start, from the sidebar's left edge (the red selection edge sits before it).
 const PAD_LEFT: f32 = 16.0;
 /// Between an icon and its name.
@@ -82,6 +103,8 @@ const PANEL_PAD: f32 = 4.0;
 const PANEL_ROW_PAD: f32 = 8.0;
 const PANEL_DRIVE_EXTRA: f32 = 6.0;
 const PANEL_BAR_H: f32 = 7.0;
+/// Where a panel's title starts in its header bar.
+const PANEL_TITLE_IN: f32 = 10.0;
 /// How long a wheel scroll glides, in seconds (the same as the file list).
 const SCROLL_TIME: f64 = 0.12;
 /// How far into the glide the first frame starts, so a wheel notch answers at once.
@@ -96,7 +119,7 @@ pub const TIP_TIMER: usize = 14;
 /// The pinned folders' name box (text boxes 500-599 belong to the sidebar).
 const PIN_NAME_BOX: u16 = 500;
 
-/// The Recycle Bin's id among the Quick access places ("HiddenPlaces").
+/// The Recycle Bin's id among the places that can be hidden ("HiddenPlaces").
 const BIN_ID: &str = "recycle";
 
 const MENU_PLACE: u32 = 1;
@@ -125,8 +148,10 @@ enum Item {
     QuickHeading,
     /// One of the user's folders: an index into `Sidebar::known`.
     Known(usize),
-    /// The Recycle Bin, in Quick access.
+    /// The Recycle Bin, in the bottom block.
     Bin,
+    /// "Settings", under it.
+    Settings,
     /// "Right-click to bring items back", when every Quick access place was removed.
     QuickHint,
     /// "Pinned" (a title; folders dropped on it are pinned).
@@ -135,13 +160,43 @@ enum Item {
     Pin(usize),
     /// "Ctrl+D or drop folders here" (with Pin to sidebar's keys now), while nothing is pinned.
     PinHint,
-    /// "This PC": clicking it shows all drives.
+    /// "This PC": clicking the words shows all drives.
     PcHeading,
     /// A drive: an index into `app.drives`.
     Drive(usize),
+    /// "Network", after the drives.
+    Network,
+    /// "Cloud and Linux" (only when there are any).
+    CloudHeading,
+    /// A cloud or Linux folder: an index into `app.extras`.
+    Extra(usize),
+    /// "Tags" (only while something is tagged).
+    TagsHeading,
+    /// A colour in use: its row shows everything tagged with it.
+    Tagged(Tag),
 }
 
-/// A line of the sidebar and where it sits, measured from the top of the (unscrolled) content.
+impl Item {
+    /// A heading's id in the settings ("FoldedHeadings") and its title; None for the other lines.
+    fn heading(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Item::QuickHeading => Some(("quick", "Quick access")),
+            Item::PinnedHeading => Some(("pinned", "Pinned")),
+            Item::PcHeading => Some(("pc", "This PC")),
+            Item::CloudHeading => Some(("cloud", "Cloud and Linux")),
+            Item::TagsHeading => Some(("tags", "Tags")),
+            _ => None,
+        }
+    }
+
+    /// Whether it's in the block at the bottom, which doesn't scroll.
+    fn fixed(self) -> bool {
+        matches!(self, Item::Bin | Item::Settings)
+    }
+}
+
+/// A line of the sidebar and where it sits, measured from the top of the (unscrolled) content - or,
+/// in the bottom block, from the sidebar's top.
 #[derive(Clone, Copy, Debug)]
 struct Placed {
     item: Item,
@@ -163,7 +218,7 @@ struct MenuFor {
 #[derive(Clone, Debug)]
 struct PinPress {
     path: String,
-    /// A Quick access place (its id: "documents", "recycle"...), not a pinned folder.
+    /// A Quick access place (its id: "documents", "music"...), not a pinned folder.
     quick: Option<String>,
     /// Where the button went down (window DIPs).
     at: Point,
@@ -186,12 +241,17 @@ pub struct Sidebar {
     /// The lines, rebuilt from `known`, the settings and `app.drives` before each use (a few dozen at
     /// most, so it's free).
     items: Vec<Placed>,
-    /// Height of all lines together.
+    /// Height of all the lines that scroll.
     content_h: f32,
+    /// Height of the bottom block, its line included.
+    fixed_h: f32,
     /// Where the mouse is (None when it's elsewhere).
     mouse: Option<Point>,
     /// The line under the mouse when we last looked (to repaint only when it changes).
     hover: Option<usize>,
+    /// How wide the words "This PC" were when last drawn, and whether the mouse was over them.
+    pc_words: f32,
+    over_words: bool,
     /// Whether the mouse was over the scrollbar when we last looked.
     over_track: bool,
     /// Scrolled this far down, in DIPs.
@@ -235,9 +295,9 @@ pub struct Sidebar {
     panel_bar_h: f32,
     drive_bars: DriveBars,
     text: f32,
-    /// The skin's `scrollbar-show: using` (see `list::bar_in_use`).
+    /// The skin's `sidebar-scrollbar-show: using` (see `list::bar_in_use`).
     bars_while_used: bool,
-    /// The skin's `scrollbar-show: never`.
+    /// The skin's `sidebar-scrollbar-show: never`.
     bars_hidden: bool,
     /// A whole name over a cut one (as in the list): whether it shows for the line under the mouse,
     /// and, from the last frame, that line's whole name and where its cut name is.
@@ -270,8 +330,11 @@ impl Sidebar {
             known,
             items: Vec::new(),
             content_h: 0.0,
+            fixed_h: 0.0,
             mouse: None,
             hover: None,
+            pc_words: 60.0,
+            over_words: false,
             over_track: false,
             scroll: 0.0,
             anim: Anim::default(),
@@ -307,19 +370,19 @@ impl Sidebar {
         }
     }
 
-    /// The Quick access places in their order, as (id, name, path): the user's folders (by their
-    /// ids: "home", "desktop"...) and the Recycle Bin.
+    /// The places that can be hidden, as (id, name, path): the user's folders (by their ids: "home",
+    /// "desktop"...) and the Recycle Bin, last.
     fn quick_places(&self) -> Vec<(String, &str, &str)> {
         let mut all: Vec<(String, &str, &str)> = self.known.iter().map(|k| (k.name.to_lowercase(), k.name, k.path.as_str())).collect();
         all.push((BIN_ID.to_string(), recycle::NAME, recycle::LOCATION));
         all
     }
 
-    /// A Quick access place's id ("home", "documents"..., "recycle").
+    /// A Quick access place's id ("home", "documents"...).
     fn quick_id(&self, item: Item) -> String {
         match item {
             Item::Known(i) => self.known.get(i).map(|k| k.name.to_lowercase()).unwrap_or_default(),
-            _ => BIN_ID.to_string(),
+            _ => String::new(),
         }
     }
 
@@ -327,7 +390,6 @@ impl Sidebar {
     /// dragged keep Glint's own order, after the dragged ones.
     fn quick_order(&self, app: &AppState) -> Vec<Item> {
         let mut all: Vec<Item> = (0..self.known.len()).map(Item::Known).collect();
-        all.push(Item::Bin);
         all.sort_by_key(|&item| app.place_rank(&self.quick_id(item)));
         all
     }
@@ -347,8 +409,8 @@ impl Sidebar {
         self.panel_bar_h = parts.get(P::DriveBarH).unwrap_or(PANEL_BAR_H);
         self.drive_bars = parts.drive_bars();
         self.text = parts.num(P::SidebarText);
-        self.bars_while_used = parts.scrollbars_while_used();
-        self.bars_hidden = parts.scrollbars_hidden();
+        self.bars_while_used = parts.sidebar_scrollbar_while_used();
+        self.bars_hidden = parts.sidebar_scrollbar_hidden();
         // Above the first heading, after a heading, between the groups, and after the last line.
         let (top, heading_h, first, between, end) = if self.panels {
             (PANEL_MARGIN, PANEL_HEADER_H, PANEL_PAD, PANEL_PAD + PANEL_MARGIN, PANEL_PAD + PANEL_MARGIN)
@@ -367,61 +429,121 @@ impl Sidebar {
             self.row_h.max(self.drive_text_h() + 1.0 + self.drive_bar_h + BAR_BOTTOM)
         };
         let row_h = self.row_h;
-        self.items.clear();
         let mut y = 0.0;
         let mut push = |items: &mut Vec<Placed>, item: Item, gap: f32, h: f32| {
             items.push(Placed { item, top: y + gap, h });
             y += gap + h;
         };
-        push(&mut self.items, Item::QuickHeading, top, heading_h);
-        let before = self.items.len();
-        let mut gap = first;
-        for item in self.quick_order(app) {
-            if !app.is_place_hidden(&self.quick_id(item)) {
-                push(&mut self.items, item, gap, row_h);
-                gap = 0.0;
+        // A folded group is its heading alone. (With the headings hidden nothing could unfold it, so
+        // everything shows.)
+        let open = |heading: Item| self.headings == Headings::Hidden || !heading.heading().is_some_and(|(id, _)| app.is_heading_folded(id));
+        let mut items = Vec::with_capacity(self.known.len() + app.settings.pinned.len() + app.drives.len() + 16);
+        push(&mut items, Item::QuickHeading, top, heading_h);
+        if open(Item::QuickHeading) {
+            let mut rows = self.quick_order(app);
+            rows.retain(|&item| !app.is_place_hidden(&self.quick_id(item)));
+            if rows.is_empty() {
+                rows.push(Item::QuickHint);
+            }
+            for (k, item) in rows.into_iter().enumerate() {
+                push(&mut items, item, if k == 0 { first } else { 0.0 }, row_h);
             }
         }
-        if self.items.len() == before {
-            push(&mut self.items, Item::QuickHint, first, row_h);
+        push(&mut items, Item::PinnedHeading, between, heading_h);
+        if open(Item::PinnedHeading) {
+            for i in 0..app.settings.pinned.len() {
+                push(&mut items, Item::Pin(i), if i == 0 { first } else { 0.0 }, row_h);
+            }
+            if app.settings.pinned.is_empty() {
+                push(&mut items, Item::PinHint, first, row_h);
+            }
         }
-        push(&mut self.items, Item::PinnedHeading, between, heading_h);
-        for i in 0..app.settings.pinned.len() {
-            push(&mut self.items, Item::Pin(i), if i == 0 { first } else { 0.0 }, row_h);
+        push(&mut items, Item::PcHeading, between, heading_h);
+        if open(Item::PcHeading) {
+            for i in 0..app.drives.len() {
+                push(&mut items, Item::Drive(i), if i == 0 { first } else { 0.0 }, drive_h);
+            }
+            push(&mut items, Item::Network, if app.drives.is_empty() { first } else { 0.0 }, row_h);
         }
-        if app.settings.pinned.is_empty() {
-            push(&mut self.items, Item::PinHint, first, row_h);
+        if !app.extras.is_empty() {
+            push(&mut items, Item::CloudHeading, between, heading_h);
+            if open(Item::CloudHeading) {
+                for i in 0..app.extras.len() {
+                    push(&mut items, Item::Extra(i), if i == 0 { first } else { 0.0 }, row_h);
+                }
+            }
         }
-        push(&mut self.items, Item::PcHeading, between, heading_h);
-        for i in 0..app.drives.len() {
-            push(&mut self.items, Item::Drive(i), if i == 0 { first } else { 0.0 }, drive_h);
+        for (k, tag) in app.tags.in_use().enumerate() {
+            if k == 0 {
+                push(&mut items, Item::TagsHeading, between, heading_h);
+            }
+            if open(Item::TagsHeading) {
+                push(&mut items, Item::Tagged(tag), if k == 0 { first } else { 0.0 }, row_h);
+            }
         }
         self.content_h = y + end;
+        // The bottom block, measured up from the sidebar's bottom: its line, then (with panels, in a
+        // panel of its own) the Recycle Bin, unless it was hidden, and Settings.
+        let around = if self.panels { PANEL_MARGIN + PANEL_PAD } else { FIXED_PAD };
+        let rows = [Item::Bin, Item::Settings];
+        let rows = &rows[app.is_place_hidden(BIN_ID) as usize..];
+        self.fixed_h = FIXED_LINE + 2.0 * around + rows.len() as f32 * row_h;
+        let from = self.rect.h - around - rows.len() as f32 * row_h;
+        items.extend(rows.iter().enumerate().map(|(k, &item)| Placed { item, top: from + k as f32 * row_h, h: row_h }));
+        self.items = items;
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
     }
 
+    /// Where the lines that scroll show: the sidebar without the block at its bottom.
+    fn view(&self) -> Rect {
+        Rect::new(self.rect.x, self.rect.y, self.rect.w, (self.rect.h - self.fixed_h).max(0.0))
+    }
+
+    /// Where a line's top is now, in window DIPs.
+    fn top_of(&self, placed: &Placed) -> f32 {
+        self.rect.y + placed.top - if placed.item.fixed() { 0.0 } else { self.scroll }
+    }
+
     /// With panels: each group's panel, from the top of its heading to below its last line
-    /// (measured as `Placed::top` is), for the (at most three) groups.
-    fn panel_spans(&self) -> [Option<(f32, f32)>; 3] {
-        let mut spans = [None; 3];
-        let mut n = 0;
-        for placed in &self.items {
-            let bottom = placed.top + placed.h;
+    /// (measured as `Placed::top` is). (The bottom block's panel isn't one of them.)
+    fn panel_spans(&self) -> Vec<(f32, f32)> {
+        let mut spans: Vec<(f32, f32)> = Vec::new();
+        for placed in self.items.iter().filter(|p| !p.item.fixed()) {
+            let bottom = placed.top + placed.h + PANEL_PAD;
             if Self::is_heading(placed.item) {
-                if n < spans.len() {
-                    spans[n] = Some((placed.top, bottom + PANEL_PAD));
-                }
-                n += 1;
-            } else if let Some(Some(span)) = spans.get_mut(n.wrapping_sub(1)) {
-                span.1 = bottom + PANEL_PAD;
+                spans.push((placed.top, bottom));
+            } else if let Some(span) = spans.last_mut() {
+                span.1 = bottom;
             }
         }
         spans
     }
 
-    /// Whether a line is one of the three headings.
+    /// Whether a line is a heading.
     fn is_heading(item: Item) -> bool {
-        matches!(item, Item::QuickHeading | Item::PinnedHeading | Item::PcHeading)
+        item.heading().is_some()
+    }
+
+    /// Whether `p` is on the words of the "This PC" heading (a click there shows all drives; beside
+    /// them it folds the group).
+    fn on_pc_words(&self, p: Point) -> bool {
+        self.item_at(p).is_some_and(|i| self.items[i].item == Item::PcHeading) && p.x < self.heading_x(self.line_rect(Item::PcHeading, 0.0, 0.0)) + self.pc_words + WORDS_PAD
+    }
+
+    /// Where a heading's title starts in its row.
+    fn heading_x(&self, row: Rect) -> f32 {
+        row.x + if self.panels { PANEL_TITLE_IN } else { self.indent }
+    }
+
+    /// A click on a heading folds its group or unfolds it. The lines move: what's under the mouse is
+    /// looked for again.
+    fn fold(&mut self, id: &str, app: &mut AppState) -> Effect {
+        app.toggle_heading(id);
+        self.anim.stop();
+        self.rebuild(app);
+        self.hover = None;
+        let _ = self.update_hover();
+        Effect::Redraw
     }
 
     /// Where the panels sit across: their left edge and width (clear of the scrollbar).
@@ -465,18 +587,21 @@ impl Sidebar {
     /// for a plain title or hint.
     fn path_of<'a>(&'a self, item: Item, app: &'a AppState) -> Option<&'a str> {
         match item {
-            Item::QuickHeading | Item::QuickHint | Item::PinnedHeading | Item::PinHint => None,
+            Item::QuickHeading | Item::QuickHint | Item::PinnedHeading | Item::PinHint | Item::CloudHeading | Item::TagsHeading | Item::Settings => None,
             Item::Known(i) if app.settings.home == HomePage::Page && self.known.get(i).is_some_and(|k| k.name == "Home") => Some(recent::LOCATION),
             Item::Known(i) => self.known.get(i).map(|k| k.path.as_str()),
             Item::Bin => Some(recycle::LOCATION),
             Item::Pin(i) => app.settings.pinned.get(i).map(String::as_str),
             Item::PcHeading => Some(""),
             Item::Drive(i) => app.drives.get(i).map(|d| d.root.as_str()),
+            Item::Network => Some(extraplaces::NETWORK),
+            Item::Extra(i) => app.extras.get(i).map(|e| e.path.as_str()),
+            Item::Tagged(tag) => Some(tag_path(tag)),
         }
     }
 
     fn max_scroll(&self) -> f32 {
-        (self.content_h - self.rect.h).max(0.0)
+        (self.content_h - self.view().h).max(0.0)
     }
 
     /// How far a scroll bar arrow moves the sidebar: a line.
@@ -494,8 +619,8 @@ impl Sidebar {
         if !self.rect.contains(p) || self.on_track(p) {
             return None;
         }
-        let y = p.y - self.rect.y + self.scroll;
-        self.items.iter().position(|it| y >= it.top && y < it.top + it.h)
+        let fixed = !self.view().contains(p);
+        self.items.iter().position(|it| it.item.fixed() == fixed && p.y >= self.top_of(it) && p.y < self.top_of(it) + it.h)
     }
 
     /// The scrollbar's lane (only when the sidebar is longer than the window).
@@ -503,14 +628,14 @@ impl Sidebar {
         // Clear of an older Windows' arrow buttons at the two ends.
         let along = self.bar_margin + self.arrows;
         (self.max_scroll() > 0.0 && !self.bars_hidden).then(|| {
-            Rect::new(self.rect.right() - self.bar_w - self.bar_margin, self.rect.y + along, self.bar_w, (self.rect.h - 2.0 * along).max(0.0))
+            Rect::new(self.rect.right() - self.bar_w - self.bar_margin, self.rect.y + along, self.bar_w, (self.view().h - 2.0 * along).max(0.0))
         })
     }
 
     /// The scrollbar's whole lane (where a skin paints a track behind the thumb).
     fn lane(&self) -> Rect {
         let w = self.bar_w + 2.0 * self.bar_margin;
-        Rect::new(self.rect.right() - w, self.rect.y, w, self.rect.h)
+        Rect::new(self.rect.right() - w, self.rect.y, w, self.view().h)
     }
 
     /// Whether a point is on the scrollbar (a little wider than drawn, so it's easy to hit).
@@ -521,7 +646,7 @@ impl Sidebar {
     fn thumb(&self) -> Option<Rect> {
         let track = self.track()?;
         let max = self.max_scroll();
-        let h = (track.h * self.rect.h / self.content_h).clamp(24.0_f32.min(track.h), track.h);
+        let h = (track.h * self.view().h / self.content_h).clamp(24.0_f32.min(track.h), track.h);
         let y = track.y + (track.h - h) * (self.scroll / max).clamp(0.0, 1.0);
         Some(Rect::new(track.x, y, track.w, h))
     }
@@ -564,13 +689,13 @@ impl Sidebar {
             Hold::Page(way) => {
                 let thumb = self.track().map(|track| {
                     let max = self.max_scroll().max(1.0);
-                    let h = (track.h * self.rect.h / self.content_h).clamp(24.0_f32.min(track.h), track.h);
+                    let h = (track.h * self.view().h / self.content_h).clamp(24.0_f32.min(track.h), track.h);
                     Rect::new(track.x, track.y + (track.h - h) * (from / max).clamp(0.0, 1.0), track.w, h)
                 });
                 if !self.mouse.zip(thumb).is_some_and(|(p, t)| crate::retroctl::page_on(self.lane(), t, way, p)) {
                     return Effect::None;
                 }
-                (self.rect.h - line).max(line)
+                (self.view().h - line).max(line)
             }
             Hold::None => return Effect::None,
         };
@@ -596,6 +721,9 @@ impl Sidebar {
     /// (Downloads while you're in Downloads\Setup, the drive while you're anywhere else on it).
     /// Nothing on This PC.
     fn current_place(&self, app: &AppState) -> Option<Item> {
+        if app.settings_tab {
+            return Some(Item::Settings); // Settings, open as a tab, is what's on screen
+        }
         let path = app.tab().path.as_str();
         if path.is_empty() {
             return None;
@@ -618,9 +746,9 @@ impl Sidebar {
         best.map(|(_, item)| item)
     }
 
-    /// Whether a line reacts to the mouse (titles and hints don't, except "This PC").
+    /// Whether a line reacts to the mouse (hints don't).
     fn clickable(item: Item) -> bool {
-        !matches!(item, Item::QuickHeading | Item::QuickHint | Item::PinnedHeading | Item::PinHint)
+        !matches!(item, Item::QuickHint | Item::PinHint)
     }
 
     /// Repaint only if what the mouse is over changed.
@@ -628,12 +756,14 @@ impl Sidebar {
         let hover = if self.drag.is_some() { None } else { self.mouse.and_then(|p| self.item_at(p)) };
         let hover = hover.filter(|&i| Self::clickable(self.items[i].item));
         let over_track = self.mouse.is_some_and(|p| self.on_track(p));
-        if hover != self.hover || over_track != self.over_track {
+        let over_words = hover.is_some() && self.mouse.is_some_and(|p| self.on_pc_words(p));
+        if hover != self.hover || over_track != self.over_track || over_words != self.over_words {
             if hover != self.hover {
                 self.wait_for_tip(hover.is_some());
             }
             self.hover = hover;
             self.over_track = over_track;
+            self.over_words = over_words;
             return Effect::Redraw;
         }
         Effect::None
@@ -700,7 +830,7 @@ impl Sidebar {
     /// Whether a line is one of the lines dragged among: Quick access places (`quick`) or pinned folders.
     fn in_group(item: Item, quick: bool) -> bool {
         if quick {
-            matches!(item, Item::Known(_) | Item::Bin)
+            matches!(item, Item::Known(_))
         } else {
             matches!(item, Item::Pin(_))
         }
@@ -709,7 +839,7 @@ impl Sidebar {
     /// The row of a line on screen (None when there's no such line).
     fn row_of(&self, item: Item) -> Option<Rect> {
         let placed = self.items.iter().find(|p| p.item == item)?;
-        Some(self.line_rect(item, self.rect.y + placed.top - self.scroll, placed.h))
+        Some(self.line_rect(item, self.top_of(placed), placed.h))
     }
 
     /// Where a line's name starts, and how wide it may be.
@@ -783,24 +913,32 @@ impl Sidebar {
             (shown != name).then(|| (name.to_string(), line))
         };
         let path = self.path_of(item, app).unwrap_or("");
-        // A skin with older Windows' icons draws its own in place of Windows'.
-        if theme.icons != IconSet::Windows {
+        // Places no Windows icon is asked for (a Linux folder's could start Linux just to look) and
+        // the simple icons: drawn with lines.
+        let era_icons = theme.icons != IconSet::Windows;
+        let lines = !era_icons && !theme.parts.windows_sidebar_icons();
+        if lines || matches!(item, Item::Settings | Item::Tagged(_)) || (!era_icons && is_linux(item, app)) {
+            let (glyph, wanted) = simple_icon(item, path, app, &self.known, theme);
+            sideicons::draw(r, glyph, icon, self.readable(wanted, selected && !label_only && !links, theme));
+        } else if era_icons {
+            // A skin with older Windows' icons draws its own in place of Windows'.
             let drive_role = |d: &Drive| Role::Drive(eraicons::drive_kind(d.kind_name, &d.root));
             let role = match item {
                 Item::Bin => Role::Bin { full: recycle::seen_full() == Some(true) },
                 Item::Drive(i) => app.drives.get(i).map_or(Role::Drive(eraicons::DriveKind::Fixed), drive_role),
+                Item::Network => Role::Drive(eraicons::DriveKind::Network),
                 Item::Pin(_) => app.drives.iter().find(|d| same_path(&d.root, path)).map_or_else(|| eraicons::role_of_path(path), drive_role),
                 _ => eraicons::role_of_path(path),
             };
             eraicons::draw(r, theme.icons, role, icon);
         }
-        let era_icons = theme.icons != IconSet::Windows;
+        let drawn = lines || era_icons;
         let mut cut = None;
         match item {
             Item::Known(i) => {
                 // (Home opening its page: the page's icon, or the folder's until that's in.)
                 match self.icons.get(path).or_else(|| self.known.get(i).and_then(|k| self.icons.get(&k.path))) {
-                    _ if era_icons => {}
+                    _ if drawn => {}
                     Some(id) => r.icon(&app.icons, id, icon),
                     None => r.icon(&app.icons, app.icons.folder(), icon),
                 }
@@ -809,7 +947,7 @@ impl Sidebar {
             }
             Item::Bin => {
                 match self.icons.get(path) {
-                    _ if era_icons => {}
+                    _ if drawn => {}
                     Some(id) => r.icon(&app.icons, id, icon),
                     None => draw_bin_glyph(r, icon, theme.muted),
                 }
@@ -820,7 +958,7 @@ impl Sidebar {
                 // the plain folder icon.
                 let drive = app.drives.iter().find(|d| same_path(&d.root, path));
                 match drive.and_then(|d| self.icons.get(&d.root).or_else(|| app.icons.stock_drive(d.kind_name))) {
-                    _ if era_icons => {}
+                    _ if drawn => {}
                     Some(id) => r.icon(&app.icons, id, icon),
                     None => r.icon(&app.icons, app.icons.folder(), icon),
                 }
@@ -833,7 +971,7 @@ impl Sidebar {
                 // Its own icon once the background lookup brought it, Windows' standard drive icon
                 // until then, and a drawn one if Windows has neither.
                 match self.icons.get(path).or_else(|| app.icons.stock_drive(drive.kind_name)) {
-                    _ if era_icons => {}
+                    _ if drawn => {}
                     Some(id) => r.icon(&app.icons, id, icon),
                     None => draw_drive_glyph(r, icon, theme.muted, theme.text),
                 }
@@ -869,39 +1007,85 @@ impl Sidebar {
                     }
                 }
             }
-            Item::QuickHeading | Item::QuickHint | Item::PinnedHeading | Item::PinHint | Item::PcHeading => {}
+            Item::Network | Item::Extra(_) => {
+                if !drawn && !is_linux(item, app) {
+                    match self.icons.get(path) {
+                        Some(id) => r.icon(&app.icons, id, icon),
+                        None => r.icon(&app.icons, app.icons.folder(), icon),
+                    }
+                }
+                let name = if let Item::Extra(i) = item { app.extras.get(i).map_or("", |e| e.name.as_str()) } else { "Network" };
+                cut = put(r, name, Rect::new(text_x, row.y, text_w, row.h));
+            }
+            Item::Tagged(tag) => cut = put(r, tag.name(), Rect::new(text_x, row.y, text_w, row.h)),
+            Item::Settings => cut = put(r, "Settings", Rect::new(text_x, row.y, text_w, row.h)),
+            Item::QuickHeading | Item::QuickHint | Item::PinnedHeading | Item::PinHint | Item::PcHeading | Item::CloudHeading | Item::TagsHeading => {}
         }
         cut
     }
 
-    /// With panels: the three panels (in the skin's `sidebar-panel` paint, round-cornered in a
+    /// A simple icon's colour: `wanted`, or the name's where that would hardly show on what's behind
+    /// the row (an accent icon on a selection in the accent).
+    fn readable(&self, wanted: Color, selected: bool, theme: &Theme) -> Color {
+        let over = |below: Color, c: Color| below.mix(c.with_alpha(1.0), c.a);
+        let mut behind = over(theme.window.with_alpha(1.0), theme.sidebar);
+        if self.panels {
+            behind = over(behind, theme.sidebar_panel.base());
+        }
+        if selected {
+            behind = over(behind, theme.sidebar_selection.base());
+        }
+        if tags::contrast(wanted, behind) >= FAINT_BELOW {
+            wanted
+        } else if selected {
+            theme.sidebar_selection_text
+        } else {
+            theme.sidebar_text
+        }
+    }
+
+    /// With panels: the groups' panels (in the skin's `sidebar-panel` paint, round-cornered in a
     /// rounded skin, a soft shadow under each) behind their lines.
     fn paint_panels(&self, r: &mut Renderer, theme: &Theme) {
-        let (x, w) = self.panel_across();
-        let shadow = Color::rgba(0, 0, 0, if theme.dark { 0.35 } else { 0.16 });
-        for (top, bottom) in self.panel_spans().into_iter().flatten() {
-            let panel = Rect::new(x, self.rect.y + top - self.scroll, w, bottom - top);
-            if panel.bottom() <= self.rect.y || panel.y >= self.rect.bottom() {
-                continue;
-            }
-            let radius = theme.corner(panel.h);
-            r.fill_round_rect(Rect::new(panel.x, panel.y + 1.0, panel.w, panel.h), radius, shadow);
-            r.fill_paint(panel, radius, &theme.through(&theme.sidebar_panel));
+        for (top, bottom) in self.panel_spans() {
+            self.paint_panel(r, theme, self.rect.y + top - self.scroll, bottom - top);
         }
+    }
+
+    /// One panel, `y` DIPs from the window's top.
+    fn paint_panel(&self, r: &mut Renderer, theme: &Theme, y: f32, h: f32) {
+        let (x, w) = self.panel_across();
+        let panel = Rect::new(x, y, w, h);
+        if panel.bottom() <= self.rect.y || panel.y >= self.rect.bottom() {
+            return;
+        }
+        let shadow = Color::rgba(0, 0, 0, if theme.dark { 0.35 } else { 0.16 });
+        let radius = theme.corner(panel.h);
+        r.fill_round_rect(Rect::new(panel.x, panel.y + 1.0, panel.w, panel.h), radius, shadow);
+        r.fill_paint(panel, radius, &theme.through(&theme.sidebar_panel));
     }
 
     // ------------------------------------------------------------ the right-click menu
 
-    /// "Show in Quick access ›" with the places that were taken out (None when none were).
-    fn show_again_menu(&self, app: &AppState) -> Option<MenuItem> {
+    /// "Show in Quick access ›" with the places that were taken out, and "Show Recycle Bin" when that
+    /// was (nothing when none were).
+    fn show_again_menu(&self, app: &AppState) -> Vec<MenuItem> {
         let hidden: Vec<MenuItem> = self
             .quick_places()
             .iter()
             .enumerate()
-            .filter(|(_, (id, _, _))| app.is_place_hidden(id))
+            .filter(|(_, (id, _, _))| id != BIN_ID && app.is_place_hidden(id))
             .map(|(k, (_, name, _))| MenuItem::new(PICK_SHOW_PLACE + k as u32, name))
             .collect();
-        (!hidden.is_empty()).then(|| MenuItem::submenu("Show in Quick access", hidden))
+        let mut items = Vec::new();
+        if !hidden.is_empty() {
+            items.push(MenuItem::submenu("Show in Quick access", hidden));
+        }
+        // (The Recycle Bin is the last of `quick_places`.)
+        if app.is_place_hidden(BIN_ID) {
+            items.push(MenuItem::new(PICK_SHOW_PLACE + self.known.len() as u32, "Show Recycle Bin"));
+        }
+        items
     }
 
     /// The right-click menu for a line, or None when it has none.
@@ -943,13 +1127,14 @@ impl Sidebar {
                 open(&mut items);
                 items.push(MenuItem::new(PICK_EMPTY_BIN, "Empty Recycle Bin"));
                 items.push(MenuItem::separator());
-                items.push(MenuItem::new(PICK_REMOVE_PLACE, "Remove from Quick access"));
+                items.push(MenuItem::new(PICK_REMOVE_PLACE, "Remove from sidebar"));
                 items.extend(self.show_again_menu(app));
                 items.push(MenuItem::separator());
                 items.push(MenuItem::new(PICK_EXPLORER, "Open in File Explorer"));
                 items.push(MenuItem::new(PICK_PROPERTIES, "Properties"));
             }
-            Item::QuickHeading | Item::QuickHint => items.extend(self.show_again_menu(app)),
+            Item::QuickHeading | Item::QuickHint | Item::Settings => items.extend(self.show_again_menu(app)),
+            Item::CloudHeading | Item::TagsHeading => {}
             Item::Pin(i) => {
                 open(&mut items);
                 items.push(MenuItem::new(PICK_RENAME_PIN, "Rename"));
@@ -974,6 +1159,20 @@ impl Sidebar {
                 items.push(MenuItem::new(PICK_DISK_SPACE, "Disk space"));
                 folder_tail(&mut items);
             }
+            Item::Extra(_) => {
+                open(&mut items);
+                items.push(MenuItem::new(PICK_PIN, pin_label(path.unwrap_or(""))));
+                folder_tail(&mut items);
+            }
+            // Places, not folders: no path to copy or pin.
+            Item::Network => {
+                open(&mut items);
+                items.push(MenuItem::new(PICK_EXPLORER, "Open in File Explorer"));
+            }
+            Item::Tagged(_) => {
+                items.push(MenuItem::new(PICK_OPEN, "Open"));
+                items.push(MenuItem::new(PICK_NEW_TAB, "Open in new tab"));
+            }
         }
         items
     }
@@ -988,7 +1187,7 @@ impl Sidebar {
         }
         self.end_rename(false, false, None);
         if let Some(row) = app.settings.pinned.iter().position(|p| same_path(p, path)).and_then(|i| self.row_of(Item::Pin(i))) {
-            let by = if row.y < self.rect.y { row.y - self.rect.y } else { (row.bottom() - self.rect.bottom()).max(0.0) };
+            let by = if row.y < self.rect.y { row.y - self.rect.y } else { (row.bottom() - self.view().bottom()).max(0.0) };
             if by != 0.0 {
                 self.anim.stop();
                 self.scroll = (self.scroll + by).clamp(0.0, self.max_scroll());
@@ -1029,7 +1228,7 @@ impl Sidebar {
         let rn = self.renaming.as_ref()?;
         let i = app.settings.pinned.iter().position(|p| same_path(p, &rn.path))?;
         let row = self.row_of(Item::Pin(i))?;
-        if row.y < self.rect.y - 0.5 || row.bottom() > self.rect.bottom() + 0.5 {
+        if row.y < self.rect.y - 0.5 || row.bottom() > self.view().bottom() + 0.5 {
             return None;
         }
         let (x, w) = self.name_span(row);
@@ -1063,7 +1262,7 @@ impl Sidebar {
         match (&self.drop_at, item) {
             (Some(DropTarget::Pin), Item::PinnedHeading | Item::PinHint) => true,
             (Some(DropTarget::RecycleBin), Item::Bin) => true,
-            (Some(DropTarget::Folder(d)), Item::Known(_) | Item::Pin(_) | Item::Drive(_)) => self.path_of(item, app).is_some_and(|p| same_path(p, d)),
+            (Some(DropTarget::Folder(d)), Item::Known(_) | Item::Pin(_) | Item::Drive(_) | Item::Extra(_)) => self.path_of(item, app).is_some_and(|p| same_path(p, d)),
             _ => false,
         }
     }
@@ -1114,6 +1313,11 @@ impl Component for Sidebar {
             None => "",
         };
         self.icons.ask(std::iter::once((recycle::LOCATION, bin_state)));
+        if theme.icons == IconSet::Windows && theme.parts.windows_sidebar_icons() {
+            self.icons.ask(std::iter::once((extraplaces::NETWORK, "")));
+            // (Not a Linux folder's: asking could start Linux.)
+            self.icons.ask(app.extras.iter().filter(|e| !e.linux).map(|e| (e.path.as_str(), e.name.as_str())));
+        }
         self.rebuild(app);
         // A pinned folder being renamed that was unpinned meanwhile (Ctrl+D): its box closes.
         if self.renaming.as_ref().is_some_and(|rn| !app.is_pinned(&rn.path)) {
@@ -1128,7 +1332,16 @@ impl Component for Sidebar {
         if theme.bevels {
             crate::pathbar::bevel(r, theme, self.rect, false, theme.window);
         }
-        r.push_clip(self.rect);
+        // The bottom block's line (and panel); what scrolls stays above it.
+        let view = self.view();
+        if view.h > 0.0 {
+            r.fill_rect(Rect::new(self.rect.x + PANEL_MARGIN, r.snap(view.bottom()), (self.rect.w - 2.0 * PANEL_MARGIN).max(0.0), FIXED_LINE), theme.line);
+        }
+        if self.panels {
+            let y = view.bottom() + FIXED_LINE + PANEL_MARGIN;
+            self.paint_panel(r, theme, y, self.rect.bottom() - PANEL_MARGIN - y);
+        }
+        r.push_clip(view);
         if self.panels {
             self.paint_panels(r, theme);
         }
@@ -1136,10 +1349,17 @@ impl Component for Sidebar {
         let hover = if dragging { None } else { self.mouse.and_then(|p| self.item_at(p)) };
         let current = self.current_place(app);
         let lane = if self.track().is_some() { self.bar_w + 2.0 * self.bar_margin } else { 0.0 };
-        let heading_w = (self.rect.w - lane - PAD_LEFT - PAD_RIGHT).max(0.0);
         let mut tip_here = None;
+        let mut in_view = true;
+        let mut pc_words = self.pc_words;
         for (index, placed) in self.items.iter().enumerate() {
-            let y = self.rect.y + placed.top - self.scroll;
+            let y = self.top_of(placed);
+            // The bottom block's lines come last.
+            if in_view && placed.item.fixed() {
+                in_view = false;
+                r.pop_clip();
+                r.push_clip(self.rect);
+            }
             if y + placed.h <= self.rect.y || y >= self.rect.bottom() {
                 continue;
             }
@@ -1148,29 +1368,43 @@ impl Component for Sidebar {
             }
             let row = self.line_rect(placed.item, y, placed.h);
             let hovered = hover == Some(index);
-            if self.panels && Self::is_heading(placed.item) {
-                let title = match placed.item {
-                    Item::QuickHeading => "Quick access",
-                    Item::PinnedHeading => "Pinned",
-                    _ => "This PC",
-                };
-                // "This PC" lights up under the mouse (it shows all drives); a heading something
-                // dragged would go into is outlined.
-                let lit = hovered && placed.item == Item::PcHeading;
-                paint_panel_header(r, theme, row, &self.heading(title), lit, self.is_drop_target(placed.item, app));
+            if let Some((id, title)) = placed.item.heading() {
+                let title = self.heading(title);
+                let folded = app.is_heading_folded(id);
+                // The words "This PC" light up on their own: they show all drives.
+                let words = placed.item == Item::PcHeading;
+                if words {
+                    let style = if self.panels { TextStyle::new(theme.text).bold() } else { TextStyle::new(theme.text) };
+                    pc_words = r.measure(&title, &style);
+                }
+                // Folders dragged onto "Pinned" are pinned: it lights up and is outlined.
+                let dropping = self.is_drop_target(placed.item, app);
+                let arrow = Point::new(row.right() - ARROW_IN, row.y + row.h / 2.0);
+                if self.panels {
+                    paint_panel_header(r, theme, row, &title, hovered, dropping, !folded);
+                    // (XP's task pane has its round button there, always.)
+                    if hovered && theme.era != crate::theme::Era::Xp {
+                        crate::home::chevron(r, arrow, !folded, theme.panel_header_text);
+                    }
+                    continue;
+                }
+                if hovered || dropping {
+                    crate::pathbar::fill_solid(r, theme, row, 0.0, &theme.hover_paint);
+                }
+                if dropping {
+                    r.stroke_rect(row, 1.0, theme.accent);
+                }
+                let lit = dropping || (hovered && (!words || self.on_pc_words(self.mouse.unwrap_or_default())));
+                let color = if lit { theme.text } else { theme.panel_header_text };
+                // (Its arrow only under the mouse; the title keeps clear of it.)
+                let w = (arrow.x - 8.0 - row.x - self.indent).max(0.0);
+                r.text(&title, Rect::new(row.x + self.indent, y, w, row.h), &TextStyle::new(color));
+                if hovered {
+                    crate::home::chevron(r, arrow, !folded, if words && lit { theme.panel_header_text } else { theme.text });
+                }
                 continue;
             }
             match placed.item {
-                Item::QuickHeading | Item::PinnedHeading => {
-                    // Folders dragged onto "Pinned" are pinned: it lights up and is outlined.
-                    let dropping = self.is_drop_target(placed.item, app);
-                    if dropping {
-                        crate::pathbar::fill_solid(r, theme, row, 0.0, &theme.hover_paint);
-                        r.stroke_rect(row, 1.0, theme.accent);
-                    }
-                    let title = if placed.item == Item::QuickHeading { "Quick access" } else { "Pinned" };
-                    r.text(&self.heading(title), Rect::new(row.x + self.indent, y, heading_w, row.h), &TextStyle::new(if dropping { theme.text } else { theme.panel_header_text }));
-                }
                 Item::QuickHint | Item::PinHint => {
                     if self.is_drop_target(placed.item, app) {
                         crate::pathbar::fill_solid(r, theme, row, 0.0, &theme.hover_paint);
@@ -1186,14 +1420,6 @@ impl Component for Sidebar {
                     let (x, w) = self.name_span(row);
                     let left = row.x + self.pad_left();
                     r.text(&hint, Rect::new(left, y, w + x - left, row.h), &TextStyle::new(theme.muted));
-                }
-                Item::PcHeading => {
-                    // A title you can click (it shows all drives): it lights up like a place.
-                    if hovered {
-                        crate::pathbar::fill_solid(r, theme, row, 0.0, &theme.hover_paint);
-                    }
-                    let color = if hovered { theme.text } else { theme.panel_header_text };
-                    r.text(&self.heading("This PC"), Rect::new(row.x + self.indent, y, heading_w, row.h), &TextStyle::new(color));
                 }
                 item => {
                     // The place something dragged would go into: outlined in red.
@@ -1218,6 +1444,9 @@ impl Component for Sidebar {
             }
         }
         self.tip_here = tip_here;
+        self.pc_words = pc_words;
+        r.pop_clip();
+        r.push_clip(view);
         // A pinned folder being dragged: a line where it would go.
         if let Some(y) = self.pin_press.as_ref().filter(|p| p.moving).and_then(|p| self.pin_slot_y(p.to, p.quick.is_some())) {
             let (x, w) = if self.panels { self.panel_across() } else { (self.rect.x, self.rect.w - lane) };
@@ -1257,10 +1486,11 @@ impl Component for Sidebar {
                 // Near the sidebar's top or bottom edge (or past it), it scrolls along, so a pinned
                 // folder can go to a place out of sight (the wheel scrolls too).
                 let edge = self.row_h;
+                let view = self.view();
                 let step = if e.pos.y < self.rect.y + edge {
                     -(self.rect.y + edge - e.pos.y).min(edge)
-                } else if e.pos.y > self.rect.bottom() - edge {
-                    (e.pos.y - (self.rect.bottom() - edge)).min(edge)
+                } else if e.pos.y > view.bottom() - edge {
+                    (e.pos.y - (view.bottom() - edge)).min(edge)
                 } else {
                     0.0
                 };
@@ -1268,7 +1498,7 @@ impl Component for Sidebar {
                     self.anim.stop();
                     self.scroll = (self.scroll + step * 0.5).clamp(0.0, self.max_scroll());
                 }
-                p.to = self.pin_slot(e.pos.y.clamp(self.rect.y, self.rect.bottom()), p.quick.is_some());
+                p.to = self.pin_slot(e.pos.y.clamp(view.y, view.bottom()), p.quick.is_some());
                 self.tip_shown = false;
             }
             self.pin_press = Some(p);
@@ -1328,7 +1558,7 @@ impl Component for Sidebar {
                 return self.press_bar(crate::retroctl::Hold::Page(way), ctx.now);
             }
             let from = if self.anim.running() { self.anim.target() } else { self.scroll };
-            let page = (self.rect.h - self.row_h).max(self.row_h);
+            let page = (self.view().h - self.row_h).max(self.row_h);
             return self.scroll_to(from + if e.pos.y < thumb.y { -page } else { page }, ctx.now);
         }
         let Some(at) = self.item_at(e.pos) else { return Effect::None };
@@ -1338,10 +1568,19 @@ impl Component for Sidebar {
         // easily hit by mistake; the right-click menu has Disk space too).
         if let (MouseButton::Left, Item::Drive(i), Some(root), true) = (e.button, item, path.as_ref(), app.settings.disk_bar_click) {
             let name_h = if self.panels { self.items[at].h - self.panel_bar_h.max(PANEL_BAR_H) - 8.0 } else { self.drive_text_h() };
-            let below_name = e.pos.y - self.rect.y + self.scroll >= self.items[at].top + name_h;
+            let below_name = e.pos.y >= self.top_of(&self.items[at]) + name_h;
             if below_name && app.drives.get(i).and_then(usage).is_some() {
                 return Effect::Command(Command::DiskSpace(Some(root.clone())));
             }
+        }
+        // A heading folds its group; only the words "This PC" show all drives.
+        if let (MouseButton::Left, Some((id, _))) = (e.button, item.heading()) {
+            if !self.on_pc_words(e.pos) {
+                return self.fold(id, app);
+            }
+        }
+        if (e.button, item) == (MouseButton::Left, Item::Settings) {
+            return Effect::Command(Command::OpenSettings(None));
         }
         match (e.button, path) {
             // A pinned folder opens when the button comes up, unless it's dragged to a new place.
@@ -1350,7 +1589,7 @@ impl Component for Sidebar {
                 Effect::None
             }
             // A Quick access place too: dragged up or down, it goes to a new place in Quick access.
-            (MouseButton::Left, Some(path)) if matches!(item, Item::Known(_) | Item::Bin) && self.items.iter().filter(|p| Self::in_group(p.item, true)).count() > 1 => {
+            (MouseButton::Left, Some(path)) if matches!(item, Item::Known(_)) && self.items.iter().filter(|p| Self::in_group(p.item, true)).count() > 1 => {
                 self.pin_press = Some(PinPress { path, quick: Some(self.quick_id(item)), at: e.pos, moving: false, to: 0 });
                 Effect::None
             }
@@ -1463,7 +1702,7 @@ impl Component for Sidebar {
                 Effect::Redraw
             }
             PICK_EXPLORER => {
-                let at = if recycle::is_bin(&path) { "shell:RecycleBinFolder" } else if recent::is_recent(&path) { "shell:::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}" } else { path.as_str() };
+                let at = if recycle::is_bin(&path) { "shell:RecycleBinFolder" } else if recent::is_recent(&path) { "shell:::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}" } else if extraplaces::is_network(&path) { "shell:NetworkPlacesFolder" } else { path.as_str() };
                 shell::show_in_explorer(at, false);
                 Effect::None
             }
@@ -1503,8 +1742,8 @@ impl Component for Sidebar {
         match item {
             Item::PinnedHeading | Item::PinHint => Some(DropTarget::Pin),
             Item::Bin => Some(DropTarget::RecycleBin),
-            Item::Known(_) | Item::Pin(_) | Item::Drive(_) => Some(DropTarget::Folder(self.path_of(item, app)?.to_string())),
-            Item::QuickHeading | Item::QuickHint | Item::PcHeading => None,
+            Item::Known(_) | Item::Pin(_) | Item::Drive(_) | Item::Extra(_) => Some(DropTarget::Folder(self.path_of(item, app)?.to_string())),
+            Item::QuickHeading | Item::QuickHint | Item::PcHeading | Item::CloudHeading | Item::TagsHeading | Item::Network | Item::Tagged(_) | Item::Settings => None,
         }
     }
 
@@ -1530,8 +1769,9 @@ impl Component for Sidebar {
 
 /// A panel's header bar (`sidebar-style: panels`) in `row`: the skin's `panel-header` paint with the
 /// panel's round corners at the top (lighter when `lit`), a shine along its top, and the title in
-/// bold with a slight shadow. Outlined in the accent while something dragged would go into it.
-fn paint_panel_header(r: &mut Renderer, theme: &Theme, row: Rect, title: &str, lit: bool, dropping: bool) {
+/// bold with a slight shadow. Outlined in the accent while something dragged would go into it. `open`:
+/// its group isn't folded.
+fn paint_panel_header(r: &mut Renderer, theme: &Theme, row: Rect, title: &str, lit: bool, dropping: bool, open: bool) {
     let radius = theme.corner(row.h);
     let paint = if lit { theme.panel_header.lighter(if theme.dark { 0.1 } else { 0.3 }) } else { theme.through(&theme.panel_header) };
     // The bar reaches on below its bottom, out of sight, so only its top corners are round.
@@ -1546,17 +1786,65 @@ fn paint_panel_header(r: &mut Renderer, theme: &Theme, row: Rect, title: &str, l
     r.pop_clip();
     if theme.era == crate::theme::Era::Xp {
         // And its round button with the two arrows at the right end.
-        crate::retrolist::fold(r, theme, Point::new(row.right() - 15.0, row.y + row.h / 2.0), true, lit);
+        crate::retrolist::fold(r, theme, Point::new(row.right() - 15.0, row.y + row.h / 2.0), open, lit);
     }
     r.fill_rect(Rect::new(row.x + radius * 0.7, row.y + 1.0, (row.w - 1.4 * radius).max(0.0), 1.0), theme.highlight);
     if dropping {
         r.stroke_round_rect(row.inset(0.5, 0.5), (radius - 0.5).max(0.0), 1.0, theme.accent);
     }
-    let text = Rect::new(row.x + 10.0, row.y, (row.w - 20.0).max(0.0), row.h);
+    let text = Rect::new(row.x + PANEL_TITLE_IN, row.y, (row.w - PANEL_TITLE_IN - ARROW_IN - 8.0).max(0.0), row.h);
     let shade = if theme.dark { Color::rgba(0, 0, 0, 0.55) } else { Color::rgba(255, 255, 255, 0.45) };
     let style = TextStyle::new(shade).bold();
     r.text(title, Rect::new(text.x, text.y + 1.0, text.w, text.h), &style);
     r.text(title, text, &style.color(theme.panel_header_text));
+}
+
+/// How wide the sidebar is when it shares `room` DIPs with the file list and what's beside it: as the
+/// person dragged it, leaving the list its room, or else as the skin says.
+pub fn width(app: &AppState, room: f32) -> f32 {
+    let own = app.settings.sidebar_own_width;
+    if own > 0.0 {
+        fit_width(own, room - crate::rightpane::LIST_MIN)
+    } else {
+        app.theme.sidebar_w()
+    }
+}
+
+/// `wanted`, at most `room`, and between the narrowest and widest a sidebar gets.
+pub fn fit_width(wanted: f32, room: f32) -> f32 {
+    wanted.min(room).clamp(SIDEBAR_WIDTHS.0, SIDEBAR_WIDTHS.1)
+}
+
+/// The path of a tag's page (extraplaces.rs), made once: every frame asks for each row's.
+fn tag_path(tag: Tag) -> &'static str {
+    static PATHS: std::sync::OnceLock<[String; Tag::ALL.len()]> = std::sync::OnceLock::new();
+    &PATHS.get_or_init(|| Tag::ALL.map(extraplaces::tag_page))[tag as usize]
+}
+
+/// Whether a line is a Linux folder's.
+fn is_linux(item: Item, app: &AppState) -> bool {
+    matches!(item, Item::Extra(i) if app.extras.get(i).is_some_and(|e| e.linux))
+}
+
+/// A line's simple icon and its colour: places, pinned folders and cloud folders in the accent
+/// colour, a tag in its own, the rest (drives, Network, Linux, the Recycle Bin, Settings) in a quiet grey.
+fn simple_icon(item: Item, path: &str, app: &AppState, known: &[KnownFolder], theme: &Theme) -> (Glyph, Color) {
+    match item {
+        Item::Known(i) => (known.get(i).map_or(Glyph::Folder, |k| Glyph::of_place(k.name)), theme.accent),
+        // A pinned drive looks like the drive.
+        Item::Pin(_) => match app.drives.iter().find(|d| same_path(&d.root, path)) {
+            Some(d) => (Glyph::of_drive(d.kind_name), theme.muted),
+            None => (Glyph::Folder, theme.accent),
+        },
+        Item::Drive(i) => (app.drives.get(i).map_or(Glyph::Drive, |d| Glyph::of_drive(d.kind_name)), theme.muted),
+        Item::Extra(_) if is_linux(item, app) => (Glyph::Linux, theme.muted),
+        Item::Extra(_) => (Glyph::Cloud, theme.accent),
+        Item::Tagged(tag) => (Glyph::Tag, tag.color()),
+        Item::Network => (Glyph::Network, theme.muted),
+        Item::Settings => (Glyph::Gear, theme.muted),
+        Item::Bin => (Glyph::Bin { full: recycle::seen_full() == Some(true) }, theme.muted),
+        _ => (Glyph::Folder, theme.muted),
+    }
 }
 
 /// How full a drive is (0.0 - 1.0), for its bar. Only for local disks and removable drives that
@@ -1701,5 +1989,148 @@ impl IconLoader {
                 self.got.insert(path, id);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+
+    fn drive(root: &str) -> Drive {
+        Drive { root: root.into(), name: format!("Local Disk ({})", &root[..2]), kind_name: "Local Disk", total: 100, free: 50, ready: true }
+    }
+
+    /// A sidebar 210 x `h` at (0, 80) with three places, two pins and two drives, and its app.
+    fn sidebar(h: f32) -> (Sidebar, AppState, Ctx) {
+        let mut app = AppState::for_tests(Settings { pinned: vec!["C:\\A".into(), "C:\\B".into()], ..Default::default() });
+        app.drives = vec![drive("C:\\"), drive("D:\\")];
+        let mut s = Sidebar::new();
+        s.known = ["Home", "Desktop", "Music"].into_iter().map(|name| KnownFolder { name, path: format!("C:\\Me\\{name}") }).collect();
+        let ctx = Ctx { hwnd: HWND::default(), scale: 1.0, now: 0.0, maximized: false, active: true };
+        s.layout(Rect::new(0.0, 80.0, 210.0, h), &ctx, &app);
+        (s, app, ctx)
+    }
+
+    fn lines(s: &Sidebar) -> Vec<Item> {
+        s.items.iter().map(|p| p.item).collect()
+    }
+
+    fn at(s: &Sidebar, item: Item, x: f32) -> MouseEvent {
+        let row = s.row_of(item).unwrap_or_else(|| panic!("no {item:?}"));
+        MouseEvent { pos: Point::new(x, row.y + row.h / 2.0), button: MouseButton::Left, mods: Default::default(), wheel: 0.0 }
+    }
+
+    #[test]
+    fn the_groups_come_in_their_order() {
+        let (mut s, mut app, _) = sidebar(900.0);
+        use Item::*;
+        assert_eq!(lines(&s), [QuickHeading, Known(0), Known(1), Known(2), PinnedHeading, Pin(0), Pin(1), PcHeading, Drive(0), Drive(1), Network, Bin, Settings]);
+        app.extras = vec![extraplaces::Extra { name: "OneDrive - Personal".into(), path: "C:\\Me\\OneDrive".into(), linux: false }, extraplaces::Extra { name: "Ubuntu".into(), path: "\\\\wsl.localhost\\Ubuntu".into(), linux: true }];
+        app.tags.set(&["C:\\x".to_string()], Some(Tag::Blue));
+        s.rebuild(&app);
+        assert_eq!(lines(&s)[10..], [Network, CloudHeading, Extra(0), Extra(1), TagsHeading, Tagged(Tag::Blue), Bin, Settings]);
+        assert_eq!(s.path_of(Tagged(Tag::Blue), &app), Some("glint:tag:blue"));
+        // The last tag gone, its heading goes too; so does Cloud and Linux.
+        app.tags.set(&["C:\\x".to_string()], None);
+        app.extras.clear();
+        s.rebuild(&app);
+        assert_eq!(lines(&s).len(), 13);
+    }
+
+    #[test]
+    fn a_folded_group_is_its_heading() {
+        let (mut s, mut app, ctx) = sidebar(900.0);
+        let e = at(&s, Item::PinnedHeading, 30.0);
+        assert!(matches!(s.mouse_down(&ctx, &e, &mut app), Effect::Redraw));
+        assert!(app.is_heading_folded("pinned"));
+        assert!(!lines(&s).contains(&Item::Pin(0)) && lines(&s).contains(&Item::Drive(0)));
+        // Folders dropped on it are still pinned.
+        assert_eq!(s.drop_target(at(&s, Item::PinnedHeading, 30.0).pos, &app), Some(DropTarget::Pin));
+        let e = at(&s, Item::PinnedHeading, 200.0);
+        s.mouse_down(&ctx, &e, &mut app);
+        assert!(!app.is_heading_folded("pinned") && lines(&s).contains(&Item::Pin(1)));
+    }
+
+    /// The words "This PC" show all drives; the rest of that row folds it.
+    #[test]
+    fn this_pc_opens_on_its_words_and_folds_beside_them() {
+        let (mut s, mut app, ctx) = sidebar(900.0);
+        let e = at(&s, Item::PcHeading, 30.0);
+        assert!(matches!(s.mouse_down(&ctx, &e, &mut app), Effect::Command(Command::Navigate(p)) if p.is_empty()));
+        assert!(!app.is_heading_folded("pc"));
+        let e = at(&s, Item::PcHeading, 195.0);
+        s.mouse_down(&ctx, &e, &mut app);
+        assert!(app.is_heading_folded("pc"));
+        assert!(!lines(&s).contains(&Item::Drive(0)) && !lines(&s).contains(&Item::Network));
+    }
+
+    /// With the headings hidden nothing could unfold a group, so it isn't folded.
+    #[test]
+    fn hidden_headings_fold_nothing() {
+        let (mut s, mut app, _) = sidebar(900.0);
+        app.toggle_heading("pinned");
+        let own = [("sidebar-headings".to_string(), ("hidden".to_string(), 1))].into();
+        app.theme.parts = crate::parts::read(&own, &HashMap::new(), &mut Vec::new());
+        s.rebuild(&app);
+        assert!(lines(&s).contains(&Item::Pin(0)));
+    }
+
+    /// The Recycle Bin and Settings stay at the bottom however far the rest is scrolled, and the rest
+    /// never shows or is clicked under them.
+    #[test]
+    fn the_bottom_block_stays_put() {
+        let (mut s, app, _) = sidebar(260.0);
+        assert!(s.max_scroll() > 0.0);
+        let bin = s.row_of(Item::Bin).unwrap();
+        let settings = s.row_of(Item::Settings).unwrap();
+        assert!(bin.y >= s.view().bottom() && settings.y == bin.bottom() && settings.bottom() <= s.rect.bottom());
+        for scroll in [0.0, 40.0, s.max_scroll()] {
+            s.scroll = scroll;
+            assert_eq!(s.row_of(Item::Bin), Some(bin));
+            let hit = |y: f32| s.item_at(Point::new(40.0, y)).map(|i| s.items[i].item);
+            assert_eq!(hit(bin.y + 2.0), Some(Item::Bin));
+            assert_eq!(hit(settings.bottom() - 2.0), Some(Item::Settings));
+            assert!(!hit(s.view().bottom() - 1.0).is_some_and(Item::fixed));
+        }
+        // Scrolled to the end, the last row that scrolls is wholly above it.
+        assert!(s.row_of(Item::Network).unwrap().bottom() <= s.view().bottom());
+        assert_eq!(s.drop_target(Point::new(40.0, bin.y + 2.0), &app), Some(DropTarget::RecycleBin));
+        assert_eq!(s.drop_target(Point::new(40.0, settings.y + 2.0), &app), None);
+    }
+
+    #[test]
+    fn a_hidden_recycle_bin_stays_hidden_and_can_come_back() {
+        let (mut s, mut app, ctx) = sidebar(900.0);
+        app.set_place_hidden(BIN_ID, true);
+        s.rebuild(&app);
+        assert!(!lines(&s).contains(&Item::Bin) && lines(&s).contains(&Item::Settings));
+        let items = s.menu_items(Item::QuickHeading, None, &app);
+        assert_eq!(items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Show Recycle Bin"]);
+        s.menu_for = Some(MenuFor { item: Item::QuickHeading, path: None });
+        s.menu_pick(&ctx, MENU_PLACE, items[0].id, &mut app);
+        assert!(!app.is_place_hidden(BIN_ID));
+    }
+
+    #[test]
+    fn the_width_is_the_persons_or_the_skins() {
+        let mut app = AppState::for_tests(Settings::default());
+        assert_eq!(width(&app, 1000.0), app.theme.sidebar_w());
+        app.settings.sidebar_own_width = 320.0;
+        assert_eq!(width(&app, 1000.0), 320.0);
+        assert_eq!(width(&app, 500.0), 500.0 - crate::rightpane::LIST_MIN, "the list keeps its room");
+        assert_eq!(width(&app, 200.0), 140.0, "never narrower than the narrowest");
+        assert_eq!(fit_width(20.0, 900.0), 140.0);
+        assert_eq!(fit_width(999.0, 900.0), 400.0);
+    }
+
+    /// An icon that would vanish on its row takes the name's colour.
+    #[test]
+    fn a_simple_icon_can_be_seen() {
+        let (s, mut app, _) = sidebar(900.0);
+        let accent = app.theme.accent;
+        assert_eq!(s.readable(accent, false, &app.theme), accent);
+        app.theme.sidebar_selection = crate::theme::Paint::Flat(accent.with_alpha(1.0));
+        assert_eq!(s.readable(accent, true, &app.theme), app.theme.sidebar_selection_text);
     }
 }
