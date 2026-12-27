@@ -1070,13 +1070,13 @@ mod tests {
         t.set(&paths(&["C:\\Docs\\Report.pdf", "C:\\Docs\\Sub\\deep.txt", "C:\\top.txt"]), Some(Tag::Green));
         let entry = |name: &str, target: Option<&str>| Entry {
             name: name.into(),
-            lower: name.to_lowercase(),
+            lower: name.to_lowercase().into(),
             kind: crate::folder::EntryKind::File,
             size: 0,
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: String::new(),
+            ext: String::new().into(),
             type_name: Arc::from(""),
             target: target.map(str::to_string),
             free: 0,
@@ -1354,14 +1354,14 @@ mod tests {
         t.set(&(0..5_000).map(|i| format!("C:\\Many\\{i}.txt")).collect::<Vec<_>>(), Some(Tag::Green));
         let mut look = t.lookup("C:\\Many");
         let entry = |name: String| Entry {
-            lower: name.to_lowercase(),
-            name,
+            lower: name.to_lowercase().into(),
+            name: name.into(),
             kind: crate::folder::EntryKind::File,
             size: 0,
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: String::new(),
+            ext: String::new().into(),
             type_name: Arc::from(""),
             target: None,
             free: 0,

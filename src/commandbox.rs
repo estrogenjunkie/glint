@@ -1165,13 +1165,13 @@ mod tests {
                 let name = n.trim_end_matches('\\');
                 Entry {
                     name: name.into(),
-                    lower: name.to_lowercase(),
+                    lower: name.to_lowercase().into(),
                     kind: if n.ends_with('\\') { EntryKind::Folder } else { EntryKind::File },
                     size: 1,
                     modified: 0,
                     created: 0,
                     attributes: if name.starts_with('.') { 2 } else { 0 },
-                    ext: String::new(),
+                    ext: String::new().into(),
                     type_name: std::sync::Arc::from("File"),
                     target: None,
                     free: 0,
@@ -1186,7 +1186,7 @@ mod tests {
     }
 
     fn picked(t: &Tab) -> Vec<String> {
-        let mut v: Vec<String> = t.selected_entries().iter().map(|&i| t.folder.entries[i].name.clone()).collect();
+        let mut v: Vec<String> = t.selected_entries().iter().map(|&i| t.folder.entries[i].name.to_string()).collect();
         v.sort();
         v
     }

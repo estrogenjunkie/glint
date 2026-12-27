@@ -26,12 +26,10 @@
 //! from a background thread with COM (shell::ComGuard), since the entries get their type names
 //! from the shell.
 
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::os::windows::io::AsRawHandle;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HANDLE;
@@ -148,7 +146,7 @@ pub fn find(root: &str, show_hidden: bool, show_system: bool, cancel: &AtomicBoo
     // Biggest first; the same size together.
     files.sort_unstable_by_key(|f| std::cmp::Reverse(f.size));
     let mut buffers = Buffers { a: vec![0u8; CHUNK], b: vec![0u8; CHUNK] };
-    let mut types = HashMap::new();
+    let mut types = folder::Types::default();
     let mut start = 0;
     while start < files.len() {
         let size = files[start].size;
@@ -445,7 +443,7 @@ impl Hasher {
 }
 
 /// The entry for one file found, read fresh (None if it's gone meanwhile).
-fn entry_at(path: &str, types: &mut HashMap<String, Arc<str>>) -> Option<Entry> {
+fn entry_at(path: &str, types: &mut folder::Types) -> Option<Entry> {
     let wide = folder::wide_path(path);
     let mut data = WIN32_FIND_DATAW::default();
     // SAFETY: `wide` is NUL-terminated and outlives the call; `data` is a valid WIN32_FIND_DATAW.

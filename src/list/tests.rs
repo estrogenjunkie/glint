@@ -26,13 +26,13 @@ use std::sync::Arc;
 fn file(name: &str) -> Entry {
     Entry {
         name: name.into(),
-        lower: name.to_lowercase(),
+        lower: name.to_lowercase().into(),
         kind: EntryKind::File,
         size: 1,
         modified: 0,
         created: 0,
         attributes: 0,
-        ext: folder::extension(name),
+        ext: folder::extension(name).into(),
         type_name: Arc::from("File"),
         target: None,
         free: 0,
@@ -263,13 +263,13 @@ fn find_duplicates_says_it_is_checking_then_that_it_found_none() {
 fn a_letter_that_matches_nothing_together_starts_again() {
     let entry = |name: &str| Entry {
         name: name.into(),
-        lower: name.to_lowercase(),
+        lower: name.to_lowercase().into(),
         kind: EntryKind::File,
         size: 0,
         modified: 0,
         created: 0,
         attributes: 0,
-        ext: String::new(),
+        ext: String::new().into(),
         type_name: Arc::from("File"),
         target: None,
         free: 0,
@@ -878,7 +878,7 @@ fn a_ctrl_drag_keeps_the_items_selected_before_when_the_folder_is_read_again() {
     crate::app::apply_listing(&mut app.tabs[0], folder);
     list.band_select(&mut app);
     let tab = app.tab();
-    let picked: Vec<&str> = tab.folder.entries.iter().enumerate().filter(|(i, _)| tab.selected.get(*i) == Some(&true)).map(|(_, e)| e.name.as_str()).collect();
+    let picked: Vec<&str> = tab.folder.entries.iter().enumerate().filter(|(i, _)| tab.selected.get(*i) == Some(&true)).map(|(_, e)| &*e.name).collect();
     assert_eq!(picked, ["b.txt", "c.txt"]);
 }
 

@@ -28,7 +28,7 @@
 //! The results are ordinary entries whose `target` is their full path (folder.rs), so opening,
 //! copying, deleting and the right-click menus act on the very file found, wherever it is.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -478,7 +478,7 @@ fn walk(
 fn search_folders(work: &Work, filter: &NameFilter, show_hidden: bool, show_system: bool, deep: bool, tap: Option<&Tap>, cancel: &AtomicBool, tx: &Sender<Entry>) {
     // Type names ("Text Document") come from the shell, which needs COM.
     let _com = ComGuard::init();
-    let mut types: HashMap<String, Arc<str>> = HashMap::new();
+    let mut types = folder::Types::default();
     let mut own: Vec<String> = Vec::new();
     while let Some(first) = work.take(cancel) {
         let mut next = Some(first);

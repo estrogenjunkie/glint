@@ -110,7 +110,7 @@ fn load_from(cache: &std::path::Path, path: &str) -> Option<Folder> {
     if !head.next()?.eq_ignore_ascii_case(path) {
         return None;
     }
-    let mut types = std::collections::HashMap::<String, Arc<str>>::new();
+    let mut types = folder::Types::default();
     let mut entries = Vec::new();
     for line in lines {
         let mut p = line.splitn(6, '\t');
@@ -118,11 +118,12 @@ fn load_from(cache: &std::path::Path, path: &str) -> Option<Folder> {
             continue;
         };
         let dir = kind == "d";
-        let ext = if dir { String::new() } else { folder::extension(name) };
-        let type_name = types.entry(if dir { "\\dir".to_string() } else { ext.clone() }).or_insert_with(|| crate::icons::type_name(&ext, dir)).clone();
+        let name: Arc<str> = name.into();
+        let lower = folder::lower_of(&name);
+        let (ext, type_name) = types.of(&lower, dir);
         entries.push(Entry {
-            lower: name.to_lowercase(),
-            name: name.to_string(),
+            lower,
+            name,
             kind: if dir { EntryKind::Folder } else { EntryKind::File },
             size: size.parse().unwrap_or(0),
             modified: modified.parse().unwrap_or(0),
@@ -225,14 +226,14 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let path = "\\\\nas\\Photos \u{1F600} #1";
         let e = |name: &str, dir: bool| Entry {
-            lower: name.to_lowercase(),
+            lower: name.to_lowercase().into(),
             name: name.into(),
             kind: if dir { EntryKind::Folder } else { EntryKind::File },
             size: if dir { 0 } else { 12 },
             modified: 133_000_000_000_000_000,
             created: 1,
             attributes: if dir { 16 } else { 32 },
-            ext: String::new(),
+            ext: String::new().into(),
             type_name: Arc::from(""),
             target: None,
             free: 0,
@@ -241,8 +242,8 @@ mod tests {
         keep_in(&dir, &f);
         let back = load_from(&dir, path).expect("kept");
         assert!(back.last_seen.is_some());
-        assert_eq!(back.entries.iter().map(|e| (e.name.as_str(), e.kind, e.size)).collect::<Vec<_>>(), [("Holiday 2026.jpg", EntryKind::File, 12), ("Old", EntryKind::Folder, 0)]);
-        assert_eq!(back.entries[0].ext, "jpg");
+        assert_eq!(back.entries.iter().map(|e| (&*e.name, e.kind, e.size)).collect::<Vec<_>>(), [("Holiday 2026.jpg", EntryKind::File, 12), ("Old", EntryKind::Folder, 0)]);
+        assert_eq!(back.entries[0].ext, "jpg".into());
         // Another path is never read from this one's file.
         assert!(load_from(&dir, "\\\\nas\\other").is_none());
         let _ = std::fs::remove_dir_all(&dir);

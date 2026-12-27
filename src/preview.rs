@@ -778,7 +778,7 @@ impl PreviewPane {
     /// transport stream) or TypeScript: it's a video once peek.rs has read its start and found no
     /// text there (until then the pane waits, as for any text file).
     fn plays(&self, one: &One) -> bool {
-        one.is_file() && video::is_video(&one.entry.ext) && (one.entry.ext != "ts" || self.facts.get(&one.key).is_some_and(|f| f.text.is_none()))
+        one.is_file() && video::is_video(&one.entry.ext) && (one.entry.ext != "ts".into() || self.facts.get(&one.key).is_some_and(|f| f.text.is_none()))
     }
 
     /// Whether the video `one` was found not to play (it isn't tried again until it changes or
@@ -1706,13 +1706,13 @@ mod tests {
         let mut app = AppState::for_tests(crate::settings::Settings::default());
         let entry = folder::Entry {
             name: name.into(),
-            lower: name.to_lowercase(),
+            lower: name.to_lowercase().into(),
             kind: folder::EntryKind::File,
             size: std::fs::metadata(dir.join(name)).map_or(0, |m| m.len()),
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: folder::extension(name),
+            ext: folder::extension(name).into(),
             type_name: Arc::from("File"),
             target: None,
             free: 0,

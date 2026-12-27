@@ -639,13 +639,13 @@ mod tests {
     fn entry(name: &str, kind: EntryKind) -> Entry {
         Entry {
             name: name.into(),
-            lower: name.to_lowercase(),
+            lower: name.to_lowercase().into(),
             kind,
             size: 1,
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: if kind == EntryKind::File { folder::extension(name) } else { String::new() },
+            ext: if kind == EntryKind::File { folder::extension(name).into() } else { String::new().into() },
             type_name: Arc::from("File"),
             target: None,
             free: 0,
@@ -690,12 +690,12 @@ mod tests {
         open(&mut t, "C:\\x\\src\\lib", &["z.rs", "a.rs"]);
         assert_eq!(shown(&t), ["docs", "src", "  lib", "    a.rs", "    z.rs", "  build.rs", "  main.rs", "a.txt", "b.txt"]);
         // Items of open folders act on their own file: their full path.
-        let main = t.folder.entries.iter().position(|e| e.name == "main.rs").unwrap();
+        let main = t.folder.entries.iter().position(|e| e.name == "main.rs".into()).unwrap();
         assert_eq!(t.folder.entries[main].path_in(&t.folder.path), "C:\\x\\src\\main.rs");
         assert_eq!(t.item_key(main), "c:\\x\\src\\main.rs", "told apart from a main.rs in the folder itself");
-        let lib = t.folder.entries.iter().position(|e| e.name == "lib").unwrap();
+        let lib = t.folder.entries.iter().position(|e| e.name == "lib".into()).unwrap();
         assert!(t.is_expanded(lib));
-        assert_eq!(t.tree_parent(main).map(|i| t.folder.entries[i].name.as_str()), Some("src"));
+        assert_eq!(t.tree_parent(main).map(|i| &*t.folder.entries[i].name), Some("src"));
         // Sorting newest first or Z to A keeps every level under its folder.
         t.set_sort(crate::folder::SortKey::Name, true);
         assert_eq!(shown(&t), ["src", "  lib", "    z.rs", "    a.rs", "  main.rs", "  build.rs", "docs", "b.txt", "a.txt"]);
@@ -711,10 +711,10 @@ mod tests {
         t.filter.clear();
         t.rebuild_view();
         // The cursor on an item inside a folder that closes goes to the folder.
-        let main = t.folder.entries.iter().position(|e| e.name == "main.rs").unwrap();
+        let main = t.folder.entries.iter().position(|e| e.name == "main.rs".into()).unwrap();
         let row = t.row_of(main).unwrap();
         t.select_only_row(row);
-        let src = t.folder.entries.iter().position(|e| e.name == "src").unwrap();
+        let src = t.folder.entries.iter().position(|e| e.name == "src".into()).unwrap();
         t.tree.open.clear();
         regraft(&mut t, Some("C:\\x\\src"));
         assert_eq!(shown(&t), ["docs", "src", "a.txt", "b.txt"]);
@@ -726,12 +726,12 @@ mod tests {
     fn a_new_read_of_the_folder_keeps_the_open_folders() {
         let mut t = tab();
         open(&mut t, "C:\\x\\src", &["main.rs"]);
-        let main = t.folder.entries.iter().position(|e| e.name == "main.rs").unwrap();
+        let main = t.folder.entries.iter().position(|e| e.name == "main.rs".into()).unwrap();
         t.select_only_row(t.row_of(main).unwrap());
         // The folder changed (a file came): merged, the open folder still open, the item still selected.
         assert!(merge_listing(&mut t, listing("C:\\x", &["b.txt", "src/", "a.txt", "docs/", "c.txt"]), &[], size::ROW_H));
         assert_eq!(shown(&t), ["docs", "src", "  main.rs", "a.txt", "b.txt", "c.txt"]);
-        assert_eq!(t.selected_entries().iter().map(|&i| t.folder.entries[i].name.as_str()).collect::<Vec<_>>(), ["main.rs"]);
+        assert_eq!(t.selected_entries().iter().map(|&i| &*t.folder.entries[i].name).collect::<Vec<_>>(), ["main.rs"]);
         // The same read again changes nothing, though the listing holds more than the folder's own.
         assert!(!merge_listing(&mut t, listing("C:\\x", &["b.txt", "src/", "a.txt", "docs/", "c.txt"]), &[], size::ROW_H));
         // The open folder was deleted: it closes and its items go.

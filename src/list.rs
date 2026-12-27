@@ -1223,7 +1223,7 @@ impl ListView {
         b.set_font_size(font);
         b.set_text(&start_text);
         let select = if hidden_ext.is_empty() { fileops::stem_len(&start_text, is_folder) } else { start_text.encode_utf16().count() };
-        self.rename = Some(Rename { tab_id: tab.id, listing: tab.folder.path.clone(), folder, name, path, index, hidden_ext });
+        self.rename = Some(Rename { tab_id: tab.id, listing: tab.folder.path.clone(), folder, name: name.to_string(), path, index, hidden_ext });
         self.name_box_at = None;
         self.place_name_box(tab);
         if let Some(b) = &self.name_box {
@@ -1260,7 +1260,7 @@ impl ListView {
         if r.tab_id != tab.id || tab.folder.path != r.listing {
             return None;
         }
-        let is_it = |e: &Entry| e.name == r.name && e.path_in(&tab.folder.path) == r.path;
+        let is_it = |e: &Entry| *e.name == *r.name && e.path_in(&tab.folder.path) == r.path;
         if !tab.folder.entries.get(r.index).is_some_and(is_it) {
             r.index = tab.folder.entries.iter().position(is_it)?;
         }
@@ -1358,7 +1358,7 @@ impl ListView {
         }
         let Some(req) = tab.rename_request.take() else { return };
         // (The folder's own item: an item of a folder open in the tree view can have the same name.)
-        if let Some(index) = tab.folder.entries.iter().position(|e| e.name == req.name && !(tab.tree.is_open() && e.target.is_some())) {
+        if let Some(index) = tab.folder.entries.iter().position(|e| *e.name == *req.name && !(tab.tree.is_open() && e.target.is_some())) {
             self.begin_rename(now, tab, index, req.text.as_deref(), hide_ext);
         }
     }
@@ -2021,7 +2021,7 @@ impl ListView {
     /// Items of folders open in the tree view aren't marked (names repeat across folders), nor
     /// search results or duplicates from other folders that share a cut item's name.
     fn is_cut(tab: &Tab, cut: Option<&std::collections::HashSet<String>>, e: &Entry) -> bool {
-        cut.is_some_and(|c| c.contains(&e.lower))
+        cut.is_some_and(|c| c.contains(&*e.lower))
             && (e.target.is_none() || (!tab.tree.is_open() && crate::fileops::same_path(folder::result_folder(e), &tab.folder.path)))
     }
 

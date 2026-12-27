@@ -159,14 +159,14 @@ pub fn read(path: &str) -> Option<Folder> {
 /// An entry for a computer or a shared folder.
 fn machine(name: &str, path: &str, type_name: &str) -> Entry {
     Entry {
-        name: name.to_string(),
-        lower: name.to_lowercase(),
+        name: name.into(),
+        lower: name.to_lowercase().into(),
         kind: EntryKind::Drive,
         size: 0,
         modified: 0,
         created: 0,
         attributes: 0x10, // FILE_ATTRIBUTE_DIRECTORY
-        ext: String::new(),
+        ext: "".into(),
         type_name: Arc::from(type_name),
         target: Some(path.to_string()),
         free: 0,
@@ -334,7 +334,7 @@ fn shares(server: &str) -> Result<Vec<String>, WIN32_ERROR> {
 /// or a USB stick that's away (or doesn't answer in time) shows as it's written.
 fn read_tag(tag: Tag) -> Folder {
     let mut f = Folder { path: tag_page(tag), ..Default::default() };
-    let mut types = HashMap::new();
+    let mut types = crate::folder::Types::default();
     let mut own: HashMap<u8, bool> = HashMap::new();
     let mut far = Vec::new();
     for path in tags::with_tag(&tags::shown(), tag) {
@@ -382,7 +382,7 @@ fn ask_far(paths: &[String]) -> HashMap<String, Entry> {
         }
         let (tx, v) = (tx.clone(), volume.clone());
         let started = shell::background("look at tagged items", move || {
-            let mut types = HashMap::new();
+            let mut types = crate::folder::Types::default();
             for p in paths {
                 let e = recent::item_entry(&p, &mut types, None);
                 // (Nobody waits any more: the rest needn't be asked.)
@@ -634,7 +634,7 @@ mod tests {
         let mut there: Vec<String> = f.entries.iter().filter(|e| e.attributes != 0).filter_map(|e| e.target.clone()).collect();
         there.sort();
         assert_eq!(there, [s("Red folder"), s("red.txt")]);
-        assert!(!f.entries.iter().any(|e| e.name == "blue.txt"));
+        assert!(!f.entries.iter().any(|e| &*e.name == "blue.txt"));
         assert!(folder::read("glint:tag:pink").error.is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }

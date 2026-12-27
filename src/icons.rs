@@ -188,7 +188,7 @@ impl Icons {
             EntryKind::Drive if large => self.stock_drive_sized(&e.type_name, true).unwrap_or_else(|| self.generic_sized("\\folder", "folder", FILE_ATTRIBUTE_DIRECTORY, true)),
             EntryKind::Drive => self.drive(e.target.as_deref().unwrap_or(""), &e.type_name),
             EntryKind::Folder => self.generic_sized("\\folder", "folder", FILE_ATTRIBUTE_DIRECTORY, large),
-            EntryKind::File if OWN_ICON.contains(&e.ext.as_str()) => {
+            EntryKind::File if OWN_ICON.contains(&&*e.ext) => {
                 // (Kept per version of the file: a changed shortcut or program shows its new icon.)
                 let key = own_key(&e.path_in(dir), e.modified, e.size, large);
                 if let Some(id) = self.own_hit(&key) {

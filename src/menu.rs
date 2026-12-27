@@ -854,13 +854,13 @@ mod tests {
         use crate::folder::{Entry, Folder};
         let entry = |name: &str| Entry {
             name: name.into(),
-            lower: name.to_lowercase(),
+            lower: name.to_lowercase().into(),
             kind: EntryKind::File,
             size: 0,
             modified: 0,
             created: 0,
             attributes: 0x20,
-            ext: String::new(),
+            ext: String::new().into(),
             type_name: std::sync::Arc::from(""),
             target: None,
             free: 0,
@@ -910,14 +910,14 @@ mod tests {
     fn items_of(folder: &str, names: &[&str], selected: bool) -> Vec<MenuItem> {
         use crate::folder::{Entry, Folder};
         let entry = |name: &&str| Entry {
-            name: name.to_string(),
-            lower: name.to_lowercase(),
+            name: name.to_string().into(),
+            lower: name.to_lowercase().into(),
             kind: EntryKind::File,
             size: 0,
             modified: 0,
             created: 0,
             attributes: 0x20,
-            ext: String::new(),
+            ext: "".into(),
             type_name: std::sync::Arc::from(""),
             target: None,
             free: 0,
@@ -971,13 +971,13 @@ mod tests {
         use crate::folder::{Entry, Folder};
         let entry = |name: &str| Entry {
             name: name.into(),
-            lower: name.to_lowercase(),
+            lower: name.to_lowercase().into(),
             kind: EntryKind::File,
             size: 0,
             modified: 0,
             created: 0,
             attributes: 0x20,
-            ext: String::new(),
+            ext: String::new().into(),
             type_name: std::sync::Arc::from(""),
             target: None,
             free: 0,

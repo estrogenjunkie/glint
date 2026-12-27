@@ -167,15 +167,15 @@ pub fn read() -> Folder {
 fn entry_for(name: &str, is_dir: bool, size: u64, deleted: u64, attributes: u32, real: Option<&str>) -> Entry {
     let ext = if is_dir { String::new() } else { extension(name) };
     Entry {
-        name: name.to_string(),
-        lower: name.to_lowercase(),
+        name: name.to_string().into(),
+        lower: name.to_lowercase().into(),
         kind: if is_dir { EntryKind::Folder } else { EntryKind::File },
         size,
         modified: deleted,
         created: 0,
         attributes,
         type_name: icons::type_name(&ext, is_dir),
-        ext,
+        ext: ext.into(),
         target: real.map(str::to_string),
         free: 0,
     }
@@ -1254,7 +1254,7 @@ mod tests {
         let (bin, items) = pretend_bin("delete", &[("a", "C:\\x\\one.txt", false), ("b", "C:\\x\\Dir", true), ("c", "C:\\y\\one.txt", false)]);
         let mut pairs = read_pairs(&bin).unwrap();
         pairs.sort_by(|a, b| a.0.target.cmp(&b.0.target));
-        let names: Vec<&str> = pairs.iter().map(|(e, _)| e.name.as_str()).collect();
+        let names: Vec<&str> = pairs.iter().map(|(e, _)| &*e.name).collect();
         assert_eq!(names, vec!["one.txt", "Dir", "one.txt"], "two items of the same name");
         assert_ne!(pairs[0].0.key(), pairs[2].0.key(), "told apart by where they're kept");
         assert_eq!(pairs[1].0.kind, EntryKind::Folder);

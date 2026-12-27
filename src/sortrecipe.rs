@@ -2766,12 +2766,12 @@ fn takes(g: &Group, e: &Entry, clock: &Clock) -> bool {
         Takes::NameEnds(t) => {
             // (Cut at the name's own last dot: the extension is kept in lower case, which can be
             // longer or shorter than in the name.)
-            let stem = if dir || e.ext.is_empty() { e.name.as_str() } else { e.name.rfind('.').map_or(e.name.as_str(), |i| &e.name[..i]) };
+            let stem = if dir || e.ext.is_empty() { &*e.name } else { e.name.rfind('.').map_or(&*e.name, |i| &e.name[..i]) };
             plain(stem).ends_with(t.as_str())
         }
         Takes::NameHas(t) => plain(&e.name).contains(t.as_str()),
-        Takes::Kind(list) => !dir && list.contains(&e.ext.as_str()),
-        Takes::Ext(x) => !dir && e.ext == *x,
+        Takes::Kind(list) => !dir && list.contains(&&*e.ext),
+        Takes::Ext(x) => !dir && *e.ext == **x,
     }
 }
 
@@ -2901,14 +2901,14 @@ mod tests {
         let ext = if dir { String::new() } else { folder::extension(name) };
         Entry {
             name: name.into(),
-            lower: name.to_lowercase(),
+            lower: name.to_lowercase().into(),
             kind: if dir { EntryKind::Folder } else { EntryKind::File },
             size,
             modified,
             created: modified,
             attributes: 0,
             type_name: Arc::from(name.to_string()),
-            ext,
+            ext: ext.into(),
             target: None,
             free: 0,
         }
@@ -2994,7 +2994,7 @@ mod tests {
         let entries = vec![f("m15.txt", utc(2026, 1, 15, 12, 0), 1), f("a late.txt", late, 1), f("z16.txt", utc(2026, 1, 16, 10, 0), 1)];
         let mut view: Vec<u32> = vec![0, 1, 2];
         Recipe::parse("-newest_by_day\n-a_to_z").sort(&entries, &mut view, "C:\\t", &july);
-        let names: Vec<&str> = view.iter().map(|&i| entries[i as usize].name.as_str()).collect();
+        let names: Vec<&str> = view.iter().map(|&i| &*entries[i as usize].name).collect();
         assert_eq!(names, ["z16.txt", "a late.txt", "m15.txt"]);
         // -today / -yesterday the same way.
         let rules = Recipe::parse("-yesterday\n-today\n-a_to_z");
@@ -3066,7 +3066,7 @@ mod tests {
         let entries = items();
         let mut view: Vec<u32> = (0..entries.len() as u32).collect();
         Recipe::parse(recipe).sort(&entries, &mut view, folder, &clock());
-        view.iter().map(|&i| entries[i as usize].name.clone()).collect()
+        view.iter().map(|&i| entries[i as usize].name.to_string()).collect()
     }
 
     fn order(recipe: &str) -> String {

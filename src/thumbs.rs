@@ -24,12 +24,12 @@
 //!   its own copy (see [`Picture::take_pixels`]).
 //!
 //! How it works:
-//! - One background thread, with COM in a single-threaded apartment (thumbnail handlers want one),
-//!   asks Windows' shell: `IShellItemImageFactory::GetImage` with SIIGBF_THUMBNAILONLY for a real
+//! - A few background threads (MAX_THREADS), each with COM in a single-threaded apartment (thumbnail
+//!   handlers want one), ask Windows' shell: `IShellItemImageFactory::GetImage` with SIIGBF_THUMBNAILONLY for a real
 //!   thumbnail; for a picture Windows has no thumbnail for, WIC decodes the file itself; and if
 //!   neither works, GetImage again for the icon (then Windows' big system icon). Handlers can be
-//!   slow (a long video, a sleeping network drive), so none of this happens on the UI thread. The
-//!   thread ends after a few idle seconds and is started again when needed.
+//!   slow (a long video, a sleeping network drive), so none of this happens on the UI thread. One
+//!   more thread starts when all are busy; each ends after a few idle seconds.
 //! - Newest request first, at most MAX_WAITING waiting.
 //! - Generations: every frame the window paints is one ([`begin_frame`]). A request nobody asked for
 //!   again during the last two frames (scrolled away, the selection moved on) is dropped before the
@@ -81,7 +81,9 @@ const MAX_ENTRIES: usize = 2048;
 /// At most this many requests wait for the thread; older ones are dropped (and asked again if
 /// they're still wanted).
 const MAX_WAITING: usize = 64;
-/// The thread ends after waiting this long with nothing to do.
+/// At most this many files are worked on at once, so one slow video doesn't hold up the photos.
+const MAX_THREADS: usize = 4;
+/// A thread ends after waiting this long with nothing to do.
 const IDLE_END: Duration = Duration::from_secs(3);
 /// While pictures stream in, the window is repainted at most this often.
 const REPAINT_EVERY: Duration = Duration::from_millis(30);
@@ -375,7 +377,9 @@ struct Shared {
 struct Queue {
     /// Newest at the front.
     jobs: VecDeque<Job>,
-    thread_running: bool,
+    /// Threads there are, and how many of them wait for a job.
+    threads: usize,
+    idle: usize,
 }
 
 struct Job {
@@ -400,7 +404,7 @@ impl Service {
     fn new() -> Service {
         let (tx, rx) = channel();
         let shared = Arc::new(Shared {
-            queue: Mutex::new(Queue { jobs: VecDeque::new(), thread_running: false }),
+            queue: Mutex::new(Queue { jobs: VecDeque::new(), threads: 0, idle: 0 }),
             ready: Condvar::new(),
             frame: AtomicU64::new(1),
             hwnd: AtomicIsize::new(0),
@@ -466,13 +470,18 @@ impl Service {
             while q.jobs.len() > MAX_WAITING {
                 dropped.extend(q.jobs.pop_back().map(|j| j.key));
             }
-            !std::mem::replace(&mut q.thread_running, true)
+            // (A waiting thread may not have woken for the job before this one yet: counted by jobs.)
+            let start = q.threads < most_threads() && q.idle < q.jobs.len();
+            q.threads += usize::from(start);
+            start
         };
         if start && !self.start_thread() {
             // No thread to be had right now: forget the queue; what's still wanted is asked again.
             let mut q = self.shared.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            q.thread_running = false;
-            dropped.extend(q.jobs.drain(..).map(|j| j.key));
+            q.threads -= 1;
+            if q.threads == 0 {
+                dropped.extend(q.jobs.drain(..).map(|j| j.key));
+            }
         } else {
             self.shared.ready.notify_one();
         }
@@ -503,6 +512,9 @@ impl Service {
                 // The newer version a request asked for: it replaces the old one.
                 k.version = done.version;
                 k.made = 0;
+            }
+            if done.px < k.made && k.picture.is_some() {
+                continue; // a smaller one that took longer than the bigger one asked for after it
             }
             if done.picture.is_none() && k.picture.is_some() && k.made > 0 {
                 // A failed retry (at a bigger size, say) doesn't throw away a good picture.
@@ -567,7 +579,11 @@ impl Service {
 
 // ---------------------------------------------------------------- the thread
 
-/// The worker: takes the newest job, makes its picture, sends it back and repaints the window.
+fn most_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, MAX_THREADS)
+}
+
+/// A worker: takes the newest job, makes its picture, sends it back and repaints the window.
 fn work(shared: &Shared, tx: &Sender<Done>) {
     let _com = ComGuard::init();
     let wic = wic_factory();
@@ -587,11 +603,13 @@ fn work(shared: &Shared, tx: &Sender<Done>) {
                     last_repaint = Some(Instant::now());
                     repaint(&shared.hwnd);
                 }
+                q.idle += 1;
                 let (guard, wait) = shared.ready.wait_timeout(q, IDLE_END).unwrap_or_else(std::sync::PoisonError::into_inner);
                 q = guard;
+                q.idle -= 1;
                 if wait.timed_out() && q.jobs.is_empty() {
                     // Decided under the lock, so a job queued right now starts a new thread.
-                    q.thread_running = false;
+                    q.threads -= 1;
                     return;
                 }
             }

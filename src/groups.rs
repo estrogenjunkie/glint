@@ -194,13 +194,13 @@ mod tests {
     fn entry(name: &str, modified: u64, type_name: &str) -> Entry {
         Entry {
             name: name.into(),
-            lower: name.to_lowercase(),
+            lower: name.to_lowercase().into(),
             kind: EntryKind::File,
             size: 0,
             modified,
             created: 0,
             attributes: 0,
-            ext: String::new(),
+            ext: String::new().into(),
             type_name: Arc::from(type_name),
             target: None,
             free: 0,

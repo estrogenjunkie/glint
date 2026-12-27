@@ -252,7 +252,7 @@ impl AppState {
             return None; // (the results' folders aren't listed here; the renames never replace anything)
         }
         let renamed: std::collections::HashSet<String> = paths.iter().map(|p| file_name(p).to_lowercase()).collect();
-        let others: std::collections::HashSet<&str> = t.folder.entries.iter().map(|e| e.lower.as_str()).filter(|n| !renamed.contains(*n)).collect();
+        let others: std::collections::HashSet<&str> = t.folder.entries.iter().map(|e| &*e.lower).filter(|n| !renamed.contains(*n)).collect();
         new.iter().find(|n| others.contains(n.to_lowercase().as_str())).map(|n| format!("There's already an item called \u{201c}{n}\u{201d} here"))
     }
 
@@ -598,13 +598,13 @@ mod tests {
         let entry = |n: &&str| {
             let name = n.trim_end_matches('\\');
             let kind = if n.ends_with('\\') { EntryKind::Folder } else { EntryKind::File };
-            Entry { name: name.into(), lower: name.to_lowercase(), kind, size: 1, modified: 0, created: 0, attributes: 0x20, ext: extension(name), type_name: "File".into(), target: None, free: 0 }
+            Entry { name: name.into(), lower: name.to_lowercase().into(), kind, size: 1, modified: 0, created: 0, attributes: 0x20, ext: extension(name).into(), type_name: "File".into(), target: None, free: 0 }
         };
         let mut a = AppState::for_tests(crate::settings::Settings::default());
         a.tabs[0].path = "C:\\x".into();
         super::super::apply_listing(&mut a.tabs[0], Folder { path: "C:\\x".into(), entries: items.iter().map(entry).collect(), ..Default::default() });
         let t = a.tab_mut();
-        t.selected = t.folder.entries.iter().map(|e| chosen.contains(&e.name.as_str())).collect();
+        t.selected = t.folder.entries.iter().map(|e| chosen.contains(&&*e.name)).collect();
         a
     }
 
@@ -709,7 +709,7 @@ mod tests {
         let p = a.form_preview(&typed("\u{130}\u{f1} \u{1f389} #", "", ""));
         assert!(p.ready && p.problem.is_none(), "{:?}", p.problem);
         // (The list follows the order on screen: by name.)
-        let wanted: Vec<String> = a.tab().view.iter().map(|&i| a.tab().folder.entries[i as usize].name.clone()).collect();
+        let wanted: Vec<String> = a.tab().view.iter().map(|&i| a.tab().folder.entries[i as usize].name.to_string()).collect();
         assert_eq!(p.list.len(), 4);
         for (n, (pair, old)) in p.list.iter().zip(&wanted).enumerate() {
             let ext = old.rfind('.').map(|i| &old[i..]).unwrap_or("");
@@ -800,7 +800,7 @@ mod tests {
         inside.back.push(join(&dir, "2024"));
         a.tabs.push(inside);
         let t = a.tab_mut();
-        t.selected = t.folder.entries.iter().map(|e| e.name != "notes.txt").collect();
+        t.selected = t.folder.entries.iter().map(|e| e.name != "notes.txt".into()).collect();
         a.ask_rename_many();
         assert!(a.form_answer(Some(typed("Trip #", "", ""))));
         finish_job(&mut a);

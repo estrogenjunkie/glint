@@ -396,6 +396,30 @@ impl Tab {
 
     /// Re-applies the hidden-files choice, filter and sort (keeps the selection).
     pub fn rebuild_view(&mut self) {
+        self.folder.order = None; // the entries may have changed
+        self.rebuild_sorted();
+    }
+
+    /// The column sort of the list as it is now; None where something else puts it in order (folder
+    /// rules, Home, duplicates, values read in the background).
+    fn column_sort(&self) -> Option<folder::Sorting> {
+        let own_order = self.custom_here().is_some()
+            || (recent::is_recent(&self.folder.path) && !self.column_now)
+            || self.search.as_ref().is_some_and(|s| s.is_dupes())
+            || matches!(self.sort, SortKey::Dimensions | SortKey::Length | SortKey::Folder);
+        (!own_order).then_some(folder::Sorting { key: self.sort, descending: self.descending, folders_first: self.folders_first })
+    }
+
+    /// The column sort the folder at `path` will have once it's read, for the thread that reads it.
+    /// (Only a head start: `rebuild_sorted` sorts again if the list turns out to be sorted otherwise.)
+    fn sort_ahead(&self) -> Option<folder::Sorting> {
+        (!matches!(self.sort, SortKey::Dimensions | SortKey::Length | SortKey::Folder))
+            .then_some(folder::Sorting { key: self.sort, descending: self.descending, folders_first: self.folders_first })
+    }
+
+    /// Works out the view, from the folder's kept order when it has the right one (the search bar's
+    /// text changed, and nothing else: that order still counts).
+    fn rebuild_sorted(&mut self) {
         if self.sort == SortKey::Folder && self.search.is_none() && !extraplaces::is_tag_page(&self.folder.path) {
             // Sorted by the Folder column of search results or a tag's page (a tab copied or reopened
             // from one, or gone on to a folder): without them there's no such column, so by name.
@@ -405,6 +429,7 @@ impl Tab {
         let entries = &self.folder.entries;
         self.view.clear();
         self.visible_total = 0;
+        // (In the order the entries lie in memory, which is quicker than in sorted order.)
         for (i, e) in entries.iter().enumerate() {
             if !e.is_visible(self.show_hidden, self.show_system) {
                 continue;
@@ -414,7 +439,21 @@ impl Tab {
                 self.view.push(i as u32);
             }
         }
+        // Many items to show: they are picked from the kept order. A few are sorted quicker than
+        // that. (A tree's open folders put their items among the entries: `nest` sorts those.)
+        let sorted = self.folder.order.as_ref().filter(|o| {
+            o.rows.len() == entries.len() && self.view.len() >= entries.len() / 64 && !self.tree.is_open() && self.column_sort() == Some(o.by)
+        });
+        if let Some(order) = sorted {
+            let mut kept = vec![false; entries.len()];
+            for &i in &self.view {
+                kept[i as usize] = true;
+            }
+            self.view.clear();
+            self.view.extend(order.rows.iter().filter(|&&i| kept[i as usize]));
+        }
         match self.custom_here().cloned() {
+            None if sorted.is_some() => {}
             Some(recipe) => recipe.sort(entries, &mut self.view, &self.folder.path, &sortrecipe::Clock::now()),
             // Home: its folders, then the recent files newest first, until a column is clicked there.
             None if recent::is_recent(&self.folder.path) && !self.column_now => {}
@@ -571,6 +610,8 @@ const CLOSED_TABS_KEPT: usize = 10;
 
 /// Results coming back from background threads.
 enum Loaded {
+    /// The first items of a folder that is still being read (`Folder` follows with all of them).
+    Early { tab_id: u64, generation: u64, folder: Folder },
     Folder { tab_id: u64, generation: u64, folder: Folder, finished: Instant },
     /// A quiet re-read of the folder a tab already shows (see `AppState::reload`).
     Reload { tab_id: u64, generation: u64, folder: Folder },
@@ -1423,6 +1464,7 @@ impl AppState {
         }
         let t = &mut self.tabs[i.unwrap_or_default()];
         t.sizes_asked = true;
+        t.folder.order = None; // sizes change below
         let mut index = HashMap::new();
         let mut dirs = Vec::new();
         let mut known = false;
@@ -1466,6 +1508,7 @@ impl AppState {
         let base = t.folder.path.clone();
         let Some(e) = t.folder.entries.get_mut(i).filter(|e| e.kind == folder::EntryKind::Folder && e.path_in(&base).eq_ignore_ascii_case(dir)) else { return false };
         e.size = bytes;
+        t.folder.order = None;
         // (Sorted by size: the list sorts again once, after this batch of news - `receive`.)
         t.resize_sort = t.sort == SortKey::Size;
         true
@@ -1697,6 +1740,7 @@ impl AppState {
         // put an older listing back (a file deleted meanwhile showing again). It's dropped.
         t.reloading = None;
         t.loading = Some(Pending { generation, started: Instant::now() });
+        let by = t.sort_ahead();
         let (tab_id, path, tx, hwnd) = (t.id, t.path.clone(), self.tx.clone(), self.hwnd.clone());
         if let Some(drive) = crate::diskspace::drive_of_location(&path) {
             // Disk space: its page shows the drive's look, started here if there isn't one yet.
@@ -1728,7 +1772,11 @@ impl AppState {
                 );
                 return;
             }
-            let folder = folder::read(&path);
+            let folder = folder::read_sorted(&path, by, Some(&mut |folder| {
+                if tx.send(Loaded::Early { tab_id, generation, folder }).is_ok() {
+                    wake(&hwnd);
+                }
+            }));
             // Send first, then wake the window (see `attach_window` for why this order matters).
             if tx.send(Loaded::Folder { tab_id, generation, folder, finished: Instant::now() }).is_ok() {
                 wake(&hwnd);
@@ -1918,6 +1966,18 @@ impl AppState {
                 Loaded::Branch { tab_id, key, generation, folder } => {
                     changed |= self.branch_read(tab_id, &key, generation, folder);
                 }
+                Loaded::Early { tab_id, generation, folder } => {
+                    let row_h = row_height(self.settings.size, self.theme.row_h);
+                    let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) else { continue };
+                    // (Not when a search has begun, or over a folder being read again: that one is on
+                    // screen whole, and stays until all of it is read.)
+                    let first = t.folder.path != folder.path;
+                    if t.loading.as_ref().is_none_or(|p| p.generation != generation) || t.is_searching() || !(first || t.folder.early) {
+                        continue;
+                    }
+                    take_early(t, folder, row_h);
+                    changed = true;
+                }
                 Loaded::Folder { tab_id, generation, folder, finished } => {
                     let on_screen = self.tabs.get(self.active).is_some_and(|a| a.id == tab_id);
                     let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) else { continue };
@@ -1954,7 +2014,15 @@ impl AppState {
                     // Looking into an archive that needs its password first: asked for, and read
                     // again with it (on the tab on screen only; another tab says so in its list).
                     let ask = folder.ask.clone().filter(|_| on_screen);
-                    apply_listing(t, folder);
+                    if t.folder.early && t.select_after_load.is_none() && folder.error.is_none() {
+                        // Its first items are on screen: the rest joins them, and nothing jumps.
+                        merge_listing(t, folder, &[], row_height(self.settings.size, self.theme.row_h));
+                        t.folder.early = false;
+                        files::select_pending(t);
+                        files::rename_appeared(t);
+                    } else {
+                        apply_listing(t, folder);
+                    }
                     // "Opened in": reading on the background thread + sorting here. Time the result
                     // spent waiting for the UI thread (only at start-up, while the window is being
                     // made) is not the folder's fault, so it's left out.
@@ -2077,11 +2145,12 @@ impl AppState {
         let t = &mut self.tabs[i];
         t.stale = false;
         t.reloading = Some(generation);
+        let by = t.sort_ahead();
         let (tab_id, path, tx, hwnd) = (t.id, t.path.clone(), self.tx.clone(), self.hwnd.clone());
         let started = shell::background("read folder again", move || {
             let _com = ComGuard::init();
             armed.wait();
-            let folder = folder::read(&path);
+            let folder = folder::read_sorted(&path, by, None);
             if tx.send(Loaded::Reload { tab_id, generation, folder }).is_ok() {
                 wake(&hwnd);
             }
@@ -2266,7 +2335,7 @@ impl AppState {
             self.navigate(&path);
         } else if let Some((archive, inner)) = crate::archive::split(&t.folder.path) {
             // A file inside a .zip or .7z: taken out to Glint's temporary folder, then opened there.
-            let item = if inner.is_empty() { e.name.clone() } else { format!("{inner}\\{}", e.name) };
+            let item = if inner.is_empty() { e.name.to_string() } else { format!("{inner}\\{}", e.name) };
             self.extract_then(archive, vec![item], Then::Open);
         } else {
             shell::open(&path);
@@ -2397,7 +2466,7 @@ impl AppState {
         }
         if let Some((archive, inner)) = crate::archive::split(&t.folder.path) {
             // Inside a .zip or .7z: taken out first, as for opening it (open_entry).
-            let item = if inner.is_empty() { e.name.clone() } else { format!("{inner}\\{}", e.name) };
+            let item = if inner.is_empty() { e.name.to_string() } else { format!("{inner}\\{}", e.name) };
             self.extract_then(archive, vec![item], Then::OpenWith);
         } else {
             shell::open_with(self.owner(), &e.path_in(&t.folder.path));
@@ -2440,7 +2509,7 @@ impl AppState {
             return;
         }
         t.filter = text;
-        t.rebuild_view();
+        t.rebuild_sorted();
         t.scroll = 0.0;
         if self.tabs[i].search.as_ref().is_some_and(|s| s.is_dupes()) {
             // Duplicates on screen: the filter only narrows them down.
@@ -2645,7 +2714,7 @@ impl AppState {
             .into_iter()
             .filter_map(|e| t.folder.entries.get(e))
             .filter(|e| fileops::same_path(folder::result_folder(e), &s.root))
-            .map(|e| e.lower.clone())
+            .map(|e| e.lower.to_string())
             .collect();
         t.folder = std::mem::take(&mut s.listing);
         t.selected = vec![false; t.folder.entries.len()];
@@ -2656,7 +2725,7 @@ impl AppState {
         t.rebuild_view();
         t.scroll = 0.0;
         for (e, entry) in t.folder.entries.iter().enumerate() {
-            if keep.contains(&entry.lower) && t.pos[e] != u32::MAX {
+            if keep.contains(&*entry.lower) && t.pos[e] != u32::MAX {
                 t.selected[e] = true;
                 t.focus.get_or_insert(e);
             }
@@ -2683,7 +2752,7 @@ impl AppState {
             // Right in this folder: it's in the listing that just came back.
             let t = &mut self.tabs[i];
             t.clear_selection();
-            if let Some(row) = t.folder.entries.iter().position(|e| e.lower == name.to_lowercase()).and_then(|e| t.row_of(e)) {
+            if let Some(row) = t.folder.entries.iter().position(|e| *e.lower == name.to_lowercase()).and_then(|e| t.row_of(e)) {
                 t.select_only_row(row);
                 t.reveal_focus = true;
             }
@@ -2922,6 +2991,19 @@ fn clear_results(t: &mut Tab) {
     t.scroll = 0.0;
 }
 
+/// Shows the items a folder still being read has so far. What is to be selected in it (a file
+/// from "Show in folder", a new item) waits for the whole folder.
+fn take_early(t: &mut Tab, mut folder: Folder, row_h: f32) {
+    folder.early = true;
+    if t.folder.early && t.folder.path == folder.path {
+        merge_listing(t, folder, &[], row_h);
+        return;
+    }
+    let waits = (t.select_after_load.take(), t.pending_select.take(), t.appear.take());
+    apply_listing(t, folder);
+    (t.select_after_load, t.pending_select, t.appear) = waits;
+}
+
 /// Puts a freshly read folder into its tab, keeping selection and scroll on a refresh.
 pub(crate) fn apply_listing(t: &mut Tab, folder: Folder) {
     let refresh = folder.path == t.folder.path && !t.folder.entries.is_empty();
@@ -2956,7 +3038,7 @@ pub(crate) fn apply_listing(t: &mut Tab, folder: Folder) {
     if !refresh {
         t.scroll = 0.0;
     }
-    t.rebuild_view();
+    t.rebuild_sorted();
     // Names are found again through one index of the new listing (lower-case name, or a drive's
     // root, -> entry). Searching the listing once per name would freeze the window for seconds
     // when 10,000 selected files are refreshed: 10,000 x 10,000 comparisons.
@@ -2964,7 +3046,7 @@ pub(crate) fn apply_listing(t: &mut Tab, folder: Folder) {
     if !keep.is_empty() || focus_name.is_some() || t.select_after_load.is_some() {
         index.reserve(t.folder.entries.len());
         for (i, e) in t.folder.entries.iter().enumerate() {
-            index.entry(e.lower.clone()).or_insert(i);
+            index.entry(e.lower.to_string()).or_insert(i);
             if let Some(target) = &e.target {
                 index.entry(target.to_lowercase()).or_insert(i);
             }
@@ -3022,7 +3104,7 @@ fn merge_listing(t: &mut Tab, folder: Folder, renamed: &[(String, String)], row_
     }
     // What to find again: drives by their root ("e:\" keeps its place when the stick's label
     // changes), everything else by its name.
-    let key = |e: &Entry| e.target.as_deref().map_or_else(|| e.lower.clone(), str::to_lowercase);
+    let key = |e: &Entry| e.target.as_deref().map_or_else(|| e.lower.to_string(), str::to_lowercase);
     let key_of = |i: usize| t.folder.entries.get(i).map(key);
     let selected: Vec<String> = t.selected_entries().into_iter().filter_map(key_of).collect();
     let focus = t.focus.and_then(key_of);
@@ -3041,7 +3123,7 @@ fn merge_listing(t: &mut Tab, folder: Folder, renamed: &[(String, String)], row_
     t.selected = vec![false; t.folder.entries.len()];
     t.focus = None;
     t.anchor = None;
-    t.rebuild_view();
+    t.rebuild_sorted();
 
     // One index of the new listing (see apply_listing for why).
     let index: HashMap<String, usize> = t.folder.entries.iter().enumerate().map(|(i, e)| (key(e), i)).collect();
@@ -3135,16 +3217,71 @@ mod tests {
     use super::*;
     use crate::folder::EntryKind;
 
+    /// The search bar and a folder sorted while it was read show what sorting from the start would.
+    #[test]
+    fn the_kept_order_gives_the_same_list() {
+        let names: Vec<String> = (0..3_000u32).map(|i| format!("{} {}.txt", ["Alfa", "beta", "\u{c5}l"][i as usize % 3], i.wrapping_mul(997) % 3_001)).collect();
+        let entries: Vec<Entry> = names.iter().enumerate().map(|(i, n)| Entry { size: i as u64 % 5, attributes: if i % 11 == 0 { 2 } else { 0 }, ..file(n) }).collect();
+        for key in [SortKey::Name, SortKey::Size] {
+            let mut t = Tab::new(1, "C:\\t".into());
+            (t.sort, t.descending) = (key, true);
+            let mut read = Folder { path: "C:\\t".into(), entries: entries.clone(), ..Default::default() };
+            read.order = folder::Order::new(&read.entries, t.sort_ahead().unwrap());
+            apply_listing(&mut t, read);
+            assert!(t.folder.order.is_some(), "used as it came");
+            let mut plain = Tab::new(2, "C:\\t".into());
+            (plain.sort, plain.descending) = (key, true);
+            apply_listing(&mut plain, Folder { path: "C:\\t".into(), entries: entries.clone(), ..Default::default() });
+            assert!(t.view == plain.view && t.pos == plain.pos && t.visible_total == plain.visible_total);
+            for typed in ["a", "al", "alfa 1", "", "zzz", "\u{e5}l", "size:>2", ""] {
+                (t.filter, plain.filter) = (typed.into(), typed.into());
+                t.rebuild_sorted();
+                plain.rebuild_view();
+                assert!(t.view == plain.view && t.pos == plain.pos && t.visible_total == plain.visible_total, "{key:?} {typed:?}");
+            }
+            // Sorted another way, or changed: the kept order isn't used.
+            t.descending = false;
+            plain.descending = false;
+            t.rebuild_sorted();
+            plain.rebuild_view();
+            assert!(t.view == plain.view);
+            t.folder.entries[5] = Entry { size: 99, ..file("zz last.txt") };
+            plain.folder.entries[5] = t.folder.entries[5].clone();
+            t.rebuild_view();
+            plain.rebuild_view();
+            assert!(t.view == plain.view && t.folder.order.is_none());
+        }
+    }
+
+    /// A folder still being read shows its first items; the rest joins them and nothing jumps.
+    #[test]
+    fn first_items_stay_put_when_the_rest_comes() {
+        let part = |names: &[&str]| Folder { path: "C:\\t".into(), entries: names.iter().map(|n| file(n)).collect(), ..Default::default() };
+        let mut t = Tab::new(1, "C:\\t".into());
+        t.select_after_load = Some("c.txt".into());
+        take_early(&mut t, part(&["d.txt", "b.txt"]), 20.0);
+        assert!(t.folder.early && t.view.len() == 2 && t.select_after_load.is_some(), "what is to be selected waits");
+        t.select_after_load = None;
+        t.select_only_row(1);
+        take_early(&mut t, part(&["d.txt", "b.txt", "a.txt"]), 20.0);
+        assert!(t.folder.early);
+        assert_eq!(t.focus.map(|i| t.folder.entries[i].name.to_string()).as_deref(), Some("d.txt"));
+        merge_listing(&mut t, part(&["d.txt", "b.txt", "a.txt", "c.txt"]), &[], 20.0);
+        assert!(!t.folder.early && t.view.len() == 4);
+        assert_eq!(t.selected_entries().len(), 1);
+        assert_eq!(t.focus.map(|i| t.folder.entries[i].name.to_string()).as_deref(), Some("d.txt"));
+    }
+
     fn file(name: &str) -> Entry {
         Entry {
             name: name.into(),
-            lower: name.to_lowercase(),
+            lower: name.to_lowercase().into(),
             kind: EntryKind::File,
             size: 1,
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: folder::extension(name),
+            ext: folder::extension(name).into(),
             type_name: Arc::from("File"),
             target: None,
             free: 0,
@@ -3184,7 +3321,7 @@ mod tests {
         let entries = ["D:\\b\\1.txt", "C:\\z\\2.txt", "C:\\a\\3.txt"].iter().map(|p| Entry { target: Some(p.to_string()), ..file(folder::file_name(p)) }).collect::<Vec<_>>();
         apply_listing(&mut t, Folder { path: "glint:tag:red".into(), entries, ..Default::default() });
         t.set_sort(SortKey::Folder, false);
-        let names = |t: &Tab| t.view.iter().map(|&i| t.folder.entries[i as usize].name.clone()).collect::<Vec<_>>();
+        let names = |t: &Tab| t.view.iter().map(|&i| t.folder.entries[i as usize].name.to_string()).collect::<Vec<_>>();
         assert_eq!(names(&t), ["3.txt", "2.txt", "1.txt"]);
         apply_listing(&mut t, listing(&["a.txt"]));
         assert_eq!(t.sort, SortKey::Name);
@@ -3455,15 +3592,15 @@ mod tests {
     }
 
     fn shown(t: &Tab) -> Vec<&str> {
-        (0..t.view.len()).filter_map(|r| t.entry_at(r)).map(|e| e.name.as_str()).collect()
+        (0..t.view.len()).filter_map(|r| t.entry_at(r)).map(|e| &*e.name).collect()
     }
 
     fn selected(t: &Tab) -> Vec<&str> {
-        t.selected_entries().iter().map(|&i| t.folder.entries[i].name.as_str()).collect()
+        t.selected_entries().iter().map(|&i| &*t.folder.entries[i].name).collect()
     }
 
     fn focused(t: &Tab) -> Option<&str> {
-        t.focus.map(|i| t.folder.entries[i].name.as_str())
+        t.focus.map(|i| &*t.folder.entries[i].name)
     }
 
     #[test]
@@ -3491,7 +3628,7 @@ mod tests {
         assert_eq!(shown(&t), vec!["a.txt", "d.txt", "f.txt"], "new items in their sorted place, deleted ones gone");
         assert_eq!(selected(&t), vec!["d.txt", "f.txt"]);
         assert_eq!(focused(&t), Some("f.txt"));
-        assert_eq!(t.anchor.map(|i| t.folder.entries[i].name.as_str()), Some("d.txt"));
+        assert_eq!(t.anchor.map(|i| &*t.folder.entries[i].name), Some("d.txt"));
     }
 
     #[test]
@@ -3519,7 +3656,7 @@ mod tests {
         let mut more = refs.clone();
         more.extend(["a1.txt", "a2.txt", "a3.txt"]); // three new items above it
         merge_listing(&mut t, listing(&more), &[], size::ROW_H);
-        assert_eq!(t.entry_at((t.scroll / size::ROW_H) as usize).map(|e| e.name.as_str()), Some("f20.txt"));
+        assert_eq!(t.entry_at((t.scroll / size::ROW_H) as usize).map(|e| &*e.name), Some("f20.txt"));
         assert_eq!(t.scroll, 13.0 * size::ROW_H + 5.0);
         // At the very top it stays at the top, so new items there show.
         t.scroll = 0.0;
@@ -3527,7 +3664,7 @@ mod tests {
         even_more.push("a0.txt");
         merge_listing(&mut t, listing(&even_more), &[], size::ROW_H);
         assert_eq!(t.scroll, 0.0);
-        assert_eq!(t.entry_at(0).map(|e| e.name.as_str()), Some("a0.txt"));
+        assert_eq!(t.entry_at(0).map(|e| &*e.name), Some("a0.txt"));
     }
 
     #[test]
@@ -3579,14 +3716,14 @@ mod tests {
     /// Opens the item called `name` in the tab's folder, as a double-click does, and waits for
     /// what it shows.
     fn open_named(a: &mut AppState, name: &str) {
-        let i = a.tab().folder.entries.iter().position(|e| e.name == name).unwrap_or_else(|| panic!("no {name} in {}", a.tab().path));
+        let i = a.tab().folder.entries.iter().position(|e| e.name == name.into()).unwrap_or_else(|| panic!("no {name} in {}", a.tab().path));
         a.open_entry(i);
         settle(a);
     }
 
     /// The names the tab shows, sorted, and its error.
     fn showing(a: &AppState) -> (Vec<String>, Option<String>) {
-        let mut names: Vec<String> = a.tab().folder.entries.iter().map(|e| e.name.clone()).collect();
+        let mut names: Vec<String> = a.tab().folder.entries.iter().map(|e| e.name.to_string()).collect();
         names.sort();
         (names, a.tab().folder.error.clone())
     }
@@ -3691,7 +3828,7 @@ mod tests {
             s.refresh = Some(Default::default());
         }
         take_results(&mut t, search::Batch { entries: paths(&["a", "d", "e"]), done: true, capped: true, ..Default::default() });
-        let mut names: Vec<&str> = t.folder.entries.iter().map(|e| e.name.as_str()).collect();
+        let mut names: Vec<&str> = t.folder.entries.iter().map(|e| &*e.name).collect();
         names.sort();
         assert_eq!(names, ["a", "d", "e"]);
         assert!(t.search.as_ref().is_some_and(|s| s.refresh.is_none()));
@@ -3706,17 +3843,17 @@ mod tests {
         t.search = Some(search::test_search("C:\\x"));
         let paths = |names: &[&str]| names.iter().map(|n| result(&format!("C:\\x\\{n}"))).collect::<Vec<_>>();
         take_results(&mut t, search::Batch { entries: paths(&["a", "b", "c"]), done: true, capped: true, ..Default::default() });
-        let b = t.folder.entries.iter().position(|e| e.name == "b").unwrap();
+        let b = t.folder.entries.iter().position(|e| e.name == "b".into()).unwrap();
         t.selected.iter_mut().for_each(|s| *s = false);
         t.selected[b] = true;
         if let Some(s) = t.search.as_mut() {
             s.refresh = Some(Default::default());
         }
         take_results(&mut t, search::Batch { entries: paths(&["a", "d", "e"]), done: true, capped: true, ..Default::default() });
-        let mut names: Vec<&str> = t.folder.entries.iter().map(|e| e.name.as_str()).collect();
+        let mut names: Vec<&str> = t.folder.entries.iter().map(|e| &*e.name).collect();
         names.sort();
         assert_eq!(names, ["a", "b", "d", "e"]);
-        let picked: Vec<&str> = t.folder.entries.iter().enumerate().filter(|(i, _)| t.selected[*i]).map(|(_, e)| e.name.as_str()).collect();
+        let picked: Vec<&str> = t.folder.entries.iter().enumerate().filter(|(i, _)| t.selected[*i]).map(|(_, e)| &*e.name).collect();
         assert_eq!(picked, ["b"]);
     }
 
@@ -3727,21 +3864,21 @@ mod tests {
         t.search = Some(search::test_search("C:\\x"));
         let first = search::Batch { entries: ["C:\\x\\a.txt", "C:\\x\\gone.txt", "C:\\x\\c.txt"].iter().map(|p| result(p)).collect(), ..Default::default() };
         take_results(&mut t, first);
-        let c = t.folder.entries.iter().position(|e| e.name == "c.txt").unwrap();
+        let c = t.folder.entries.iter().position(|e| e.name == "c.txt".into()).unwrap();
         t.select_only_row(t.view.iter().position(|&i| i as usize == c).unwrap());
         // The walk: c.txt has grown, d.txt is new.
         let grown = Entry { size: 99, ..result("C:\\x\\c.txt") };
         take_results(&mut t, search::Batch { entries: vec![result("C:\\x\\d.txt")], changed: vec![grown], ..Default::default() });
         assert_eq!(t.folder.entries.len(), 4, "changed in place, not twice");
-        assert_eq!(t.folder.entries.iter().find(|e| e.name == "c.txt").unwrap().size, 99);
+        assert_eq!(t.folder.entries.iter().find(|e| e.name == "c.txt".into()).unwrap().size, 99);
         // gone.txt was deleted since: it goes, and c.txt stays the one selected and under the cursor.
         take_results(&mut t, search::Batch { gone: vec!["C:\\x\\gone.txt".into()], done: true, ..Default::default() });
-        let mut names: Vec<&str> = t.folder.entries.iter().map(|e| e.name.as_str()).collect();
+        let mut names: Vec<&str> = t.folder.entries.iter().map(|e| &*e.name).collect();
         names.sort();
         assert_eq!(names, ["a.txt", "c.txt", "d.txt"]);
         assert_eq!(t.selected.len(), 3);
         assert_eq!(selected_paths(&t), vec!["C:\\x\\c.txt"]);
-        assert_eq!(t.focus.map(|i| t.folder.entries[i].name.as_str()), Some("c.txt"));
+        assert_eq!(t.focus.map(|i| &*t.folder.entries[i].name), Some("c.txt"));
         // A path given twice, or one not shown, is no trouble.
         take_results(&mut t, search::Batch { gone: vec!["C:\\x\\nowhere".into(), "C:\\x\\a.txt".into(), "C:\\x\\a.txt".into()], ..Default::default() });
         assert_eq!(t.folder.entries.len(), 2);
@@ -4274,11 +4411,11 @@ mod tests {
     #[test]
     fn a_name_with_a_bar_is_selected_after_loading() {
         let mut app = AppState::for_tests(Settings::default());
-        let entry = |n: &str| folder::Entry { name: n.into(), lower: n.to_lowercase(), kind: folder::EntryKind::File, size: 1, modified: 0, created: 0, attributes: 0, ext: folder::extension(n), type_name: std::sync::Arc::from("File"), target: None, free: 0 };
+        let entry = |n: &str| folder::Entry { name: n.into(), lower: n.to_lowercase().into(), kind: folder::EntryKind::File, size: 1, modified: 0, created: 0, attributes: 0, ext: folder::extension(n).into(), type_name: std::sync::Arc::from("File"), target: None, free: 0 };
         let t = &mut app.tabs[0];
         t.select_after_load = Some("a|b.txt".into());
         apply_listing(t, Folder { path: "C:\\in.zip".into(), entries: vec![entry("a"), entry("a|b.txt"), entry("b.txt")], ..Default::default() });
-        let picked: Vec<&str> = t.folder.entries.iter().enumerate().filter(|(i, _)| t.selected[*i]).map(|(_, e)| e.name.as_str()).collect();
+        let picked: Vec<&str> = t.folder.entries.iter().enumerate().filter(|(i, _)| t.selected[*i]).map(|(_, e)| &*e.name).collect();
         assert_eq!(picked, ["a|b.txt"]);
     }
 
@@ -4302,15 +4439,15 @@ mod tests {
     #[test]
     fn several_files_to_select_after_loading_are_all_selected() {
         let mut app = AppState::for_tests(Settings::default());
-        let entry = |n: &str| folder::Entry { name: n.into(), lower: n.to_lowercase(), kind: folder::EntryKind::File, size: 1, modified: 0, created: 0, attributes: 0, ext: folder::extension(n), type_name: std::sync::Arc::from("File"), target: None, free: 0 };
+        let entry = |n: &str| folder::Entry { name: n.into(), lower: n.to_lowercase().into(), kind: folder::EntryKind::File, size: 1, modified: 0, created: 0, attributes: 0, ext: folder::extension(n).into(), type_name: std::sync::Arc::from("File"), target: None, free: 0 };
         let t = &mut app.tabs[0];
         t.select_after_load = Some(format!("two.txt{}three.txt", crate::life::SELECT_SEP));
         apply_listing(t, Folder { path: "C:\\multi".into(), entries: vec![entry("one.txt"), entry("three.txt"), entry("two.txt")], ..Default::default() });
-        let picked: Vec<&str> = t.folder.entries.iter().enumerate().filter(|(i, _)| t.selected[*i]).map(|(_, e)| e.name.as_str()).collect();
+        let picked: Vec<&str> = t.folder.entries.iter().enumerate().filter(|(i, _)| t.selected[*i]).map(|(_, e)| &*e.name).collect();
         let mut picked = picked;
         picked.sort();
         assert_eq!(picked, ["three.txt", "two.txt"]);
-        assert_eq!(t.focus.map(|i| t.folder.entries[i].name.as_str()), Some("two.txt"), "the first named is focused");
+        assert_eq!(t.focus.map(|i| &*t.folder.entries[i].name), Some("two.txt"), "the first named is focused");
     }
 
     #[test]

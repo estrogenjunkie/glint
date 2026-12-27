@@ -201,7 +201,7 @@ impl StatusBar {
             let sum: u64 = tab.view.iter().filter_map(|&i| tab.folder.entries.get(i as usize)).filter(|e| e.kind == crate::folder::EntryKind::File).map(|e| e.size).sum();
             s.push_str(&format!("  \u{00b7}  {}", format_size(sum)));
         }
-        if tab.loading.is_some() && tab.path != tab.folder.path {
+        if tab.loading.is_some() && (tab.path != tab.folder.path || tab.folder.early) {
             s.push_str("  \u{00b7}  loading\u{2026}");
         }
         // (With the number of items left out, the first thing has no dot before it.)
@@ -420,13 +420,13 @@ mod tests {
     fn entry(name: &str, kind: crate::folder::EntryKind, size: u64) -> crate::folder::Entry {
         crate::folder::Entry {
             name: name.into(),
-            lower: name.to_lowercase(),
+            lower: name.to_lowercase().into(),
             kind,
             size,
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: crate::folder::extension(name),
+            ext: crate::folder::extension(name).into(),
             type_name: std::sync::Arc::from("File"),
             target: None,
             free: 0,
@@ -566,13 +566,13 @@ mod tests {
         app.tabs[0].search = Some(search);
         let file = |name: &str, set: u64, size: u64| crate::folder::Entry {
             name: name.into(),
-            lower: name.to_lowercase(),
+            lower: name.to_lowercase().into(),
             kind: crate::folder::EntryKind::File,
             size,
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: crate::folder::extension(name),
+            ext: crate::folder::extension(name).into(),
             type_name: std::sync::Arc::from("File"),
             target: Some(format!("C:\\t\\{set}\\{name}")),
             free: set,

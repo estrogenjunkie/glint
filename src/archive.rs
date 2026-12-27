@@ -42,7 +42,6 @@ use crate::folder::{self, Entry, EntryKind, Folder};
 
 mod edit;
 pub use edit::{change, forget_old_versions, swap, Change};
-use crate::icons;
 
 const ATTR_DIRECTORY: u32 = 0x10;
 
@@ -952,7 +951,7 @@ fn children(items: &[Item], inner: &str) -> Result<Vec<Entry>, String> {
     let mut entries: Vec<Entry> = Vec::new();
     // (lower-case name, is folder) -> where in `entries`.
     let mut seen: HashMap<(String, bool), usize> = HashMap::new();
-    let mut types: HashMap<String, Arc<str>> = HashMap::new();
+    let mut types = folder::Types::default();
     for item in items {
         let Some(parts) = under(item, &want) else { continue };
         if parts.len() == n {
@@ -991,12 +990,13 @@ fn children(items: &[Item], inner: &str) -> Result<Vec<Entry>, String> {
     }
 }
 
-fn entry(name: &str, is_dir: bool, size: u64, modified: u64, types: &mut HashMap<String, Arc<str>>) -> Entry {
-    let ext = if is_dir { String::new() } else { folder::extension(name) };
-    let type_name = types.entry(if is_dir { "\\dir".to_string() } else { ext.clone() }).or_insert_with(|| icons::type_name(&ext, is_dir)).clone();
+fn entry(name: &str, is_dir: bool, size: u64, modified: u64, types: &mut folder::Types) -> Entry {
+    let name: Arc<str> = name.into();
+    let lower = folder::lower_of(&name);
+    let (ext, type_name) = types.of(&lower, is_dir);
     Entry {
-        name: name.to_string(),
-        lower: name.to_lowercase(),
+        name,
+        lower,
         kind: if is_dir { EntryKind::Folder } else { EntryKind::File },
         size,
         modified,

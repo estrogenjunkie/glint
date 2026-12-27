@@ -18,7 +18,7 @@
 //!   stored in as few bytes as they need. A file that ends early, doesn't add up, is of another
 //!   version or belongs to another drive counts as no index.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -117,7 +117,7 @@ fn under(dir: &str, root: &str) -> bool {
 pub fn answer(place: &Place, filter: &NameFilter, show_hidden: bool, show_system: bool, cancel: &AtomicBool, limit: usize) -> Option<Vec<Entry>> {
     // Type names ("Text Document") come from the shell, which needs COM.
     let _com = ComGuard::init();
-    let mut types: HashMap<String, Arc<str>> = HashMap::new();
+    let mut types = folder::Types::default();
     let mut found = Vec::new();
     // The folders that don't show (and everything in them): a folder comes after the one it's in.
     let mut unseen: HashSet<String> = HashSet::new();
@@ -149,7 +149,7 @@ pub fn answer(place: &Place, filter: &NameFilter, show_hidden: bool, show_system
 }
 
 /// An item of the index as the list shows it (as folder.rs `entry_from` makes it from a listing).
-fn entry_of(it: &Item, types: &mut HashMap<String, Arc<str>>) -> Option<Entry> {
+fn entry_of(it: &Item, types: &mut folder::Types) -> Option<Entry> {
     let mut data = WIN32_FIND_DATAW { dwFileAttributes: it.attributes, nFileSizeHigh: (it.size >> 32) as u32, nFileSizeLow: it.size as u32, ..Default::default() };
     data.ftLastWriteTime = FILETIME { dwLowDateTime: it.modified as u32, dwHighDateTime: (it.modified >> 32) as u32 };
     let name: Vec<u16> = it.name.encode_utf16().collect();
@@ -761,7 +761,7 @@ mod tests {
         assert_eq!(names("report size:>1kb", true, false), [format!("{root}\\Hidden\\deeper\\report deep.txt")]);
         assert_eq!(names("*.txt -secret -deep", true, false), [format!("{root}\\Hidden\\report inside.txt"), format!("{root}\\report.txt")]);
         let e = &answer(&s.place, &NameFilter::new("report.txt"), false, false, &AtomicBool::new(false), 10).unwrap()[0];
-        assert_eq!((e.name.as_str(), e.size, e.modified, e.kind), ("report.txt", 10, 133_000_000_000_000_010, folder::EntryKind::File));
+        assert_eq!((&*e.name, e.size, e.modified, e.kind), ("report.txt", 10, 133_000_000_000_000_010, folder::EntryKind::File));
     }
 
     /// A half-written index a Glint that isn't running any more left goes when the next walk

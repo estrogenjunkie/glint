@@ -346,7 +346,7 @@ pub fn paint(r: &mut Renderer, theme: &Theme, app: &AppState, tab: &Tab, home: &
                 let Some(e) = tab.folder.entries.get(i) else { continue };
                 let selected = tab.is_selected(i);
                 let is_tile = i < parts.recent;
-                let faded = cut.is_some_and(|c| c.contains(&e.lower));
+                let faded = cut.is_some_and(|c| c.contains(&*e.lower));
                 if selected && is_tile {
                     r.fill_paint(b, theme.radius.min(6.0), &theme.accent_tint_paint);
                 } else if selected {
@@ -562,13 +562,13 @@ mod tests {
     fn entry(name: &str, folder: bool) -> Entry {
         Entry {
             name: name.into(),
-            lower: name.to_lowercase(),
+            lower: name.to_lowercase().into(),
             kind: if folder { folder::EntryKind::Folder } else { folder::EntryKind::File },
             size: 1,
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: folder::extension(name),
+            ext: folder::extension(name).into(),
             type_name: std::sync::Arc::from("File"),
             target: Some(format!("C:\\Users\\YourName\\{name}")),
             free: 0,

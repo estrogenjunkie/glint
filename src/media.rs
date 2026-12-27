@@ -419,13 +419,13 @@ mod tests {
     fn entry(name: &str, kind: EntryKind, modified: u64) -> Entry {
         Entry {
             name: name.into(),
-            lower: name.to_lowercase(),
+            lower: name.to_lowercase().into(),
             kind,
             size: 1,
             modified,
             created: 0,
             attributes: 0,
-            ext: if kind == EntryKind::File { folder::extension(name) } else { String::new() },
+            ext: if kind == EntryKind::File { folder::extension(name).into() } else { String::new().into() },
             type_name: Arc::from("x"),
             target: None,
             free: 0,
@@ -500,7 +500,7 @@ mod tests {
         let sorted = |descending: bool, folders_first: bool| {
             let mut view: Vec<u32> = (0..entries.len() as u32).collect();
             folder::sort_view_by(&entries, &mut view, descending, folders_first, &values);
-            view.iter().map(|&i| entries[i as usize].name.as_str()).collect::<Vec<_>>()
+            view.iter().map(|&i| &*entries[i as usize].name).collect::<Vec<_>>()
         };
         assert_eq!(sorted(true, true), vec!["folder", "big.jpg", "small.jpg", "a.jpg", "b.jpg", "notes.txt"]);
         assert_eq!(sorted(false, true), vec!["folder", "small.jpg", "big.jpg", "a.jpg", "b.jpg", "notes.txt"]);
@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(sort_value(SortKey::Dimensions, &Facts { dims: None, length: Some(5) }), None);
         let mut view: Vec<u32> = (0..entries.len() as u32).collect();
         sort_view(&entries, &mut view, "C:\\nothing read here", SortKey::Length, true, false);
-        assert_eq!(view.iter().map(|&i| entries[i as usize].name.as_str()).collect::<Vec<_>>(), vec!["a.jpg", "b.jpg", "big.jpg", "folder", "notes.txt", "small.jpg"]);
+        assert_eq!(view.iter().map(|&i| &*entries[i as usize].name).collect::<Vec<_>>(), vec!["a.jpg", "b.jpg", "big.jpg", "folder", "notes.txt", "small.jpg"]);
     }
 
     /// A tiny 24-bit BMP of `w` x `h` pixels.

@@ -75,7 +75,7 @@ All code is in `src/`.
 | `anim.rs` | Animated GIFs for the Space preview, decoded with WIC off the UI thread. |
 | `video.rs` | Playing videos in the Space preview, with Media Foundation. |
 | `peek.rs` | Looking inside files off the UI thread: picture size, media length, folder counts, text, full-size pictures. |
-| `thumbs.rs` | Thumbnails for the panel, the preview and the icon views, made on a background thread and kept in an LRU cache. |
+| `thumbs.rs` | Thumbnails for the panel, the preview and the icon views, made on a few background threads and kept in an LRU cache. |
 | `icons.rs` | File, drive and Recycle Bin icons, type names, and which extensions Windows knows. |
 | `app.rs` | The state: tabs, history, listings, selection, sorting, the filter and subfolder search, navigation, background reads and the folder watch. |
 | `app/files.rs` | File commands: copy, cut, paste, delete, rename, new folder and text file. |

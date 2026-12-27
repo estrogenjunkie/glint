@@ -462,7 +462,7 @@ impl Lister {
         crate::shell::background("glint-sort-folders", move || {
             let _com = crate::shell::ComGuard::init();
             let read = folder::read(&dir);
-            let mut names: Vec<String> = read.entries.iter().filter(|e| e.is_container() && !e.is_hidden()).map(|e| e.name.clone()).collect();
+            let mut names: Vec<String> = read.entries.iter().filter(|e| e.is_container() && !e.is_hidden()).map(|e| e.name.to_string()).collect();
             names.sort_by(|a, b| folder::natural_cmp(&a.to_lowercase(), &b.to_lowercase()));
             names.truncate(500);
             done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, Arc::new(names), 200);

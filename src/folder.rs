@@ -48,9 +48,10 @@ pub enum EntryKind {
 /// One item in a folder.
 #[derive(Clone, Debug)]
 pub struct Entry {
-    pub name: String,
-    /// The name in lower case, for sorting, filtering and type-to-jump.
-    pub lower: String,
+    pub name: Arc<str>,
+    /// The name in lower case, for sorting, filtering and type-to-jump. The same text as `name`,
+    /// not a copy, when that is in lower case already ([`lower_of`]).
+    pub lower: Arc<str>,
     pub kind: EntryKind,
     /// Bytes (for drives: total size).
     pub size: u64,
@@ -60,7 +61,8 @@ pub struct Entry {
     pub created: u64,
     pub attributes: u32,
     /// The extension in lower case without the dot ("" for none and for folders).
-    pub ext: String,
+    /// Shared by the files of one listing that have it.
+    pub ext: Arc<str>,
     /// What Windows calls this kind of file ("Text Document", "File folder").
     pub type_name: Arc<str>,
     /// Where opening it goes when that isn't folder + name: drives ("C:\"), and search results,
@@ -68,6 +70,44 @@ pub struct Entry {
     pub target: Option<String>,
     /// Drives only: free bytes.
     pub free: u64,
+}
+
+/// `name` in lower case, for [`Entry::lower`].
+pub fn lower_of(name: &Arc<str>) -> Arc<str> {
+    // (ASCII capitals or any letter outside ASCII: worked out. The rest is as it is.)
+    if name.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
+        return name.clone();
+    }
+    let lower = name.to_lowercase();
+    if lower == **name { name.clone() } else { lower.into() }
+}
+
+/// The extensions seen in one listing, each with what Windows calls such a file: every entry shares
+/// these texts instead of holding its own.
+#[derive(Default)]
+pub struct Types {
+    /// A folder's: no extension, and "File folder".
+    folder: Option<(Arc<str>, Arc<str>)>,
+    files: HashMap<Arc<str>, Arc<str>>,
+    /// The name being read (kept, so it doesn't take new memory for every item).
+    name: String,
+}
+
+impl Types {
+    /// The extension ("" for a folder) and type name of the item called `lower` (in lower case).
+    pub fn of(&mut self, lower: &str, is_dir: bool) -> (Arc<str>, Arc<str>) {
+        if is_dir {
+            return self.folder.get_or_insert_with(|| (Arc::from(""), icons::type_name("", true))).clone();
+        }
+        let ext = after_dot(lower);
+        if let Some((ext, kind)) = self.files.get_key_value(ext) {
+            return (ext.clone(), kind.clone());
+        }
+        let kind = icons::type_name(ext, false);
+        let ext: Arc<str> = ext.into();
+        self.files.insert(ext.clone(), kind.clone());
+        (ext, kind)
+    }
 }
 
 impl Entry {
@@ -95,7 +135,7 @@ impl Entry {
     /// name, in lower case. Names alone aren't enough in the Recycle Bin, which can hold three
     /// "notes.txt" deleted from three folders.
     pub fn key(&self) -> String {
-        self.target.as_deref().map_or_else(|| self.lower.clone(), str::to_lowercase)
+        self.target.as_deref().map_or_else(|| self.lower.to_string(), str::to_lowercase)
     }
 }
 
@@ -135,6 +175,52 @@ pub struct Folder {
     /// A network folder's last seen files (lastseen.rs), not what's there now: when they were seen,
     /// as a FILETIME. Read only.
     pub last_seen: Option<u64>,
+    /// `entries` in sorted order, worked out once and kept: by the reading thread for a big folder
+    /// (so the window doesn't wait for it), and for the search bar, which then only leaves items
+    /// out. Whoever changes `entries` has it dropped by `Tab::rebuild_view`.
+    pub order: Option<Order>,
+    /// The folder is still being read: these are its first items.
+    pub early: bool,
+}
+
+/// How a list is sorted by a column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sorting {
+    pub key: SortKey,
+    pub descending: bool,
+    pub folders_first: bool,
+}
+
+/// All of a folder's entries in the order of one [`Sorting`].
+#[derive(Clone, Debug)]
+pub struct Order {
+    pub by: Sorting,
+    pub rows: Vec<u32>,
+}
+
+impl Order {
+    /// None for a sort that needs more than the entries themselves (media.rs reads those values).
+    pub fn new(entries: &[Entry], by: Sorting) -> Option<Order> {
+        if matches!(by.key, SortKey::Dimensions | SortKey::Length) {
+            return None;
+        }
+        let mut rows: Vec<u32> = (0..entries.len() as u32).collect();
+        sort_view(entries, &mut rows, by.key, by.descending, by.folders_first);
+        Some(Order { by, rows })
+    }
+}
+
+/// From this many items on, the thread that reads a folder sorts it too.
+pub const SORT_WHILE_READING: usize = 2_000;
+
+/// [`read`], sorted for the list that will show it. A folder on disk that takes long gives what it
+/// has so far to `early`, a few times on the way.
+pub fn read_sorted(path: &str, by: Option<Sorting>, early: Option<&mut dyn FnMut(Folder)>) -> Folder {
+    let mut folder = read_with(path, early);
+    if folder.entries.len() >= SORT_WHILE_READING {
+        folder.order = by.and_then(|by| Order::new(&folder.entries, by));
+    }
+    folder
 }
 
 /// A drive for This PC and the sidebar.
@@ -185,6 +271,13 @@ pub fn is_place(path: &str) -> bool {
 
 /// Reads one folder. Never panics; problems end up in `Folder::error`.
 pub fn read(path: &str) -> Folder {
+    read_with(path, None)
+}
+
+/// When a read that is still going first shows what it has. (Most folders are done long before.)
+const EARLY_AFTER: Duration = Duration::from_millis(250);
+
+fn read_with(path: &str, mut early: Option<&mut dyn FnMut(Folder)>) -> Folder {
     let start = Instant::now();
     let mut folder = if recycle::is_bin(path) {
         recycle::read()
@@ -208,7 +301,15 @@ pub fn read(path: &str) -> Folder {
         crate::archive::read(&archive, &inner, path)
     } else {
         let mut f = Folder { path: path.to_string(), ..Default::default() };
-        match list_dir(path) {
+        // Each time three times later than the last, so showing them costs little of the read.
+        let mut next = EARLY_AFTER;
+        let listed = list_dir(path, |so_far| {
+            if let Some(show) = early.as_mut().filter(|_| start.elapsed() >= next) {
+                show(Folder { path: path.to_string(), entries: so_far.to_vec(), ..Default::default() });
+                next = start.elapsed() * 3;
+            }
+        });
+        match listed {
             Ok(entries) => f.entries = entries,
             Err(msg) => f.error = Some(msg),
         }
@@ -219,7 +320,8 @@ pub fn read(path: &str) -> Folder {
     folder
 }
 
-fn list_dir(path: &str) -> Result<Vec<Entry>, String> {
+/// `going` gets the items so far every now and then.
+fn list_dir(path: &str, mut going: impl FnMut(&[Entry])) -> Result<Vec<Entry>, String> {
     let pattern = wide_path(&join(path, "*"));
     let mut data = WIN32_FIND_DATAW::default();
     // SAFETY: `pattern` is NUL-terminated and outlives the call; `data` is a valid WIN32_FIND_DATAW.
@@ -249,11 +351,14 @@ fn list_dir(path: &str) -> Result<Vec<Entry>, String> {
         }
     };
     let mut entries = Vec::with_capacity(256);
-    let mut types: HashMap<String, Arc<str>> = HashMap::new();
+    let mut types = Types::default();
     let mut failed = None;
     loop {
         if let Some(e) = entry_from(&data, &mut types) {
             entries.push(e);
+            if entries.len() % 128 == 0 {
+                going(&entries);
+            }
         }
         // SAFETY: `handle` is the live search handle from above; `data` is valid.
         if let Err(e) = unsafe { FindNextFileW(handle, &mut data) } {
@@ -279,20 +384,23 @@ fn list_dir(path: &str) -> Result<Vec<Entry>, String> {
 
 /// One item from a FindFirstFile / FindNextFile result (None for "." and ".."). `types` caches the
 /// type names by extension for one read. The subfolder search uses it too (search.rs).
-pub fn entry_from(data: &WIN32_FIND_DATAW, types: &mut HashMap<String, Arc<str>>) -> Option<Entry> {
+pub fn entry_from(data: &WIN32_FIND_DATAW, types: &mut Types) -> Option<Entry> {
     let len = data.cFileName.iter().position(|&c| c == 0).unwrap_or(data.cFileName.len());
-    let name = String::from_utf16_lossy(&data.cFileName[..len]);
-    if name == "." || name == ".." {
+    let text = &mut types.name;
+    text.clear();
+    text.extend(char::decode_utf16(data.cFileName[..len].iter().copied()).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
+    if text == "." || text == ".." {
         return None;
     }
+    let name: Arc<str> = Arc::from(text.as_str());
+    let lower = lower_of(&name);
     let attrs = data.dwFileAttributes;
     // Hidden files and protected operating-system files are listed too; the tab decides whether
     // to show them (app.rs, `Tab::rebuild_view`), so switching them on needs no new read.
     let is_dir = attrs & ATTR_DIRECTORY != 0;
-    let ext = if is_dir { String::new() } else { extension(&name) };
-    let type_name = types.entry(if is_dir { "\\dir".to_string() } else { ext.clone() }).or_insert_with(|| icons::type_name(&ext, is_dir)).clone();
+    let (ext, type_name) = types.of(&lower, is_dir);
     Some(Entry {
-        lower: name.to_lowercase(),
+        lower,
         name,
         kind: if is_dir { EntryKind::Folder } else { EntryKind::File },
         size: if is_dir { 0 } else { ((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64 },
@@ -317,14 +425,14 @@ pub fn drives_folder(drives: Vec<Drive>) -> Folder {
     let entries = drives
         .into_iter()
         .map(|d| Entry {
-            lower: d.name.to_lowercase(),
-            name: d.name,
+            lower: d.name.to_lowercase().into(),
+            name: d.name.into(),
             kind: EntryKind::Drive,
             size: d.total,
             modified: 0,
             created: 0,
             attributes: ATTR_DIRECTORY,
-            ext: String::new(),
+            ext: Arc::from(""),
             type_name: Arc::from(d.kind_name),
             target: Some(d.root),
             free: d.free,
@@ -549,9 +657,62 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 /// Works out and keeps `name`'s sort key, if it isn't kept yet.
 fn keep_key(keys: &mut HashMap<Box<str>, Box<[u8]>>, name: &str, windows: bool) {
     if !keys.contains_key(name) {
-        let key = if windows { windows_sort_key(name).unwrap_or_default() } else { folded(name).into_bytes() };
-        keys.insert(name.into(), key.into_boxed_slice());
+        keys.insert(name.into(), key_of(name, windows));
     }
+}
+
+fn key_of(name: &str, windows: bool) -> Box<[u8]> {
+    if windows { windows_sort_key(name).unwrap_or_default().into_boxed_slice() } else { folded(name).into_bytes().into_boxed_slice() }
+}
+
+/// A list this long is sorted by several threads at once; a shorter one takes a few milliseconds
+/// anyway.
+const SPREAD_FROM: usize = 5_000;
+/// At most this many threads for one sort.
+const SPREAD_OVER: usize = 8;
+
+fn sort_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get()).min(SPREAD_OVER)
+}
+
+/// [`keep_key`] for all of `view`, worked out by several threads.
+fn keep_keys(keys: &mut HashMap<Box<str>, Box<[u8]>>, entries: &[Entry], view: &[u32], windows: bool) {
+    let missing: Vec<&str> = view.iter().map(|&i| &*entries[i as usize].lower).filter(|n| !keys.contains_key(*n)).collect();
+    if missing.len() < SPREAD_FROM {
+        return;
+    }
+    let part = missing.len().div_ceil(sort_threads());
+    keys.reserve(missing.len());
+    std::thread::scope(|s| {
+        // (No thread to be had: `with_name_keys` works out the ones left over itself.)
+        let made: Vec<_> = missing
+            .chunks(part)
+            .filter_map(|names| std::thread::Builder::new().spawn_scoped(s, move || names.iter().map(|n| (Box::from(*n), key_of(n, windows))).collect::<Vec<(Box<str>, Box<[u8]>)>>()).ok())
+            .collect();
+        for thread in made {
+            keys.extend(thread.join().unwrap_or_default());
+        }
+    });
+}
+
+/// Sorts a list of entry indices, a long one with several threads: each sorts a part, and the
+/// sort at the end only has to join them. `cmp` must tell any two items apart the same way each time.
+pub fn sort_spread(view: &mut [u32], cmp: impl Fn(u32, u32) -> Ordering + Sync) {
+    let threads = sort_threads();
+    if view.len() < SPREAD_FROM || threads < 2 {
+        view.sort_unstable_by(|&x, &y| cmp(x, y));
+        return;
+    }
+    let part = view.len().div_ceil(threads);
+    let cmp = &cmp;
+    std::thread::scope(|s| {
+        for rows in view.chunks_mut(part) {
+            // (No thread to be had: that part is sorted below with the rest.)
+            let _ = std::thread::Builder::new().spawn_scoped(s, move || rows.sort_unstable_by(|&x, &y| cmp(x, y)));
+        }
+    });
+    // (The standard stable sort finds parts already in order and merges them.)
+    view.sort_by(|&x, &y| cmp(x, y));
 }
 
 fn key_cmp(ka: &[u8], kb: &[u8], windows: bool) -> Ordering {
@@ -594,6 +755,9 @@ pub fn with_name_keys<R>(entries: &[Entry], view: &[u32], f: impl FnOnce(&NameKe
             if keys.len() > SORT_KEYS_KEPT {
                 keys.clear();
             }
+            if view.len() >= SPREAD_FROM {
+                keep_keys(&mut keys, entries, view, windows);
+            }
             for &i in view {
                 keep_key(&mut keys, &entries[i as usize].lower, windows);
             }
@@ -601,7 +765,7 @@ pub fn with_name_keys<R>(entries: &[Entry], view: &[u32], f: impl FnOnce(&NameKe
         let kept = cell.borrow();
         let mut keys: Vec<&[u8]> = vec![&[]; entries.len()];
         for &i in view {
-            keys[i as usize] = &kept[entries[i as usize].lower.as_str()];
+            keys[i as usize] = &kept[&*entries[i as usize].lower];
         }
         f(&NameKeys { entries, keys, windows })
     })
@@ -738,7 +902,7 @@ fn natural_cmp_bytes(a: &[u8], b: &[u8], fold: bool) -> Ordering {
 /// results with the same name then go by their folder.
 pub fn sort_view(entries: &[Entry], view: &mut [u32], key: SortKey, descending: bool, folders_first: bool) {
     let order: Vec<u32> = view.to_vec();
-    with_name_keys(entries, &order, |names| view.sort_unstable_by(|&x, &y| {
+    with_name_keys(entries, &order, |names| sort_spread(view, |x, y| {
         let (a, b) = (&entries[x as usize], &entries[y as usize]);
         if folders_first {
             let group = b.is_container().cmp(&a.is_container());
@@ -767,9 +931,9 @@ pub fn sort_view(entries: &[Entry], view: &mut [u32], key: SortKey, descending: 
 /// Sorts `view` like [`sort_view`], by a value only some entries have (Image dimensions and Duration,
 /// which media.rs reads in the background): `values` holds each entry's, by its index into
 /// `entries`. Items without one go last whichever way the column is sorted; ties stay A to Z.
-pub fn sort_view_by<K: Ord>(entries: &[Entry], view: &mut [u32], descending: bool, folders_first: bool, values: &[Option<K>]) {
+pub fn sort_view_by<K: Ord + Sync>(entries: &[Entry], view: &mut [u32], descending: bool, folders_first: bool, values: &[Option<K>]) {
     let order: Vec<u32> = view.to_vec();
-    with_name_keys(entries, &order, |names| view.sort_unstable_by(|&x, &y| {
+    with_name_keys(entries, &order, |names| sort_spread(view, |x, y| {
         let (a, b) = (&entries[x as usize], &entries[y as usize]);
         if folders_first {
             let group = b.is_container().cmp(&a.is_container());
@@ -1432,9 +1596,14 @@ pub fn file_name(path: &str) -> &str {
 
 /// The lower-case extension of a file name without the dot ("" if none).
 pub fn extension(name: &str) -> String {
+    after_dot(name).to_lowercase()
+}
+
+/// The extension of a file name as written, without the dot ("" if none).
+fn after_dot(name: &str) -> &str {
     match name.rfind('.') {
-        Some(i) if i > 0 && i + 1 < name.len() => name[i + 1..].to_lowercase(),
-        _ => String::new(),
+        Some(i) if i > 0 => &name[i + 1..],
+        _ => "",
     }
 }
 
@@ -1706,13 +1875,13 @@ mod tests {
     fn sort_entry(name: &str, kind: Arc<str>, size: u64) -> Entry {
         Entry {
             name: name.into(),
-            lower: name.to_lowercase(),
+            lower: name.to_lowercase().into(),
             kind: if kind.is_empty() { EntryKind::Folder } else { EntryKind::File },
             size,
             modified: size * 7 % 5,
             created: 0,
             attributes: 0,
-            ext: extension(name),
+            ext: extension(name).into(),
             type_name: kind,
             target: None,
             free: 0,
@@ -1889,13 +2058,13 @@ mod tests {
     fn entry(name: &str, kind: EntryKind, size: u64) -> Entry {
         Entry {
             name: name.into(),
-            lower: name.to_lowercase(),
+            lower: name.to_lowercase().into(),
             kind,
             size,
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: extension(name),
+            ext: extension(name).into(),
             type_name: Arc::from("x"),
             target: None,
             free: 0,
@@ -1925,10 +2094,10 @@ mod tests {
         ];
         let mut view: Vec<u32> = (0..4).collect();
         sort_view(&entries, &mut view, SortKey::Size, true, true);
-        let names: Vec<&str> = view.iter().map(|&i| entries[i as usize].name.as_str()).collect();
+        let names: Vec<&str> = view.iter().map(|&i| &*entries[i as usize].name).collect();
         assert_eq!(names, vec!["a", "b", "big.txt", "small.txt"]);
         sort_view(&entries, &mut view, SortKey::Name, true, true);
-        let names: Vec<&str> = view.iter().map(|&i| entries[i as usize].name.as_str()).collect();
+        let names: Vec<&str> = view.iter().map(|&i| &*entries[i as usize].name).collect();
         assert_eq!(names, vec!["b", "a", "small.txt", "big.txt"]);
     }
 
@@ -2128,7 +2297,7 @@ mod tests {
     /// The names of `items` the filter for `text` keeps, by name, size and date.
     fn kept<'a>(text: &str, items: &'a [Entry]) -> Vec<&'a str> {
         let f = NameFilter::with_tags(text, Default::default);
-        items.iter().filter(|e| f.keeps_item(e, || join("C:\\t", &e.name))).map(|e| e.name.as_str()).collect()
+        items.iter().filter(|e| f.keeps_item(e, || join("C:\\t", &e.name))).map(|e| &*e.name).collect()
     }
 
     #[test]
@@ -2277,7 +2446,7 @@ mod tests {
         let tags = map_of(&[("C:\\t\\big draft.iso", Tag::Red), ("C:\\t\\big.iso", Tag::Red), ("C:\\t\\small.iso", Tag::Red)]);
         let items = [entry("big draft.iso", EntryKind::File, 2 << 30), entry("big.iso", EntryKind::File, 2 << 30), entry("small.iso", EntryKind::File, 1), entry("other.iso", EntryKind::File, 2 << 30)];
         let f = NameFilter::with_tags("TAG:red size:>1gb -draft", || tags.clone());
-        let kept: Vec<&str> = items.iter().filter(|e| f.keeps_item(e, || join("C:\\t", &e.name))).map(|e| e.name.as_str()).collect();
+        let kept: Vec<&str> = items.iter().filter(|e| f.keeps_item(e, || join("C:\\t", &e.name))).map(|e| &*e.name).collect();
         assert_eq!(kept, ["big.iso"]);
         // Quotes: inside files; the rest still counts.
         let q = NameFilter::new("\"hello -draft size:>1gb\" size:<1kb -old *.txt");
@@ -2307,10 +2476,56 @@ mod tests {
     }
 
     #[test]
+    fn a_long_list_sorted_by_several_threads_is_in_the_same_order() {
+        // (Names that repeat but for capitals, sizes that repeat a lot, folders in between.)
+        let entries: Vec<Entry> = (0..20_011u64)
+            .map(|i| {
+                let n = i.wrapping_mul(7919) % 9_000;
+                let name = if i % 3 == 0 { format!("Bilde {n}.JPG") } else { format!("bilde {n}.jpg") };
+                entry(&name, if i % 50 == 0 { EntryKind::Folder } else { EntryKind::File }, n % 7)
+            })
+            .collect();
+        for key in [SortKey::Name, SortKey::Size, SortKey::Type] {
+            for (descending, folders_first) in [(false, true), (true, false)] {
+                let by = Sorting { key, descending, folders_first };
+                let got = Order::new(&entries, by).unwrap().rows;
+                let mut all = got.clone();
+                all.sort_unstable();
+                assert!(all.iter().enumerate().all(|(n, &i)| n as u32 == i), "{by:?}: every item once");
+                let one_by_one = |x: u32, y: u32| {
+                    let (a, b) = (&entries[x as usize], &entries[y as usize]);
+                    let flip = |o: Ordering| if descending { o.reverse() } else { o };
+                    let first = if folders_first { b.is_container().cmp(&a.is_container()) } else { Ordering::Equal };
+                    first.then_with(|| match key {
+                        SortKey::Name => flip(name_order(a, b)),
+                        SortKey::Size => flip(a.size.cmp(&b.size)).then_with(|| name_order(a, b)),
+                        _ => flip(cmp_ignore_case(&a.type_name, &b.type_name)).then_with(|| name_order(a, b)),
+                    })
+                };
+                assert!(got.windows(2).all(|w| one_by_one(w[0], w[1]).is_le()), "{by:?}");
+            }
+        }
+        assert!(Order::new(&entries, Sorting { key: SortKey::Length, descending: false, folders_first: true }).is_none());
+    }
+
+    #[test]
+    fn a_name_in_lower_case_is_kept_once() {
+        let once: Arc<str> = "img_0001 (2).jpg".into();
+        assert!(Arc::ptr_eq(&once, &lower_of(&once)));
+        assert_eq!(&*lower_of(&"\u{c5}rsrapport.PDF".into()), "\u{e5}rsrapport.pdf");
+        assert_eq!(&*lower_of(&"\u{e5}r.pdf".into()), "\u{e5}r.pdf");
+        let mut types = Types::default();
+        let (a, _) = types.of("a.txt", false);
+        let (b, _) = types.of("b.txt", false);
+        assert!(Arc::ptr_eq(&a, &b), "one text for the extension");
+        assert_eq!((&*types.of("x.txt", true).0, &*types.of(".gitignore", false).0, &*types.of("end.", false).0), ("", "", ""));
+    }
+
+    #[test]
     fn folders_first_or_mixed() {
         let entries = vec![entry("zeta", EntryKind::Folder, 0), entry("alpha.txt", EntryKind::File, 1)];
         let mut view: Vec<u32> = (0..2).collect();
-        let names = |view: &[u32]| view.iter().map(|&i| entries[i as usize].name.clone()).collect::<Vec<_>>();
+        let names = |view: &[u32]| view.iter().map(|&i| entries[i as usize].name.to_string()).collect::<Vec<_>>();
         sort_view(&entries, &mut view, SortKey::Name, false, true);
         assert_eq!(names(&view), vec!["zeta", "alpha.txt"]);
         sort_view(&entries, &mut view, SortKey::Name, false, false);

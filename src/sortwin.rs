@@ -758,7 +758,7 @@ fn places(app: &AppState) -> Vec<Place> {
     let tab = app.tab();
     if !tab.folder.path.is_empty() && !crate::folder::is_place(&tab.folder.path) && tab.search.is_none() {
         for e in tab.folder.entries.iter().filter(|e| e.kind == EntryKind::Folder && !e.is_hidden()).take(300) {
-            out.push(Place { name: e.name.clone(), path: folder::join(&tab.folder.path, &e.name), hint: "subfolder".into() });
+            out.push(Place { name: e.name.to_string(), path: folder::join(&tab.folder.path, &e.name), hint: "subfolder".into() });
         }
     }
     for d in &app.drives {

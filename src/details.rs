@@ -118,7 +118,7 @@ impl One {
             key: self.key.clone(),
             path: self.path.clone(),
             what,
-            ext: self.entry.ext.clone(),
+            ext: self.entry.ext.to_string(),
             attributes: self.entry.attributes,
             size: self.entry.size,
             show_hidden,
@@ -263,7 +263,7 @@ pub fn info(sel: &Sel, facts: Option<&Facts>, app: &AppState) -> Info {
         }
         Sel::One(one) => {
             let e = &one.entry;
-            out.name = e.name.clone();
+            out.name = e.name.to_string();
             match e.kind {
                 EntryKind::Drive => {
                     out.chips.push(e.type_name.to_string());

@@ -110,7 +110,7 @@ fn archive_zip_listing() {
     assert_eq!(root.error, None);
     // "../evil.txt" is left out; "C:/abs.txt" stays inside the folder, as C_\abs.txt.
     assert_eq!(names(&root), ["C_\\", "docs\\", "empty\\", "readme.txt", "src\\"]);
-    let readme = root.entries.iter().find(|e| e.name == "readme.txt").expect("readme");
+    let readme = root.entries.iter().find(|e| e.name == "readme.txt".into()).expect("readme");
     assert_eq!(readme.size, 12);
     assert!(readme.modified > 0);
     assert_eq!(names(&read(&z, "docs", "")), ["a.txt"]);
@@ -601,7 +601,7 @@ fn names_that_climb_out_or_point_elsewhere_never_land_outside() {
         let archive = t.join(&format!("tricks{ext}"));
         archive_with(&archive, tricks);
         let a = s(&archive);
-        assert!(read(&a, "", "").entries.iter().all(|e| e.name != ".." && !e.name.contains(['/', '\\', ':'])), "{ext}");
+        assert!(read(&a, "", "").entries.iter().all(|e| e.name != "..".into() && !e.name.contains(['/', '\\', ':'])), "{ext}");
         // Extract here, and everything taken out at once (open, copy or drag).
         let here = t.dir(&format!("here{ext}"));
         let dest = here.join("dest");
@@ -675,7 +675,7 @@ fn the_same_name_twice_shows_twice_and_each_comes_out_with_its_own_data() {
     ];
     for archive in [&dup, &seven] {
         let a = s(archive);
-        let mut listed: Vec<(String, u64)> = read(&a, "", "").entries.iter().map(|e| (e.name.clone(), e.size)).collect();
+        let mut listed: Vec<(String, u64)> = read(&a, "", "").entries.iter().map(|e| (e.name.to_string(), e.size)).collect();
         listed.sort();
         let mut top: Vec<(String, u64)> = want.iter().filter(|(p, _)| !p.contains('\\')).map(|(p, d)| (p.to_string(), d.len() as u64)).chain([("docs".to_string(), 0)]).collect();
         top.sort();
@@ -1341,11 +1341,11 @@ fn an_old_dos_name_is_read_in_the_pcs_code_page_and_comes_out() {
         return;
     }
     let taken = t.dir("taken");
-    extract(&z, &[name.clone()], &s(&taken)).expect("take out");
-    assert_eq!(std::fs::read(taken.join(&name)).expect("read"), b"coffee");
+    extract(&z, &[name.to_string()], &s(&taken)).expect("take out");
+    assert_eq!(std::fs::read(taken.join(&*name)).expect("read"), b"coffee");
     let here = t.dir("here");
     extract_all(&z, &s(&here), &mut Vec::new()).expect("extract");
-    assert_eq!(tree(&here), vec![(name, Some(b"coffee".to_vec()))]);
+    assert_eq!(tree(&here), vec![(name.to_string(), Some(b"coffee".to_vec()))]);
 }
 
 /// `n` bytes that look random (and don't shrink), the same each time for one `seed`.
@@ -1837,7 +1837,7 @@ fn locked_zip_and_7z_from_7zip() {
             assert_eq!(password_for(&a), None, "a wrong password is forgotten");
         } else {
             assert!(listed.error.is_none(), "{name}: {:?}", listed.error);
-            let names: Vec<&str> = listed.entries.iter().map(|e| e.name.as_str()).collect();
+            let names: Vec<&str> = listed.entries.iter().map(|e| &*e.name).collect();
             assert!(names.contains(&"Grüße") && names.contains(&"readme.txt"), "{name}: {names:?}");
             // Extracting without a password: asked for, nothing written.
             let out = dir.join("out0");
@@ -1920,10 +1920,10 @@ fn split_rar_files_are_read_from_all_their_parts() {
         }
         let listed = read(&first, "", &first);
         assert!(listed.error.is_none(), "{set}: {:?}", listed.error);
-        let mut names: Vec<&str> = listed.entries.iter().map(|e| e.name.as_str()).collect();
+        let mut names: Vec<&str> = listed.entries.iter().map(|e| &*e.name).collect();
         names.sort_unstable();
         assert_eq!(names, vec!["Grüße", "big.bin", "small.txt"], "{set}");
-        assert_eq!(listed.entries.iter().find(|e| e.name == "big.bin").map(|e| e.size), Some(150_000), "{set}");
+        assert_eq!(listed.entries.iter().find(|e| e.name == "big.bin".into()).map(|e| e.size), Some(150_000), "{set}");
         // Everything, from the first part.
         let out = dir.join("out");
         std::fs::create_dir(&out).expect("dir");

@@ -375,7 +375,7 @@ impl AppState {
         self.cut = (cut && !t.is_searching() && own && t.folder.home.is_none() && !is_tag_page(&t.folder.path)).then(|| CutMark {
             seq,
             folder: t.folder.path.clone(),
-            names: t.selected_entries().iter().map(|&i| t.folder.entries[i].lower.clone()).collect(),
+            names: t.selected_entries().iter().map(|&i| t.folder.entries[i].lower.to_string()).collect(),
         });
         self.say(format!("{} {}.", if cut { "Cut" } else { "Copied" }, items_text(&paths)));
     }
@@ -396,7 +396,7 @@ impl AppState {
         self.taking_out = false;
         let seq = fileops::clipboard_sequence();
         let t = self.tab();
-        self.cut = Some(CutMark { seq, folder: t.folder.path.clone(), names: t.selected_entries().iter().map(|&i| t.folder.entries[i].lower.clone()).collect() });
+        self.cut = Some(CutMark { seq, folder: t.folder.path.clone(), names: t.selected_entries().iter().map(|&i| t.folder.entries[i].lower.to_string()).collect() });
         let paste = self.keys(Action::Paste);
         self.say(cut_in_archive_note(&items, &archive, &paste));
         self.archive_cut = Some(ArchiveCut { seq, archive, items });
@@ -539,7 +539,7 @@ impl AppState {
             return t.entry_at(row).and_then(|e| e.target.clone());
         }
         // (Selected again by name in the folder: not an item of a folder open in the tree view.)
-        t.entry_at(row).filter(|e| !(t.tree.is_open() && e.target.is_some())).map(|e| e.name.clone())
+        t.entry_at(row).filter(|e| !(t.tree.is_open() && e.target.is_some())).map(|e| e.name.to_string())
     }
 
     /// Ctrl+Shift+N (`folder`) and New text file: made here, then selected with its name box open.
@@ -886,7 +886,7 @@ impl AppState {
         if t.path.is_empty() || !same_path(&t.folder.path, &t.path) || t.is_searching() {
             return;
         }
-        let before = t.folder.entries.iter().map(|e| e.lower.clone()).collect();
+        let before = t.folder.entries.iter().map(|e| e.lower.to_string()).collect();
         t.appear = Some(Appear { dir: t.path.clone(), before, until: Instant::now() + APPEAR_WAIT });
     }
 
@@ -1073,7 +1073,7 @@ fn plan_selection(t: &mut Tab, after: &AfterJob, outcome: &Outcome) {
         } else if let Some(from) = &after.renamed_from {
             // Renamed with Enter: it stays selected under its new name. (After a click elsewhere,
             // the selection is already where that click put it.)
-            if t.selected_entries().iter().any(|&i| t.folder.entries[i].name == *from) {
+            if t.selected_entries().iter().any(|&i| t.folder.entries[i].name.as_ref() == from.as_str()) {
                 t.pending_select = pending(names.clone(), false);
             }
         } else {
@@ -1120,7 +1120,7 @@ pub(super) fn rename_appeared(t: &mut Tab) {
     }
     // (The folder's own items only: not those of folders open in the tree view.)
     let own = |i: usize| !t.tree.is_open() || t.folder.entries[i].target.is_none();
-    let added: Vec<usize> = (0..t.folder.entries.len()).filter(|&i| own(i) && !a.before.contains(&t.folder.entries[i].lower)).collect();
+    let added: Vec<usize> = (0..t.folder.entries.len()).filter(|&i| own(i) && !a.before.contains(&*t.folder.entries[i].lower)).collect();
     match added.as_slice() {
         [] => t.appear = Some(a), // not there yet
         [one] => {
@@ -1153,7 +1153,7 @@ pub(super) fn select_pending(t: &mut Tab) {
         match (in_tree, &e.target) {
             (true, Some(full)) => wanted.contains(&full.to_lowercase()),
             (true, None) => false,
-            (false, _) => (!t.tree.is_open() || e.target.is_none()) && wanted.contains(&e.lower),
+            (false, _) => (!t.tree.is_open() || e.target.is_none()) && wanted.contains(&*e.lower),
         }
     };
     let found: Vec<usize> = (0..t.folder.entries.len()).filter(|&i| mine(i) && t.row_of(i).is_some()).collect();
@@ -1184,13 +1184,13 @@ mod tests {
     fn entry(name: &str, attributes: u32) -> Entry {
         Entry {
             name: name.into(),
-            lower: name.to_lowercase(),
+            lower: name.to_lowercase().into(),
             kind: EntryKind::File,
             size: 1,
             modified: 0,
             created: 0,
             attributes,
-            ext: extension(name),
+            ext: extension(name).into(),
             type_name: Arc::from("File"),
             target: None,
             free: 0,
@@ -1237,9 +1237,9 @@ mod tests {
         let about = MenuAbout { tab_id: 1, folder: "C:\\x".into(), names: vec!["old.txt".into()] };
         t.select_only_row(0);
         assert!(reselect(&mut t, &about));
-        let picked: Vec<&str> = t.selected_entries().iter().map(|&i| t.folder.entries[i].name.as_str()).collect();
+        let picked: Vec<&str> = t.selected_entries().iter().map(|&i| &*t.folder.entries[i].name).collect();
         assert_eq!(picked, vec!["old.txt"], "Delete must delete what was right-clicked, not the new copy");
-        assert_eq!(t.focus.map(|i| t.folder.entries[i].name.as_str()), Some("old.txt"));
+        assert_eq!(t.focus.map(|i| &*t.folder.entries[i].name), Some("old.txt"));
         // Gone meanwhile: nothing stays selected (so nothing is deleted).
         let gone = MenuAbout { names: vec!["vanished.txt".into()], ..about.clone() };
         assert!(reselect(&mut t, &gone));
@@ -1279,9 +1279,9 @@ mod tests {
         t.pending_select = Some(PendingSelect { dir: "C:\\x".into(), names: vec!["a.txt".into(), "secret.txt".into()], exclusive: true });
         let listing = Folder { path: "C:\\x".into(), entries: vec![entry("secret.txt", 0x2), entry("a.txt", 0x20)], ..Default::default() };
         apply_listing(&mut t, listing);
-        let picked: Vec<&str> = t.selected_entries().iter().map(|&i| t.folder.entries[i].name.as_str()).collect();
+        let picked: Vec<&str> = t.selected_entries().iter().map(|&i| &*t.folder.entries[i].name).collect();
         assert_eq!(picked, vec!["a.txt"], "the hidden copy must not be selected (Del would delete it unseen)");
-        assert_eq!(t.focus.map(|i| t.folder.entries[i].name.as_str()), Some("a.txt"));
+        assert_eq!(t.focus.map(|i| &*t.folder.entries[i].name), Some("a.txt"));
     }
 
     #[test]
@@ -1359,7 +1359,7 @@ mod tests {
         apply_listing(&mut a.tabs[0], listing(&["a.txt", "b.txt", "c.txt"]));
         let select = |a: &mut AppState, names: &[&str]| {
             let t = a.tab_mut();
-            t.selected = t.folder.entries.iter().map(|e| names.contains(&e.name.as_str())).collect();
+            t.selected = t.folder.entries.iter().map(|e| names.contains(&&*e.name)).collect();
         };
         let tag = |a: &AppState, name: &str| a.tags.of(&join("C:\\x", name));
         select(&mut a, &["a.txt", "b.txt"]);
@@ -1376,7 +1376,7 @@ mod tests {
         assert_eq!((tag(&a, "a.txt"), tag(&a, "b.txt")), (Some(Tag::Red), Some(Tag::Red)));
         // The filter: only the red ones; a tag taken off takes the item out of the list at once.
         a.set_filter("tag:red".into());
-        let shown = |a: &AppState| a.tab().view.iter().map(|&i| a.tab().folder.entries[i as usize].name.clone()).collect::<Vec<_>>();
+        let shown = |a: &AppState| a.tab().view.iter().map(|&i| a.tab().folder.entries[i as usize].name.to_string()).collect::<Vec<_>>();
         assert_eq!(shown(&a), ["a.txt", "b.txt"]);
         select(&mut a, &["b.txt"]);
         a.tag_selected(None);

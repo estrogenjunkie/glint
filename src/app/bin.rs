@@ -109,7 +109,7 @@ impl AppState {
         let t = self.tab();
         match chosen {
             [one] => match t.folder.entries.get(*one) {
-                Some(e) if RUNS.contains(&e.ext.as_str()) => self.say("Restore it to run it (right-click > Restore)."),
+                Some(e) if RUNS.contains(&&*e.ext) => self.say("Restore it to run it (right-click > Restore)."),
                 Some(e) if !e.is_container() => match self.bin_items(chosen).first().and_then(|i| i.real.clone()) {
                     Some(real) => shell::open(&real),
                     None => self.say("Windows didn't say where this item is kept, so Glint can't open it."),
@@ -263,13 +263,13 @@ mod tests {
             let real = format!("C:\\$Recycle.Bin\\S-1-5-21\\$R{n:06}");
             let e = Entry {
                 name: name.into(),
-                lower: name.to_lowercase(),
+                lower: name.to_lowercase().into(),
                 kind: if dir { EntryKind::Folder } else { EntryKind::File },
                 size: 10,
                 modified: n as u64,
                 created: 0,
                 attributes: 0,
-                ext: String::new(),
+                ext: String::new().into(),
                 type_name: Arc::from("x"),
                 target: Some(real.clone()),
                 free: 0,
@@ -310,7 +310,7 @@ mod tests {
         // A right-click menu was opened for it; meanwhile another "notes.txt" got selected.
         let about = MenuAbout { tab_id: a.tab().id, folder: recycle::LOCATION.into(), names: vec!["c:\\$recycle.bin\\s-1-5-21\\$r000002".into()] };
         let t = a.tab_mut();
-        let other = (0..t.view.len()).find(|&r| r != row_b && t.entry_at(r).is_some_and(|e| e.name == "notes.txt")).unwrap();
+        let other = (0..t.view.len()).find(|&r| r != row_b && t.entry_at(r).is_some_and(|e| e.name == "notes.txt".into())).unwrap();
         t.select_only_row(other);
         assert!(a.reselect_for_menu(&about));
         assert_eq!(chosen_from(&a), vec!["C:\\b"], "exactly the one right-clicked, not every notes.txt");
