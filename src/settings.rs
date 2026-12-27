@@ -845,6 +845,21 @@ pub enum DateFormat {
     Iso,
 }
 
+/// How hard Compress packs a 7z ("PackSpeed", Settings > Files > Compress): smallest | balanced |
+/// fastest. On made-up game-like data on a 16-core PC: 41, 78 and 187 MB/s, leaving 67%, 66% and
+/// 80% of the size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PackSpeed {
+    /// LZMA2 level 6 with an 8 MB dictionary (7-Zip's "normal"): smallest on data with long repeats.
+    Smallest,
+    /// Level 5 with a 256 KB dictionary: about as small, nearly twice as fast.
+    #[default]
+    Balanced,
+    /// Level 1 with a 256 KB dictionary: about four times as fast, clearly bigger.
+    Fastest,
+}
+
 /// How file sizes look in the list ("SizeFormat"): auto | kb.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1320,6 +1335,8 @@ pub struct Settings {
     /// Compress packs on all but one core of the processor (one on a PC with one or two): zip files
     /// several at once, 7z with several packers (archive.rs). Off: one core, calmer PC.
     pub pack_all_cores: bool,
+    /// How hard Compress packs a 7z (archive.rs).
+    pub pack_speed: PackSpeed,
 }
 
 impl Default for Settings {
@@ -1419,6 +1436,7 @@ impl Default for Settings {
             preview_volume: 0.5,
             video_fps: 30.0,
             pack_all_cores: false,
+            pack_speed: PackSpeed::Balanced,
         }
     }
 }
@@ -1514,6 +1532,7 @@ const CHOICES: &[&str] = &[
     "VideoFps",
     // Compress (archive.rs).
     "PackAllCores",
+    "PackSpeed",
 ];
 
 /// The frame rates Settings offers for playing videos; anything else in the file becomes the

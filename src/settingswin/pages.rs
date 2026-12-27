@@ -50,6 +50,7 @@ pub const DEFAULT_COLUMNS: &str = "The same columns show in every folder.";
 
 /// What "Frame rate" under Video preview changes, behind its (i).
 pub const ALL_CORES: &str = "Makes zip and 7z files faster on a PC with several processor cores, by packing on several of them at once, always leaving one free. On a PC with one or two cores, or off, it uses one core and the PC stays calmer while it works.";
+pub const PACK_SPEED: &str = "Changes how hard 7z files are packed. Smallest makes the smallest files but is the slowest. Balanced is almost as small and about twice as fast. Fastest is about four times as fast, but the files come out bigger.";
 pub const VIDEO_FPS: &str = "Increases the frame rate of video previews, at the cost of slightly more CPU and GPU use.";
 
 /// The file size the "Size format" choices show as their example.
@@ -106,6 +107,7 @@ pub const LIVE: &[&str] = &[
     "ConfirmDelete",
     "VideoFps",
     "PackAllCores",
+    "PackSpeed",
     // Mouse and keyboard
     "SingleClick",
     "DoubleClickUp",
@@ -302,6 +304,11 @@ pub fn after_change(key: &str, before: &Settings, app: &mut AppState) -> Option<
         // The next Compress packs on every core, or on one.
         "PackAllCores" => {
             crate::archive::set_pack_all_cores(app.settings.pack_all_cores);
+            None
+        }
+        // The next 7z is packed this hard.
+        "PackSpeed" => {
+            crate::archive::set_pack_speed(app.settings.pack_speed);
             None
         }
         // How Glint runs (life.rs).
@@ -800,7 +807,16 @@ fn files(f: &Facts) -> Vec<Item> {
         .long()
         .info()]),
         Item::Heading("Compress"),
-        Item::Card(vec![toggle("PackAllCores", "Use multiple cores", f.info_open.filter(|k| *k == "PackAllCores").map(|_| ALL_CORES)).info().more()]),
+        Item::Card(vec![
+            choice(
+                "PackSpeed",
+                "7z packing",
+                f.info_open.filter(|k| *k == "PackSpeed").map(|_| PACK_SPEED),
+                &[(S("smallest"), "Smallest"), (S("balanced"), "Balanced"), (S("fastest"), "Fastest")],
+            )
+            .info(),
+            toggle("PackAllCores", "Use multiple cores", f.info_open.filter(|k| *k == "PackAllCores").map(|_| ALL_CORES)).info().more(),
+        ]),
     ]
 }
 
@@ -1136,6 +1152,9 @@ mod tests {
         // Video preview: the frame rate, four choices, 30 first.
         assert_eq!(title_of("VideoFps").as_deref(), Some("Frame rate"));
         assert_eq!(labels("VideoFps"), ["30 fps", "60 fps", "120 fps", "240 fps"]);
+        // Compress: how hard a 7z is packed, three choices.
+        assert_eq!(title_of("PackSpeed").as_deref(), Some("7z packing"));
+        assert_eq!(labels("PackSpeed"), ["Smallest", "Balanced", "Fastest"]);
         let sizes = labels("SizeFormat");
         assert_eq!(sizes.len(), 2);
         assert!(sizes[0].starts_with("Automatic (3") && sizes[0].ends_with(" MB)"), "{}", sizes[0]);

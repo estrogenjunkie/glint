@@ -1,6 +1,35 @@
 use super::*;
 
+/// Removes what earlier test runs left in the temporary folder (once per run): their
+/// glint-archive-tests\<process id> folders, which nothing removed at the end, and any
+/// glint-archive-test-*-<process id> folder a stopped run left. Only those over ten minutes old,
+/// so a run going on at the same time keeps its own.
+fn clear_old_runs() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let me = std::process::id().to_string();
+        let old = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(600));
+        let temp = std::env::temp_dir();
+        if let Ok(runs) = std::fs::read_dir(temp.join("glint-archive-tests")) {
+            for run in runs.flatten() {
+                if run.file_name().to_string_lossy() != me && old(&run.path()) {
+                    let _ = std::fs::remove_dir_all(run.path());
+                }
+            }
+        }
+        if let Ok(all) = std::fs::read_dir(&temp) {
+            for e in all.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with("glint-archive-test-") && !name.ends_with(&format!("-{me}")) && old(&e.path()) {
+                    let _ = std::fs::remove_dir_all(e.path());
+                }
+            }
+        }
+    });
+}
+
 fn scratch(name: &str) -> PathBuf {
+    clear_old_runs();
     // (Its own per process: two test runs at once never share a folder.)
     let dir = std::env::temp_dir().join("glint-archive-tests").join(std::process::id().to_string()).join(name);
     let _ = std::fs::remove_dir_all(&dir);
@@ -412,6 +441,7 @@ pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
     pub(crate) fn new(name: &str) -> Scratch {
+        clear_old_runs();
         let dir = std::env::temp_dir().join(format!("glint-archive-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch dir");
@@ -876,25 +906,25 @@ fn the_7z_packer_is_sized_by_what_it_packs() {
     const K: u64 = 1024;
     const M: u64 = 1024 * K;
     // Small: the next power of two up, 64 KB at least, one packer and no thread pool.
-    assert_eq!(lzma2_setup(0, 8), (64 * 1024, 1));
-    assert_eq!(lzma2_setup(1, 8), (64 * 1024, 1));
-    assert_eq!(lzma2_setup(64 * K, 8), (64 * 1024, 1));
-    assert_eq!(lzma2_setup(64 * K + 1, 8), (128 * 1024, 1));
-    assert_eq!(lzma2_setup(3 * M, 8), (4 << 20, 1));
-    assert_eq!(lzma2_setup(8 * M, 8), (8 << 20, 1));
+    assert_eq!(lzma2_setup(0, 8, 8 << 20), (64 * 1024, 1));
+    assert_eq!(lzma2_setup(1, 8, 8 << 20), (64 * 1024, 1));
+    assert_eq!(lzma2_setup(64 * K, 8, 8 << 20), (64 * 1024, 1));
+    assert_eq!(lzma2_setup(64 * K + 1, 8, 8 << 20), (128 * 1024, 1));
+    assert_eq!(lzma2_setup(3 * M, 8, 8 << 20), (4 << 20, 1));
+    assert_eq!(lzma2_setup(8 * M, 8, 8 << 20), (8 << 20, 1));
     // Big: level 6's own 8 MB at most, and a thread for each 8 MB piece, up to 8 (and the cores).
-    assert_eq!(lzma2_setup(8 * M + 1, 8), (8 << 20, 2));
-    assert_eq!(lzma2_setup(20 * M, 8), (8 << 20, 3));
-    assert_eq!(lzma2_setup(64 * M, 8), (8 << 20, 8));
-    assert_eq!(lzma2_setup(64 * M, 32), (8 << 20, 8));
-    assert_eq!(lzma2_setup(u64::MAX, 8), (8 << 20, 8));
-    assert_eq!(lzma2_setup(64 * M, 4), (8 << 20, 4));
-    assert_eq!(lzma2_setup(64 * M, 2), (8 << 20, 2));
-    assert_eq!(lzma2_setup(64 * M, 1), (8 << 20, 1));
-    assert_eq!(lzma2_setup(64 * M, 0), (8 << 20, 1));
+    assert_eq!(lzma2_setup(8 * M + 1, 8, 8 << 20), (8 << 20, 2));
+    assert_eq!(lzma2_setup(20 * M, 8, 8 << 20), (8 << 20, 3));
+    assert_eq!(lzma2_setup(64 * M, 8, 8 << 20), (8 << 20, 8));
+    assert_eq!(lzma2_setup(64 * M, 32, 8 << 20), (8 << 20, 8));
+    assert_eq!(lzma2_setup(u64::MAX, 8, 8 << 20), (8 << 20, 8));
+    assert_eq!(lzma2_setup(64 * M, 4, 8 << 20), (8 << 20, 4));
+    assert_eq!(lzma2_setup(64 * M, 2, 8 << 20), (8 << 20, 2));
+    assert_eq!(lzma2_setup(64 * M, 1, 8 << 20), (8 << 20, 1));
+    assert_eq!(lzma2_setup(64 * M, 0, 8 << 20), (8 << 20, 1));
     // One big file is more than 8 pieces: up to 16 threads, never more.
-    assert_eq!(lzma2_setup(28_000 * M, 15), (8 << 20, 15));
-    assert_eq!(lzma2_setup(28_000 * M, 64), (8 << 20, 16));
+    assert_eq!(lzma2_setup(28_000 * M, 15, 8 << 20), (8 << 20, 15));
+    assert_eq!(lzma2_setup(28_000 * M, 64, 8 << 20), (8 << 20, 16));
 
     // And it's what a packed 7z says it was packed with: one byte, an empty folder, a few KB.
     let t = Scratch::new("dict");
@@ -1410,13 +1440,14 @@ fn photos_videos_and_data_that_doesnt_shrink_are_stored_in_a_7z_and_come_out_exa
 #[test]
 fn a_solid_block_gives_every_thread_two_pieces() {
     const M: u64 = 1024 * 1024;
-    assert_eq!(solid_block(0), 64 * M);
-    assert_eq!(solid_block(1), 64 * M);
-    assert_eq!(solid_block(4), 64 * M);
-    assert_eq!(solid_block(8), 128 * M);
-    assert_eq!(solid_block(15), 240 * M);
-    assert_eq!(solid_block(16), 256 * M);
-    assert_eq!(solid_block(64), 256 * M);
+    const D: u32 = 8 << 20;
+    assert_eq!(solid_block(0, D), 64 * M);
+    assert_eq!(solid_block(1, D), 64 * M);
+    assert_eq!(solid_block(4, D), 64 * M);
+    assert_eq!(solid_block(8, D), 128 * M);
+    assert_eq!(solid_block(15, D), 240 * M);
+    assert_eq!(solid_block(16, D), 256 * M);
+    assert_eq!(solid_block(64, D), 256 * M);
 }
 
 #[test]
@@ -2461,11 +2492,88 @@ fn a_take_out_folder_is_made_even_when_its_archives_folder_was_just_cleared_away
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A big 7z packs at LZMA2's fast level, a small one at the usual level 6.
+/// Balanced and Fastest pack with a small dictionary (256 KB at most), so a block's pieces are small.
 #[test]
-fn big_7z_jobs_pack_at_the_fast_level() {
-    assert_eq!(pack_level(0), 6);
-    assert_eq!(pack_level((2 << 30) - 1), 6);
-    assert_eq!(pack_level(2 << 30), 3);
-    assert_eq!(pack_level(224_000_000_000), 3);
+fn balanced_and_fastest_use_a_small_dictionary() {
+    const M: u64 = 1024 * 1024;
+    assert_eq!(lzma2_setup(64 * M, 15, 256 << 10), (256 << 10, 15));
+    assert_eq!(lzma2_setup(100 * 1024, 15, 256 << 10), (128 << 10, 1));
+    assert_eq!(solid_block(15, 256 << 10), 64 * M);
+}
+
+/// Speed check of Compress to 7z on a PC, not run with the others: `GLINT_SPEED_DIR=<empty test
+/// folder> cargo test --release speed_check -- --ignored --nocapture`. It makes about 1 GB of
+/// made-up files there (sound, random bytes, tables and 2,000 small files), packs them with each
+/// "7z packing" choice on all cores, prints MB/s and the size left, unpacks one of them to check
+/// it, and deletes everything it made.
+#[test]
+#[ignore]
+fn speed_check() {
+    use crate::settings::PackSpeed;
+    let Ok(dir) = std::env::var("GLINT_SPEED_DIR") else { return };
+    let root = Path::new(&dir).join("speed-check");
+    let data = root.join("data");
+    std::fs::create_dir_all(&data).expect("make the test folder");
+    let mut seed: u32 = 0x1234_5678;
+    let mut rnd = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    const MB: usize = 1 << 20;
+    for i in 0..8 {
+        let mut v = Vec::with_capacity(64 * MB);
+        let (f1, f2) = (0.01 + f64::from(rnd() % 100) * 0.0005, 0.002 + f64::from(rnd() % 100) * 0.0001);
+        let mut t = 0f64;
+        while v.len() < 64 * MB {
+            t += 1.0;
+            let n = f64::from(rnd() % 64) - 32.0;
+            v.extend_from_slice(&(((t * f1).sin() * 7000.0 + (t * f2).sin() * 4000.0 + n) as i16).to_le_bytes());
+            v.extend_from_slice(&(((t * f1 + 0.5).sin() * 6000.0 + (t * f2).cos() * 3000.0 + n) as i16).to_le_bytes());
+        }
+        std::fs::write(data.join(format!("music_{i}.wav")), &v).expect("write");
+    }
+    for i in 0..4 {
+        let v: Vec<u8> = (0..16 * MB).flat_map(|_| rnd().to_le_bytes()).collect();
+        std::fs::write(data.join(format!("packed_{i}.dat")), &v).expect("write");
+        let mut text = String::with_capacity(64 * MB);
+        let mut row = 0;
+        while text.len() < 64 * MB {
+            row += 1;
+            text += &format!("prop_{:05}\t{row}\t{:.3}\t{:.3}\t{}\n", rnd() % 3000, f64::from(rnd() % 10000) / 7.0, f64::from(rnd() % 500) * 0.25, ["rock", "tree", "car", "lamp"][(rnd() % 4) as usize]);
+        }
+        std::fs::write(data.join(format!("props_{i}.txt")), &text).expect("write");
+    }
+    let small = data.join("small");
+    std::fs::create_dir_all(&small).expect("make");
+    for i in 0..2000 {
+        let text: String = (0..200).map(|j| format!("line {j} of file {i}: {}\n", rnd() % 1000)).collect();
+        std::fs::write(small.join(format!("note_{i}.txt")), text).expect("write");
+    }
+    let never = AtomicBool::new(false);
+    let plan = plan_pack(&[s(&data)], &never).expect("plan").expect("not stopped");
+    println!("made-up test files: {:.0} MB | PC cores {}", plan.total as f64 / 1e6, std::thread::available_parallelism().map_or(1, |n| n.get()));
+    set_pack_all_cores(true);
+    for (name, speed) in [("Smallest", PackSpeed::Smallest), ("Balanced", PackSpeed::Balanced), ("Fastest", PackSpeed::Fastest)] {
+        set_pack_speed(speed);
+        let out = root.join(format!("{name}.7z"));
+        let began = Instant::now();
+        pack(&plan, &s(&out), Format::SevenZ).expect("pack");
+        let secs = began.elapsed().as_secs_f64();
+        let size = std::fs::metadata(&out).expect("size").len();
+        let mut checked = "-";
+        if speed == PackSpeed::Balanced {
+            let back = root.join("back");
+            extract_all(&s(&out), &s(&back), &mut Vec::new()).expect("unpack");
+            assert_eq!(tree(&back.join("data")), tree(&data), "unpacked files differ");
+            std::fs::remove_dir_all(&back).expect("clean up");
+            checked = "unpacked, same";
+        }
+        println!("{name:<10} {:>7.1} MB/s  {:>5.1}% of the size left  {checked}", plan.total as f64 / 1e6 / secs, size as f64 * 100.0 / plan.total as f64);
+        std::fs::remove_file(&out).expect("clean up");
+    }
+    set_pack_speed(PackSpeed::Balanced);
+    set_pack_all_cores(false);
+    std::fs::remove_dir_all(&root).expect("clean up");
 }

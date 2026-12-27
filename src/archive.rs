@@ -2452,8 +2452,8 @@ fn pack_7z(plan: &Packing, file: File, out: &Path, password: Option<&str>, meter
     // are, in blocks of their own: (files, bytes) for each kind.
     let mut packed: (Vec<&Packed>, u64) = (Vec::new(), 0);
     let mut stored: (Vec<&Packed>, u64) = (Vec::new(), 0);
-    let level = pack_level(plan.total);
-    let block_size = solid_block(pack_cores().min(packers_with_room()));
+    let (level, most_dict) = pack_setup();
+    let block_size = solid_block(pack_cores().min(packers_with_room()), most_dict);
     // Whether each file is stored or packed is decided a stretch of files ahead, on several
     // threads (each look reads a little of the file), rather than one file at a time here.
     for stretch in plan.items.chunks(DECIDE_AHEAD) {
@@ -2471,12 +2471,12 @@ fn pack_7z(plan: &Packing, file: File, out: &Path, password: Option<&str>, meter
             block.0.push(p);
             block.1 += p.size;
             if block.1 >= block_size {
-                push_block(&mut w, block, store, level, password, meter).map_err(seven_error)?;
+                push_block(&mut w, block, store, (level, most_dict), password, meter).map_err(seven_error)?;
             }
         }
     }
-    push_block(&mut w, &mut packed, false, level, password, meter).map_err(seven_error)?;
-    push_block(&mut w, &mut stored, true, level, password, meter).map_err(seven_error)?;
+    push_block(&mut w, &mut packed, false, (level, most_dict), password, meter).map_err(seven_error)?;
+    push_block(&mut w, &mut stored, true, (level, most_dict), password, meter).map_err(seven_error)?;
     // (The list of names is locked when the last methods set have AES in them: set them here too,
     // for a 7z of only folders and empty files, which has no blocks.)
     if let Some(pw) = password {
@@ -2517,13 +2517,13 @@ fn decide_all(items: &[Packed]) -> Vec<Option<bool>> {
     found.into_iter().map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
 }
 
-/// The most bytes one solid block of a 7z holds when `threads` pack it: two pieces for each
-/// thread (each piece is one dictionary, 8 MB), so all of them have work until the block is
+/// The most bytes one solid block of a 7z holds when `threads` pack it with pieces of `dict`
+/// bytes: two pieces for each thread, so all of them have work until the block is
 /// nearly done - a block of 64 MB was only 8 pieces, which left half of a 16-core PC waiting at
 /// the end of each block. 64 MB at least, 256 MB at most (unpacking one file from a 7z goes
 /// through its block from the start).
-fn solid_block(threads: usize) -> u64 {
-    (threads as u64 * 2 * u64::from(LEVEL_DICT)).clamp(SOLID_BLOCK, SOLID_BLOCK_MOST)
+fn solid_block(threads: usize, dict: u32) -> u64 {
+    (threads as u64 * 2 * u64::from(dict)).clamp(SOLID_BLOCK, SOLID_BLOCK_MOST)
 }
 
 /// The 7z entry for `p`: what sevenz_rust2's `ArchiveEntry::from_path` makes, but from what the
@@ -2626,7 +2626,7 @@ fn barely_shrinks(path: &Path, size: u64) -> bool {
 
 /// Packs these files (`block.1` bytes in all) together as one solid block of the 7z: stored as
 /// they are, or with LZMA2 sized for them ([`lzma2_setup`]). Leaves `block` empty.
-fn push_block<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, block: &mut (Vec<&Packed>, u64), store: bool, level: u32, password: Option<&str>, meter: &Meter) -> Result<(), sevenz_rust2::Error> {
+fn push_block<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, block: &mut (Vec<&Packed>, u64), store: bool, (level, most_dict): (u32, u32), password: Option<&str>, meter: &Meter) -> Result<(), sevenz_rust2::Error> {
     use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
     use sevenz_rust2::{EncoderConfiguration, EncoderMethod};
     let (files, bytes) = (std::mem::take(&mut block.0), std::mem::take(&mut block.1));
@@ -2638,7 +2638,7 @@ fn push_block<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, block
     if store {
         w.set_content_methods([lock, vec![EncoderConfiguration::new(EncoderMethod::COPY)]].concat());
     } else {
-        let (dict, threads) = lzma2_setup(bytes, pack_cores().min(packers_with_room()));
+        let (dict, threads) = lzma2_setup(bytes, pack_cores().min(packers_with_room()), most_dict);
         let mut options = if threads > 1 {
             // (Chunk size 0: one dictionary's worth for each thread, the smallest allowed.)
             Lzma2Options::from_level_mt(level, threads, 0)
@@ -2653,25 +2653,35 @@ fn push_block<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, block
     w.push_archive_entries(entries, feeds).map(|_| ())
 }
 
-/// The LZMA2 level Glint packs 7z files at (7-Zip's own "normal").
-const PACK_LEVEL: u32 = 6;
-/// The level for a big job: LZMA2's fast mode. On a 400 MB test it packed three and a half times
-/// as fast as level 6 (98 against 28 MB/s) and came out about 1% of the original bigger. A 28 GB
-/// game file took 14 minutes at level 6, which the person called slowing down for nothing.
-const FAST_LEVEL: u32 = 3;
-/// From this many bytes in all, a 7z is packed at [`FAST_LEVEL`]: below it, level 6 is done in
-/// about a minute anyway.
-const FAST_FROM: u64 = 2 << 30;
+/// How hard the next 7z is packed (Settings > Files > Compress): 0 Smallest, 1 Balanced, 2 Fastest.
+static PACK_SPEED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
 
-/// The level a 7z of `total` bytes is packed at.
-fn pack_level(total: u64) -> u32 {
-    if total >= FAST_FROM {
-        FAST_LEVEL
-    } else {
-        PACK_LEVEL
+/// Settings' "7z packing" (main.rs at start, the Settings window on a change).
+pub fn set_pack_speed(speed: crate::settings::PackSpeed) {
+    use crate::settings::PackSpeed;
+    let n = match speed {
+        PackSpeed::Smallest => 0,
+        PackSpeed::Balanced => 1,
+        PackSpeed::Fastest => 2,
+    };
+    PACK_SPEED.store(n, Ordering::Relaxed);
+}
+
+/// The LZMA2 level and the biggest dictionary the next 7z is packed with. Measured on made-up
+/// game-like data (sound, tables, random bytes) on a 16-core PC, 15 threads: level 6 with 8 MB
+/// packed 41 MB/s and left 66.6% of the size; level 5 with 256 KB, 78 MB/s and 65.9%; level 1
+/// with 256 KB, 187 MB/s and 79.5%. A small dictionary is quicker mostly because the packer's
+/// tables stay in the processor's cache; a big one finds repeats further apart.
+fn pack_setup() -> (u32, u32) {
+    match PACK_SPEED.load(Ordering::Relaxed) {
+        0 => (6, LEVEL_DICT),
+        2 => (1, FAST_DICT),
+        _ => (5, FAST_DICT),
     }
 }
-/// The dictionary that level has: the most a block is given.
+/// The dictionary Balanced and Fastest use at most.
+const FAST_DICT: u32 = 256 << 10;
+/// Level 6's dictionary: the most a block is given.
 const LEVEL_DICT: u32 = 8 << 20;
 /// The least a block is given.
 const MIN_DICT: u32 = 64 << 10;
@@ -2687,8 +2697,8 @@ const MOST_THREADS: usize = 16;
 /// dictionary's worth of their own (and hold a packer each), so there's one for each such piece,
 /// up to 16 (a block of many files is 8 pieces, one big file can be more): a block smaller than one piece is packed by one packer, without
 /// a thread pool.
-fn lzma2_setup(bytes: u64, cores: usize) -> (u32, u32) {
-    let dict = bytes.clamp(1, u64::from(LEVEL_DICT)).next_power_of_two().max(u64::from(MIN_DICT)) as u32;
+fn lzma2_setup(bytes: u64, cores: usize, most_dict: u32) -> (u32, u32) {
+    let dict = bytes.clamp(1, u64::from(most_dict)).next_power_of_two().max(u64::from(MIN_DICT)) as u32;
     let pieces = bytes.div_ceil(u64::from(dict)).max(1);
     let threads = (cores.clamp(1, MOST_THREADS) as u64).min(pieces) as u32;
     (dict, threads)
