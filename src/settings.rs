@@ -702,15 +702,17 @@ pub enum HomePage {
     Folder,
 }
 
-/// Where the Settings window opens.
+/// Where Settings opens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SettingsOpens {
+    /// A tab of the main window, beside the folders' tabs.
+    #[default]
+    Tab,
     /// A small window of its own on top of Glint, where it was left (the middle at first). It
     /// stays open while you use Glint, so every change shows behind it. (Before 1.0.23 there were
-    /// Docked, Small, Tab and Last position: they all open floating now.)
-    #[default]
-    #[serde(alias = "docked", alias = "small", alias = "tab", alias = "free")]
+    /// Docked, Small and Last position too: they open floating now.)
+    #[serde(alias = "docked", alias = "small", alias = "free")]
     Floating,
     /// Glued to the main window's side, as tall as it, moving with it.
     Side,
@@ -733,8 +735,11 @@ pub enum SettingsPages {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SettingsStyle {
-    /// Like File Explorer's Folder Options: group boxes, ticks, round buttons for short choices.
+    /// Each setting on a card of its own: its name on the left, a switch or a drop-down on the
+    /// right. (Skins that look like an old Windows keep that Windows' ticks.)
     #[default]
+    Cards,
+    /// Like File Explorer's Folder Options: group boxes, ticks, round buttons for short choices.
     Ticks,
     /// Every choice spelled out as a sentence with round buttons under it, no boxes.
     Sentences,
@@ -1115,13 +1120,17 @@ pub struct Settings {
     /// "Home opens": page | folder.
     #[serde(rename = "HomeOpens")]
     pub home: HomePage,
-    /// "Settings opens": floating | side | panel.
+    /// "Display settings as": tab | floating | side | panel.
     pub settings_opens: SettingsOpens,
     /// The Settings window's own look ("Settings window" on the Appearance page): its pages as tabs or a
-    /// list, its choices as ticks or sentences, everything or the basics, skins as a list or tiles,
+    /// list, its choices as cards, ticks or sentences, everything or the basics, skins as a list or tiles,
     /// and the search box, the dots on changed settings, Reset page and reopening on the last page.
     pub settings_pages: SettingsPages,
     pub settings_style: SettingsStyle,
+    /// The new defaults of the two above (tab, cards) have reached this file (`settle_new_look`).
+    /// A file from before doesn't have it, so here "not there" means no, whatever the defaults say.
+    #[serde(default)]
+    pub settings_new_look: bool,
     pub settings_show: SettingsShow,
     pub settings_skins: SettingsSkins,
     /// The Skins window is popped out (its own big window, not beside the main window), and
@@ -1352,9 +1361,10 @@ impl Default for Settings {
             theme: ThemeMode::Dark,
             new_tab: NewTab::Same,
             home: HomePage::Page,
-            settings_opens: SettingsOpens::Floating,
+            settings_opens: SettingsOpens::Tab,
             settings_pages: SettingsPages::Tabs,
-            settings_style: SettingsStyle::Ticks,
+            settings_style: SettingsStyle::Cards,
+            settings_new_look: true,
             settings_show: SettingsShow::All,
             settings_skins: SettingsSkins::List,
             skins_popped: false,
@@ -1460,6 +1470,7 @@ const CHOICES: &[&str] = &[
     "SettingsOpens",
     "SettingsPages",
     "SettingsStyle",
+    "SettingsNewLook",
     "SettingsShow",
     "SettingsSkins",
     "SettingsSearch",
@@ -1881,7 +1892,9 @@ fn parse(text: &str) -> Parsed {
         Err(strict) => {
             // Something in it is off: keep every value that still makes sense on its own.
             let Ok(Value::Object(file)) = serde_json::from_str::<Value>(text) else { return Parsed::Broken(strict.to_string()) };
-            let Ok(Value::Object(mut merged)) = serde_json::to_value(Settings::default()) else { return Parsed::Broken(strict.to_string()) };
+            // (`settings_new_look` is only on when the file says so: see there.)
+            let start = Settings { settings_new_look: false, ..Settings::default() };
+            let Ok(Value::Object(mut merged)) = serde_json::to_value(start) else { return Parsed::Broken(strict.to_string()) };
             let mut dropped = Vec::new();
             for (key, value) in file {
                 let mut trial = merged.clone();
@@ -1900,6 +1913,20 @@ fn parse(text: &str) -> Parsed {
                 Err(_) => Parsed::Broken(strict.to_string()),
             }
         }
+    }
+}
+
+/// Settings became a tab with cards. Files from before say "floating" and "ticks" only because those
+/// were the defaults, so they get the new ones - once: picking the old ones after that stays.
+fn settle_new_look(s: &mut Settings) {
+    if std::mem::replace(&mut s.settings_new_look, true) {
+        return;
+    }
+    if s.settings_opens == SettingsOpens::Floating {
+        s.settings_opens = SettingsOpens::Tab;
+    }
+    if s.settings_style == SettingsStyle::Ticks {
+        s.settings_style = SettingsStyle::Cards;
     }
 }
 
@@ -1951,15 +1978,18 @@ pub fn load() -> Settings {
         log::error(&format!("{why} {}", if kept { format!("The file was kept as {}.", bad.display()) } else { String::new() }));
     };
     match parse(&decode(&bytes)) {
-        Parsed::Good(s) => {
+        Parsed::Good(mut s) => {
+            // (Remembered as the file has it, so what `settle_new_look` changes is written.)
             remember_synced(&s, true);
+            settle_new_look(&mut s);
             s
         }
-        Parsed::Partly(s, dropped) => {
+        Parsed::Partly(mut s, dropped) => {
             // By their names in Settings ("Keep running when closed"), where Settings shows them.
             let names: Vec<String> = dropped.iter().map(|key| crate::settingswin::title_of(key).unwrap_or_else(|| key.clone())).collect();
             keep_bad_copy(&format!("Failed to read some settings, so they are back to normal: {}.", names.join(", ")));
             remember_synced(&s, true);
+            settle_new_look(&mut s);
             s
         }
         Parsed::Broken(reason) => {
@@ -2518,10 +2548,10 @@ mod tests {
         }
     }
 
-    /// The four old ways Settings opened all open it floating now; the new ones are read back.
+    /// Three old ways Settings opened open it floating now; the new ones are read back.
     #[test]
     fn the_old_ways_settings_opened_open_it_floating() {
-        for old in ["docked", "small", "tab", "free"] {
+        for old in ["docked", "small", "free"] {
             let Parsed::Good(s) = parse(&format!("{{\"SettingsOpens\": \"{old}\"}}")) else { panic!("{old}") };
             assert_eq!(s.settings_opens, SettingsOpens::Floating, "{old}");
         }
@@ -2530,10 +2560,40 @@ mod tests {
         assert!(text.contains("\"SettingsOpens\":\"panel\"") && text.contains("\"SettingsStyle\":\"sentences\""));
         let Parsed::Good(back) = parse(&text) else { panic!() };
         assert_eq!((back.settings_opens, back.settings_pages, back.settings_style, back.settings_skins), (SettingsOpens::Panel, SettingsPages::List, SettingsStyle::Sentences, SettingsSkins::Tiles));
-        // By default: floating, tabs, ticks, everything, a drop-down; search, dots and RESET THIS PAGE on.
+        // By default: a tab, tabs on top, cards, everything, a drop-down; search, dots and RESET THIS PAGE on.
         let d = Settings::default();
-        assert_eq!((d.settings_opens, d.settings_pages, d.settings_style, d.settings_show, d.settings_skins), (SettingsOpens::Floating, SettingsPages::Tabs, SettingsStyle::Ticks, SettingsShow::All, SettingsSkins::List));
+        assert_eq!((d.settings_opens, d.settings_pages, d.settings_style, d.settings_show, d.settings_skins), (SettingsOpens::Tab, SettingsPages::Tabs, SettingsStyle::Cards, SettingsShow::All, SettingsSkins::List));
         assert!(d.settings_search && d.settings_dots && d.settings_reset && !d.settings_last_page);
+    }
+
+    /// A file from before the Settings tab gets the tab and the cards, once.
+    #[test]
+    fn the_old_settings_defaults_move_once() {
+        let read = |text: &str| {
+            let (Parsed::Good(mut s) | Parsed::Partly(mut s, _)) = parse(text) else { panic!("{text}") };
+            settle_new_look(&mut s);
+            s
+        };
+        let looks = |s: &Settings| (s.settings_opens, s.settings_style);
+        let new = (SettingsOpens::Tab, SettingsStyle::Cards);
+        for old in ["{\"SettingsOpens\": \"floating\", \"SettingsStyle\": \"ticks\"}", "{}", "{\"SettingsOpens\": \"floating\", \"Startup\": 7}"] {
+            let s = read(old);
+            assert_eq!(looks(&s), new, "{old}");
+            assert!(s.settings_new_look, "{old}");
+        }
+        // Picked on purpose before: left alone.
+        let s = read("{\"SettingsOpens\": \"side\", \"SettingsStyle\": \"sentences\"}");
+        assert_eq!(looks(&s), (SettingsOpens::Side, SettingsStyle::Sentences));
+        // Floating and ticks picked after the move stay, through a save and a restart.
+        let picked = Settings { settings_opens: SettingsOpens::Floating, settings_style: SettingsStyle::Ticks, ..read("{}") };
+        assert_eq!(looks(&read(&picked.to_json())), (SettingsOpens::Floating, SettingsStyle::Ticks));
+        // The move reaches the file: it isn't taken for a choice this window left alone.
+        let Parsed::Good(before) = parse("{\"SettingsOpens\": \"floating\"}") else { panic!() };
+        let mut ours = before.clone();
+        settle_new_look(&mut ours);
+        let disk = choices_of(&before);
+        let (written, _) = merge(&ours, Some(&choices_of(&before)), Some(disk), false);
+        assert_eq!((looks(&written), written.settings_new_look), (new, true));
     }
 
     /// Changed shortcuts are written by name and read back after a restart; a file without them

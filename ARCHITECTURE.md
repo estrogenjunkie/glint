@@ -120,8 +120,9 @@ All code is in `src/`.
 | `shellmenu.rs` | Windows' own right-click menu (IContextMenu) on a thread of its own. |
 | `shell.rs` | Doors into Windows: open, Open with, the terminal, the clipboard, known folders, `shell:` places, light or dark. |
 | `settings.rs` | settings.json and Glint's folder with config / cache / logs (and portable mode, which moves it). |
-| `settingswin.rs` | The Settings window. |
+| `settingswin.rs` | Settings: a tab of the main window (a child window over the list), or a window of its own. |
 | `settingswin/pages.rs` | The Settings window's pages, row by row, each bound to a setting. |
+| `settingswin/icons.rs` | The one-colour pictures of its pages, and the gear on its tab. |
 | `settingswin/flat.rs` | The Settings window drawn flat and small, as its approved mockup. |
 | `kit.rs` | Controls drawn by Glint for its own windows: switch, drop-down, button, card, scroller. |
 | `droplist.rs` | The open part of a drop-down box, drawn by Glint. |

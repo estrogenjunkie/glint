@@ -307,6 +307,8 @@ pub struct Window {
     quitting: bool,
     /// The Settings window, while it's open (settingswin.rs).
     settings_win: Option<SettingsWindow>,
+    /// Where Settings goes as a tab: all the room right of the sidebar (see `sync_settings_tab`).
+    settings_area: Rect,
     /// The Skins window, while it's open (skinwin.rs).
     skin_win: Option<SkinWindow>,
     /// The custom sort order's editor, while it's open (sortwin.rs, window/sorting.rs).
@@ -457,6 +459,7 @@ pub fn create(app: AppState, options: Options) -> Result<HWND> {
             started_hidden: options.hidden,
             quitting: false,
             settings_win: None,
+            settings_area: Rect::default(),
             skin_win: None,
             sort_win: None,
             theme_generation: 0,
@@ -756,6 +759,11 @@ fn run_deferred(hwnd: HWND, ptr: *mut Window) {
         if !still_alive(hwnd, ptr) {
             return;
         }
+        // Settings' tab follows what the message or job changed (which tab is on screen, its place).
+        BUSY.with(|b| b.set(true));
+        // SAFETY: BUSY guards the only live reference.
+        unsafe { (*ptr).sync_settings_tab() };
+        BUSY.with(|b| b.set(false));
         // SAFETY: alive and not BUSY, so no other reference exists; the borrow ends at the semicolon.
         let jobs = std::mem::take(unsafe { &mut (*ptr).deferred });
         if jobs.is_empty() {
@@ -827,6 +835,12 @@ fn run_deferred(hwnd: HWND, ptr: *mut Window) {
                 Deferred::Settings(job) => {
                     // SAFETY: as above, a short borrow to read where the Settings window is.
                     let Some((swin, scale)) = (unsafe { (*ptr).settings_win.as_ref().map(|s| (s.hwnd(), s.scale())) }) else { continue };
+                    if matches!(job, settingswin::Job::Close) {
+                        // As a tab: the folder's tab is on screen from here on, so the keyboard isn't
+                        // handed back to Settings while it closes.
+                        // SAFETY: as above, a short borrow.
+                        unsafe { (*ptr).app.settings_shown = false };
+                    }
                     let done = settingswin::run_job(swin, scale, job);
                     if done != settingswin::JobDone::Nothing && still_alive(hwnd, ptr) {
                         BUSY.with(|b| b.set(true));
@@ -968,6 +982,7 @@ fn open_settings(hwnd: HWND, ptr: *mut Window, page: Option<usize>) {
                 let asks = s.reopen(page);
                 (*ptr).settings_asks(asks);
             }
+            (*ptr).show_settings_tab();
             BUSY.with(|b| b.set(false));
             return;
         }
@@ -996,9 +1011,14 @@ fn open_settings(hwnd: HWND, ptr: *mut Window, page: Option<usize>) {
             return;
         }
         BUSY.with(|b| b.set(true));
-        (*ptr).settings_win = Some(win);
-        (*ptr).deferred.push(Deferred::Settings(settingswin::Job::Show));
-        (*ptr).invalidate(); // its tab, when it opens as one
+        if win.is_tab() {
+            // (Its tab: `sync_settings_tab` shows it.)
+            (*ptr).settings_win = Some(win);
+            (*ptr).show_settings_tab();
+        } else {
+            (*ptr).settings_win = Some(win);
+            (*ptr).deferred.push(Deferred::Settings(settingswin::Job::Show));
+        }
         BUSY.with(|b| b.set(false));
     }
 }
@@ -1029,8 +1049,9 @@ fn open_skins(hwnd: HWND, ptr: *mut Window) {
             BUSY.with(|b| b.set(false));
             return;
         }
-        // The Skins window takes over from Settings and the sort editor (one docked window at a time).
-        if let Some(s) = (*ptr).settings_win.as_ref() {
+        // The Skins window takes over from Settings and the sort editor (one docked window at a time;
+        // Settings as a tab isn't docked: it stays).
+        if let Some(s) = (*ptr).settings_win.as_ref().filter(|s| !s.is_tab()) {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(s.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
         if let Some(s) = (*ptr).sort_win.as_ref() {
@@ -1318,7 +1339,9 @@ impl Window {
             Part::Status => self.status.rect(),
             Part::Side => self.side.rect(),
         };
-        Self::PARTS.into_iter().find(|&part| rect(part).contains(p))
+        // (Settings' tab lies over the list and the details panel.)
+        let covered = |part| self.app.on_settings() && matches!(part, Part::List | Part::List2 | Part::Side);
+        Self::PARTS.into_iter().filter(|&part| !covered(part)).find(|&part| rect(part).contains(p))
     }
 
     /// How far the sidebar reaches into the gap before the file list. With the sidebar's scroll bar set
@@ -1356,6 +1379,7 @@ impl Window {
         let pane = self.side.pane_width(&self.app, room);
         let list_w = if pane > 0.0 { room - pane - gap } else { room };
         let list = Rect::new(b + sidebar_w + gap, body_y, list_w, body_h);
+        self.settings_area = Rect::new(list.x, body_y, room, body_h);
         let side = if pane > 0.0 { Rect::new(list.right(), body_y, gap + pane, body_h) } else { Rect::default() };
         // The sidebar's edge: the gap, from where its rows and scroll bar end. A gap too thin to
         // grab takes the list's first few DIPs too, where only the space before the icons is.
@@ -1450,6 +1474,81 @@ impl Window {
         updatewin::apply_theme(&self.app.theme);
     }
 
+    // ------------------------------------------------------------ Settings as a tab
+
+    /// Settings' tab comes to the front (opened, or its tab clicked).
+    fn show_settings_tab(&mut self) {
+        if !self.settings_win.as_ref().is_some_and(SettingsWindow::is_tab) {
+            return;
+        }
+        self.app.settings_tab = true;
+        self.app.settings_shown = true;
+        // (A preview would go on playing, unseen, under it.)
+        if self.side.preview_open() {
+            self.side.set_preview(false);
+            let now = self.now();
+            self.side_changed(now);
+        }
+        self.invalidate();
+    }
+
+    /// After every message and job: Settings' own window (a child of this one) sits over the room
+    /// right of the sidebar while its tab is on screen, and hides otherwise - also while a question,
+    /// a form or the command box is open: those are drawn by this window, under it. The keyboard
+    /// goes to it whenever it would be this window's.
+    fn sync_settings_tab(&mut self) {
+        let Some(s) = self.settings_win.as_mut().filter(|s| s.is_tab()) else {
+            // Closed (however that came): its tab goes, and the folder's is on screen again.
+            if self.app.settings_tab {
+                self.app.settings_tab = false;
+                self.app.settings_shown = false;
+                self.invalidate();
+            }
+            return;
+        };
+        let show = self.app.on_settings() && self.app.question.is_none() && self.app.form.is_none() && !self.palette.is_open();
+        let (a, scale) = (self.settings_area, self.dpi as f32 / 96.0);
+        let px = |v: f32| (v * scale).round() as i32;
+        s.fit([px(a.x), px(a.y), px(a.right()) - px(a.x), px(a.bottom()) - px(a.y)], self.dpi, show);
+        // SAFETY: focus and capture queries, and a focus change, on our own windows.
+        unsafe {
+            if show && GetFocus() == self.hwnd && windows::Win32::UI::Input::KeyboardAndMouse::GetCapture().is_invalid() {
+                crate::testhide::focus(s.hwnd());
+            }
+        }
+    }
+
+    /// A key while Settings' tab is on screen, that Settings itself has no use for: the shortcuts
+    /// about tabs and the window work; those about files don't (the list isn't on screen).
+    fn settings_key(&mut self, vk: u16, m: Mods) -> bool {
+        let map = KeyMap::of_settings(&self.app.settings);
+        let cmd = match map.find(pressed_chord(vk, m, &map)) {
+            Some(Action::CommandBox) => {
+                self.palette.open(self.hwnd, &self.app);
+                self.invalidate();
+                return true;
+            }
+            Some(Action::LightDarkMode) => Command::ToggleTheme,
+            Some(Action::HiddenFiles) => Command::ToggleHidden,
+            Some(Action::NewTab) => Command::NewTab,
+            Some(Action::CloseTab) => Command::CloseSettings,
+            Some(Action::ReopenClosedTab) => Command::ReopenClosedTab,
+            Some(Action::NextTab) => Command::NextTab,
+            Some(Action::PreviousTab) => Command::PrevTab,
+            Some(Action::NewWindow) => Command::NewWindow,
+            Some(Action::ExitGlint) => Command::Quit,
+            Some(Action::TypePath) => Command::EditPath,
+            Some(Action::SearchBar) => Command::FocusFilter,
+            Some(Action::Sidebar) => Command::ToggleSidebar,
+            Some(Action::Back) => Command::Back,
+            Some(Action::Settings) => return true,
+            None if m.ctrl && !m.alt && !m.shift && (u16::from(b'1')..=u16::from(b'9')).contains(&vk) => Command::SwitchTab((vk - u16::from(b'1')) as usize),
+            _ => return false,
+        };
+        self.apply(Part::Title, Effect::Command(cmd));
+        true
+    }
+
     /// Carries out what a part asked for.
     fn apply(&mut self, part: Part, effect: Effect) {
         match effect {
@@ -1525,6 +1624,9 @@ impl Window {
             Choice::Run(a) => a,
         };
         self.palette.close(self.hwnd);
+        if matches!(action, Action::SelectAll | Action::SelectPattern(_) | Action::RenameMany) {
+            self.app.settings_shown = false; // (about the files: the folder shows)
+        }
         match action {
             Action::Run(cmd) => self.apply(Part::List, Effect::Command(cmd)),
             Action::Skin(id) => {
@@ -1648,6 +1750,29 @@ impl Window {
         let ctx = self.ctx();
         if lets_go_of_files(&cmd) {
             self.side.release_files();
+        }
+        // Settings' tab counts among the tabs, as the last one.
+        let settings_at = if self.app.settings_tab { self.app.tabs.len() } else { usize::MAX };
+        let cmd = match cmd {
+            Command::NextTab => Command::SwitchTab(self.app.tab_beside(true)),
+            Command::PrevTab => Command::SwitchTab(self.app.tab_beside(false)),
+            other => other,
+        };
+        if matches!(cmd, Command::SwitchTab(i) if i == settings_at) {
+            return self.show_settings_tab();
+        }
+        if self.app.on_settings() {
+            if matches!(cmd, Command::Back | Command::Up) {
+                // Up from an inner page; from a page, back to the folder as it was left.
+                if !self.settings_win.as_mut().is_some_and(SettingsWindow::back) {
+                    self.app.settings_shown = false;
+                }
+                return self.invalidate();
+            }
+            // Anything about folders or files shows the folder's tab again.
+            if !stays_on_settings(&cmd) {
+                self.app.settings_shown = false;
+            }
         }
         match cmd {
             Command::Minimize => self.deferred.push(Deferred::Show(SW_MINIMIZE)),
@@ -2063,6 +2188,7 @@ impl Window {
                     } else {
                         if let Some(t) = &open {
                             self.app.open_from_outside(t);
+                            self.app.settings_shown = false; // (its tab shows, not Settings')
                         }
                         self.deferred.push(Deferred::Front);
                     }
@@ -2801,7 +2927,7 @@ impl Window {
     }
 
     fn cursor(&self, p: Point) -> CursorKind {
-        if self.split_drag || (self.capture.is_none() && self.app.split_index().is_some() && self.split_divider.contains(p)) {
+        if self.split_drag || (self.capture.is_none() && !self.app.on_settings() && self.app.split_index().is_some() && self.split_divider.contains(p)) {
             return CursorKind::SizeWE;
         }
         if self.sidebar_drag.is_some() || self.over_sidebar_edge(p) {
@@ -2862,6 +2988,9 @@ impl Window {
             let c = if closes { crate::commandbox::Choice::Close } else { self.palette.key(vk, m) };
             self.palette_chose(c);
             return true;
+        }
+        if self.app.on_settings() {
+            return self.settings_key(vk, m);
         }
         let key = |k: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| vk == k.0;
         // Shift, Ctrl or Alt on its own does nothing, so it leaves a right-click menu that waits for
@@ -3153,6 +3282,8 @@ impl Window {
             WM_CHAR if self.app.question.is_some() || self.app.form.is_some() => Some(LRESULT(0)),
             // (While the command box is open, typing is for it, not for jumping to a name.)
             WM_CHAR if self.palette.is_open() => Some(LRESULT(0)),
+            // (Nor for the list under Settings' tab.)
+            WM_CHAR if self.app.on_settings() => Some(LRESULT(0)),
             WM_CHAR => {
                 if let Some(ch) = char::from_u32(wparam.0 as u32) {
                     // + and - zoom the Space preview's picture (instead of jumping to a name).
@@ -3523,8 +3654,18 @@ impl Window {
     fn settings_handle(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         let Window { settings_win, app, .. } = self;
         let s = settings_win.as_mut()?;
-        let (result, asks) = s.handle(msg, wparam, lparam, app);
+        let tab = s.is_tab();
+        let (mut result, asks) = s.handle(msg, wparam, lparam, app);
         self.settings_asks(asks);
+        if tab && result.is_none() {
+            // As a tab it's a part of this window: the keys it has no use for are this window's, and
+            // so is what its text boxes ask about moved shortcuts.
+            result = match msg {
+                WM_KEYDOWN | WM_SYSKEYDOWN => self.key_down(wparam.0 as u16, mods(), (lparam.0 >> 30) & 1 != 0).then_some(LRESULT(0)),
+                WM_APP_WANTS_KEY => self.handle(msg, wparam, lparam),
+                _ => None,
+            };
+        }
         if msg == WM_NCDESTROY {
             // Its last message: the state goes with it (and its tab, if it had one).
             self.settings_win = None;
@@ -3734,8 +3875,58 @@ fn lets_go_of_files(cmd: &Command) -> bool {
     )
 }
 
+/// Whether Settings' tab stays on screen after this command: those about the window, Settings, the
+/// tab row or the sidebar's own list. (The rest are about the folder, so its tab shows again.)
+fn stays_on_settings(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::Minimize
+            | Command::ToggleMaximize
+            | Command::Close
+            | Command::Quit
+            | Command::NewWindow
+            | Command::ToggleTheme
+            | Command::SetTheme(_)
+            | Command::OpenSettings(_)
+            | Command::OpenSetting(..)
+            | Command::CloseSettings
+            | Command::OpenSkinEditor
+            | Command::OpenSortEditor
+            | Command::CheckForUpdates
+            | Command::ToggleSidebar
+            | Command::ShowSidebar(_)
+            | Command::ShowDetails(_)
+            | Command::ShowStatusBar(_)
+            | Command::ToggleHidden
+            | Command::TogglePin(_)
+            | Command::ToggleFavorites
+            | Command::EditPath
+            | Command::NewTabBehind(_)
+            | Command::CloseTab(_)
+            | Command::ForceCloseTab(_)
+            | Command::CloseOtherTabs(_)
+            | Command::TogglePinTab(_)
+            | Command::MoveTab(..)
+            | Command::SaveTabSet
+            | Command::DeleteTabSet(_)
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    /// Settings' tab stays for what's about the window or itself; a folder opened (the sidebar, a
+    /// path typed, the search bar) shows the folder's tab.
+    #[test]
+    fn folders_leave_settings() {
+        use crate::ui::Command;
+        for c in [Command::OpenSetting(4, "Updates".into()), Command::ToggleSidebar, Command::ToggleTheme, Command::EditPath, Command::CloseTab(0), Command::ShowDetails(true)] {
+            assert!(super::stays_on_settings(&c), "{c:?}");
+        }
+        for c in [Command::Navigate("C:\\".into()), Command::NewTab, Command::NewTabAt("C:\\".into()), Command::SwitchTab(0), Command::FocusFilter, Command::Refresh, Command::ReopenClosedTab] {
+            assert!(!super::stays_on_settings(&c), "{c:?}");
+        }
+    }
+
     #[test]
     fn an_update_error_reads_as_one_sentence() {
         assert_eq!(super::sentence("The download doesn't match the one on GitHub, so it was deleted. Nothing was changed."), "the download doesn't match the one on GitHub, so it was deleted. Nothing was changed.");

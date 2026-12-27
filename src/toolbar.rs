@@ -514,6 +514,8 @@ impl Toolbar {
     fn enabled(&self, part: Part, app: &AppState) -> bool {
         let t = app.tab();
         match part {
+            // (From Settings, Back goes to the folder.)
+            Part::Back if app.on_settings() => true,
             Part::Back | Part::BackMenu => !t.back.is_empty(),
             Part::Forward | Part::ForwardMenu => !t.forward.is_empty(),
             Part::Up => !t.path.is_empty(),
@@ -1254,6 +1256,9 @@ impl Component for Toolbar {
                 return Effect::Redraw;
             }
             let Some(c) = self.path.crumb(i).cloned() else { return Effect::Redraw };
+            if app.on_settings() {
+                return Effect::Redraw; // ("Settings" isn't a folder)
+            }
             return match button {
                 MouseButton::Left if c.more => self.hidden_menu(c.rect),
                 // The folder you're in too: going there again reloads it.

@@ -1,15 +1,16 @@
-//! The Settings window (Ctrl+, or the SETTINGS button): a small window of its own, owned by the
-//! main window and drawn by Glint like everything else. Its four pages (General, Look, Files, Keys)
-//! are tabs along the top or a list down the left, with a search box above them and a line at the
-//! bottom (Glint's version, Report a bug, RESET THIS PAGE). A change applies at once and is saved like
-//! any other choice; the window stays open while Glint is used, so every change shows behind it.
+//! Settings (Ctrl+, or the SETTINGS button): a tab of the main window, or a small window of its own,
+//! drawn by Glint like everything else. Its pages (`pages::PAGES`) are a list down the left or tabs
+//! along the top, with a search box above them and a line at the bottom (Report an issue, RESET THIS
+//! PAGE). A change applies at once and is saved like any other choice.
 //!
 //! How it looks is the person's choice too (Appearance > Settings window, `settings.rs`):
-//! - **Opens**: floating where it was left (the middle of Glint at first), glued to Glint's side, or
-//!   over Glint's right edge where the details panel goes.
-//! - **Choices look like**: ticks and round buttons in group boxes, like File Explorer's Folder
-//!   Options (a short choice as round buttons, a long one as a drop-down); or sentences, every
-//!   choice spelled out with round buttons under it and no boxes.
+//! - **Display settings as**: a tab of the main window; floating where it was left (the middle of
+//!   Glint at first); glued to Glint's side; or over Glint's right edge where the details panel goes.
+//! - **Option style**: cards, each setting on its own with a switch or a drop-down on the right;
+//!   ticks and round buttons in group boxes, like File Explorer's Folder Options (a short choice as
+//!   round buttons, a long one as a drop-down); or sentences, every choice spelled out with round
+//!   buttons under it and no boxes. The skins that look like an old Windows have no cards: they show
+//!   ticks.
 //! - **Show**: everything, or the everyday settings with "More settings" for the rest.
 //! - **Skins as**: a drop-down, or little tiles in each skin's colours.
 //! - The search box, a dot by each setting that isn't at its default, RESET THIS PAGE, and reopening on
@@ -17,7 +18,14 @@
 //!
 //! Settings that aren't in this version yet are hidden until they work.
 //!
+//! As a tab, a page has pages inside it: it lists its headings, each opens on its own, and
+//! "‹ General" (or Backspace, Alt+Left, the mouse's Back button) goes back up. A page with one
+//! heading, and the keyboard shortcuts, show at once; so does what a search finds.
+//!
 //! How it fits in:
+//! - **The tab is a child window.** It is this same window, made as a child of the main one and laid
+//!   over the room right of the sidebar while its tab is the current one (`fit`, called by
+//!   `window::Window::sync_settings_tab`); the folder's list sits untouched under it.
 //! - **One state, one guard.** The window's state (`SettingsWindow`) lives in the main window's
 //!   state, and its messages go through the main window's re-entrancy guard
 //!   (`window::settings_message`). So it changes `app.settings` directly, and the main window
@@ -58,7 +66,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_DOWN,
+    GetFocus, GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN,
     VK_END, VK_ESCAPE, VK_F4, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_COMMA, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
     VK_SPACE, VK_TAB, VK_UP,
 };
@@ -67,14 +75,14 @@ use windows::Win32::UI::Shell::{
     FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetParent, GetWindow, GetWindowRect, IsIconic, IsZoomed,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetParent, GetWindow, GetWindowRect, IsChild, IsIconic, IsZoomed, SetCursor,
     KillTimer, LoadCursorW,
-    LoadIconW, PostMessageW, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, GW_OWNER, HTCLIENT,
-    IDC_ARROW, MINMAXINFO, SIZE_MINIMIZED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    LoadIconW, PostMessageW, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, GW_OWNER, HTCLIENT, HTTRANSPARENT,
+    IDC_ARROW, MINMAXINFO, SIZE_MINIMIZED, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SW_RESTORE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND,
     WM_CTLCOLOREDIT, WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW,
-    WS_CAPTION, WS_CLIPCHILDREN, WS_SYSMENU, WS_THICKFRAME,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONUP, WNDCLASSEXW,
+    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::app::AppState;
@@ -93,7 +101,9 @@ use crate::theme::{size, Color, Theme};
 use crate::ui::{Command, MenuItem, MenuPicture, Point, Rect};
 
 mod flat;
+mod icons;
 mod pages;
+pub use icons::gear;
 pub use pages::{findable, title_of, ABOUT, ABOUT_ROW, PAGES};
 use pages::{Act, Ctl, Facts, Item, Row};
 
@@ -164,6 +174,27 @@ const SIDE_W: f32 = 340.0;
 const PANEL_W: f32 = 320.0;
 const MIN_W: f32 = 300.0;
 const MIN_H: f32 = 300.0;
+
+/// As a tab: the page list's width at least, its margins, its rows and where their names start
+/// (after the picture).
+const TAB_NAV_W: f32 = 190.0;
+const TAB_NAV_PAD: f32 = 12.0;
+const TAB_NAV_ITEM_H: f32 = 34.0;
+const TAB_NAV_INSET: f32 = 42.0;
+/// As a tab: the margins round the page, how wide its cards get, the way back and the title.
+const TAB_PAD_X: f32 = 24.0;
+const TAB_CARD_W: f32 = 760.0;
+const BACK_H: f32 = 24.0;
+const PAGE_TITLE_H: f32 = 30.0;
+const PAGE_TITLE_FONT: f32 = 20.0;
+/// A card: at least this tall (a fixed shortcut's: that tall), the space inside it (left and right,
+/// above and under), and between two.
+const CARD_H: f32 = 46.0;
+const CARD_KEYS_H: f32 = 36.0;
+const CARD_PAD: f32 = 16.0;
+const CARD_PAD_Y: f32 = 9.0;
+const CARD_GAP: f32 = 6.0;
+const CARD_RADIUS: f32 = 7.0;
 
 thread_local! {
     /// Where Settings opens ("Opens"), and whether its pages are a list, for the window's own
@@ -236,6 +267,34 @@ fn draw_dropdown(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, look: 
         kit::dropdown(r, theme, rect, text, look)
     }
 }
+
+/// What the page is painted on: as a tab the file list's own colour (it looks like any folder's
+/// page), else the window's.
+fn ground(theme: &Theme) -> Color {
+    if OPENS.with(Cell::get) == SettingsOpens::Tab {
+        // (A see-through list colour shows the window's under it.)
+        let over = theme.panel_paint.base();
+        theme.window.mix(over.with_alpha(1.0), over.a)
+    } else {
+        theme.window
+    }
+}
+
+/// A setting's card: a little lighter than the page in a dark skin, a little darker in a light one
+/// (brighter with the mouse on it, for one that opens a page). Glass skins have a card of their own.
+fn draw_card(r: &mut Renderer, theme: &Theme, rect: Rect, hot: bool) {
+    if !flat_on() {
+        kit::card(r, theme, rect);
+        if hot {
+            r.fill_round_rect(rect, theme.corner(rect.h), theme.hover);
+        }
+        return;
+    }
+    let towards = if hot { 0.09 } else if theme.dark { 0.045 } else { 0.025 };
+    r.fill_round_rect(rect, CARD_RADIUS, ground(theme).mix(theme.text, towards));
+    r.stroke_round_rect(rect.inset(0.5, 0.5), CARD_RADIUS, 1.0, theme.line);
+}
+
 /// One notch of the mouse wheel scrolls this far.
 const WHEEL_STEP: f32 = 96.0;
 /// The text boxes' ids (textbox.rs: 400-499 belong to the Settings window).
@@ -341,6 +400,10 @@ enum Spot {
     Search,
     /// The pages (tabs or list).
     Nav,
+    /// The way back from an inner page.
+    Back,
+    /// The heading that opens inner page `.0`.
+    Open(usize),
     /// A control of row `.0`.
     Ctl(usize, Part),
     /// "More settings" / "Fewer settings" at the end of a page.
@@ -363,6 +426,8 @@ enum Part {
 enum Hot {
     Close,
     Nav(usize),
+    Back,
+    Open(usize),
     Ctl(usize, Part),
     Thumb,
     More,
@@ -377,6 +442,8 @@ enum Hot {
 enum Shape {
     /// A tick with the title beside it (an on/off setting; a button beside it for EDIT…).
     Tick,
+    /// The title with a switch on the right (cards; a button before it for EDIT…).
+    Switch,
     /// The title, then a round button for each choice under it.
     Radios,
     /// The title, then a tile for each skin.
@@ -395,6 +462,11 @@ enum Block {
     /// A group box with its title on its top line (ticks), or a heading above the rows (sentences).
     Group(Rect, String),
     Heading(Rect, String),
+    /// As a tab: the page's name at its top, the way back over it ("‹ General"), and a heading that
+    /// opens its inner page.
+    Title(Rect, String),
+    Back(Rect, String),
+    Open(Rect, String),
     /// A line of text on its own ("Nothing found").
     Note(Rect, String),
     /// "More settings" / "Fewer settings".
@@ -404,7 +476,7 @@ enum Block {
 impl Block {
     fn rect(&self) -> Rect {
         match self {
-            Block::Group(r, _) | Block::Heading(r, _) | Block::Note(r, _) | Block::More(r, _) => *r,
+            Block::Group(r, _) | Block::Heading(r, _) | Block::Title(r, _) | Block::Back(r, _) | Block::Open(r, _) | Block::Note(r, _) | Block::More(r, _) => *r,
         }
     }
 }
@@ -414,6 +486,8 @@ impl Block {
 struct Style {
     /// The pages as a list down the left (else tabs along the top).
     list: bool,
+    /// Each setting on a card of its own, with its control on the right.
+    cards: bool,
     /// Every choice spelled out (else ticks and round buttons in group boxes).
     sentences: bool,
     /// Only the everyday settings, with "More settings" for the rest.
@@ -430,6 +504,7 @@ impl Style {
         let on = |key: &str| values.get(key).and_then(Value::as_bool).unwrap_or(true);
         Style {
             list: is("SettingsPages", "list"),
+            cards: is("SettingsStyle", "cards"),
             sentences: is("SettingsStyle", "sentences"),
             basic: is("SettingsShow", "basic"),
             tiles: is("SettingsSkins", "tiles"),
@@ -447,6 +522,8 @@ struct Placed {
     shape: Shape,
     /// The whole row, in page coordinates.
     rect: Rect,
+    /// It's drawn on a card (`rect`).
+    card: bool,
     title: Vec<String>,
     note: Vec<String>,
     /// Where the text starts (across, and down from the row's top), and how wide it may be.
@@ -483,7 +560,7 @@ impl Placed {
     fn hit_of(&self, part: Part) -> Option<Rect> {
         match part {
             Part::Option(n) => self.option_hits.get(n).copied(),
-            p if self.shape == Shape::Tick && p == self.tick_part() => self.hit,
+            p if matches!(self.shape, Shape::Tick | Shape::Switch) && p == self.tick_part() => self.hit,
             _ => self.rect_of(part),
         }
     }
@@ -520,6 +597,13 @@ pub struct SettingsWindow {
     nav_list_w: f32,
     started: Instant,
     page: usize,
+    /// As a tab: the heading whose inner page is open (None: the page itself).
+    inner: Option<String>,
+    /// As a tab: where the main window last put it (its client pixels), at which scale, and whether
+    /// it shows (`fit`).
+    fitted: Option<([i32; 4], u32, bool)>,
+    /// The skin can have cards (not one that looks like an old Windows).
+    cards_fit: bool,
     /// The window's own choices, as of the last layout.
     style: Style,
     /// Every setting at its default (for the dots, and RESET THIS PAGE).
@@ -697,8 +781,35 @@ fn register_class() {
     }
 }
 
-/// Makes the Settings window (hidden: show it with [`Job::Show`] once its state is kept), owned by
-/// `owner`, where `opens` says: floating where it was left (`place`, screen pixels; at first in the
+/// The main window of the Settings window `hwnd`: its owner - or, as a tab, its parent.
+fn main_of(hwnd: HWND) -> HWND {
+    // SAFETY: plain queries.
+    unsafe { GetWindow(hwnd, GW_OWNER).or_else(|_| GetParent(hwnd)) }.unwrap_or_default()
+}
+
+/// Settings is a tab of the main window (else a window of its own).
+fn as_tab() -> bool {
+    OPENS.with(Cell::get) == SettingsOpens::Tab
+}
+
+/// The headings of page `page` that open as pages of their own: none when the page shows at once
+/// (it has one heading, or it's the shortcuts, which are looked through as one list, or About,
+/// which is short).
+fn inner_names<'a>(page: usize, headings: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for h in headings.filter(|h| !h.is_empty()) {
+        if !names.iter().any(|n| n == h) {
+            names.push(h.to_string());
+        }
+    }
+    if page == pages::KEYS || page == pages::ABOUT || names.len() < 2 {
+        names.clear();
+    }
+    names
+}
+
+/// Makes the Settings window (hidden: show it with [`Job::Show`] once its state is kept - a tab is
+/// shown by the main window's `sync_settings_tab`), owned by `owner`, where `opens` says: floating where it was left (`place`, screen pixels; at first in the
 /// middle of the main window), glued to its side, or over its right edge. None if Windows can't
 /// make it.
 pub fn create(owner: HWND, theme: &Theme, place: Option<[i32; 4]>, opens: SettingsOpens, list: bool, page: usize) -> Option<SettingsWindow> {
@@ -710,7 +821,10 @@ pub fn create(owner: HWND, theme: &Theme, place: Option<[i32; 4]>, opens: Settin
     unsafe {
         let dpi = GetDpiForWindow(owner).max(96);
         let scale = dpi as f32 / 96.0;
+        let tab = opens == SettingsOpens::Tab;
         let (x, y, w, h) = match (opens, place) {
+            // (The main window puts it in its place before it shows.)
+            (SettingsOpens::Tab, _) => (0, 0, 100, 100),
             (SettingsOpens::Floating, Some([x, y, w, h])) if on_a_screen([x, y, w, h]) => (x, y, w, h),
             // None yet, or its screen is gone since (a second monitor unplugged): over the main window.
             (opens, _) => first_place(owner, opens, scale),
@@ -720,7 +834,7 @@ pub fn create(owner: HWND, theme: &Theme, place: Option<[i32; 4]>, opens: Settin
             WINDOW_EX_STYLE(0),
             w!("GlintSettingsWindow"),
             PCWSTR(title.as_ptr()),
-            WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN,
+            if tab { WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS } else { WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN },
             x,
             y,
             w,
@@ -740,9 +854,11 @@ pub fn create(owner: HWND, theme: &Theme, place: Option<[i32; 4]>, opens: Settin
                 return None;
             }
         };
-        frame::init(hwnd);
-        // WM_NCCALCSIZE again now that it's handled: the caption goes, as in the main window.
-        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if !tab {
+            frame::init(hwnd);
+            // WM_NCCALCSIZE again now that it's handled: the caption goes, as in the main window.
+            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         let folder_box = TextBox::new(hwnd, FOLDER_BOX);
         folder_box.set_hint("Type a folder or press BROWSE…");
         let search_box = TextBox::new(hwnd, SEARCH_BOX);
@@ -750,6 +866,10 @@ pub fn create(owner: HWND, theme: &Theme, place: Option<[i32; 4]>, opens: Settin
         // Tab in a text box moves on to the next control (an EDIT outside a dialog ignores it).
         for b in [&folder_box, &search_box] {
             let _ = SetWindowSubclass(b.hwnd(), Some(tab_proc), 2, 0);
+            if tab {
+                // The main window's shortcuts work from them, as from its own search bar.
+                b.pass_shortcuts();
+            }
         }
         let mut window = SettingsWindow {
             hwnd,
@@ -761,6 +881,9 @@ pub fn create(owner: HWND, theme: &Theme, place: Option<[i32; 4]>, opens: Settin
             nav_list_w: NAV_W,
             started: Instant::now(),
             page: page.min(PAGES.len() - 1),
+            inner: None,
+            fitted: None,
+            cards_fit: true,
             style: Style::of(&Map::new()),
             defaults: values_of(&Settings::default()),
             blocks: Vec::new(),
@@ -853,7 +976,7 @@ pub fn run_job(hwnd: HWND, scale: f32, job: Job) -> JobDone {
                 list.under = RECT { left: corners[0].x, top: corners[0].y, right: corners[1].x, bottom: corners[1].y };
                 return JobDone::Picked(droplist::show(hwnd, &list));
             }
-            Job::PickFolder(start) => return pick_folder(hwnd, &start).map_or(JobDone::Nothing, JobDone::Folder),
+            Job::PickFolder(start) => return pick_folder(if as_tab() { main_of(hwnd) } else { hwnd }, &start).map_or(JobDone::Nothing, JobDone::Folder),
             Job::Follow => follow(hwnd, true),
             Job::Place(r) => {
                 let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -871,7 +994,9 @@ pub fn run_job(hwnd: HWND, scale: f32, job: Job) -> JobDone {
             }
             Job::Close => {
                 // The main window gets the focus back (not whatever Windows would pick).
-                if let Ok(owner) = GetWindow(hwnd, GW_OWNER) {
+                if as_tab() {
+                    crate::testhide::focus(main_of(hwnd));
+                } else if let Ok(owner) = GetWindow(hwnd, GW_OWNER) {
                     let _ = crate::testhide::front(owner);
                 }
                 let _ = DestroyWindow(hwnd);
@@ -919,6 +1044,11 @@ unsafe extern "system" fn tab_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         unsafe {
             let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
             if let Ok(parent) = GetParent(hwnd) {
+                if as_tab() && GetKeyState(VK_CONTROL.0 as i32) < 0 {
+                    // Ctrl+Tab goes to the main window's next tab (see `key`).
+                    let _ = PostMessageW(Some(parent), msg, wparam, lparam);
+                    return LRESULT(0);
+                }
                 let _ = PostMessageW(Some(parent), WM_APP_TAB, WPARAM(shift as usize), LPARAM(0));
             }
         }
@@ -940,7 +1070,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
     match msg {
         // SAFETY: lparam is the NCCALCSIZE_PARAMS Windows passed with this message.
-        WM_NCCALCSIZE if wparam.0 != 0 => return unsafe { frame::nc_calc_size(hwnd, wparam, lparam) },
+        WM_NCCALCSIZE if wparam.0 != 0 && !as_tab() => return unsafe { frame::nc_calc_size(hwnd, wparam, lparam) },
         WM_ERASEBKGND => return LRESULT(1),
         WM_CTLCOLOREDIT => return edit_colors(HDC(wparam.0 as *mut _)),
         WM_GETMINMAXINFO => {
@@ -953,10 +1083,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             return LRESULT(0);
         }
         WM_NCHITTEST => return hit_test(hwnd, wparam, lparam),
+        // As a tab: Windows would ask the main window, which knows nothing of what's here. (0 for a
+        // text box: it shows its own pointer.)
+        WM_SETCURSOR if as_tab() => {
+            if wparam.0 != hwnd.0 as usize {
+                return LRESULT(0);
+            }
+            // SAFETY: loads a shared system cursor.
+            unsafe {
+                SetCursor(LoadCursorW(None, IDC_ARROW).ok());
+            }
+            return LRESULT(1);
+        }
         _ => {}
     }
-    // SAFETY: plain query; the owner is the main window (set when this window was made).
-    let owner = unsafe { GetWindow(hwnd, GW_OWNER) }.unwrap_or_default();
+    let owner = main_of(hwnd);
     if let Some(r) = crate::window::settings_message(owner, hwnd, msg, wparam, lparam) {
         return r;
     }
@@ -1062,7 +1203,8 @@ fn in_panel(owner: HWND, scale: f32, w: i32) -> (i32, i32, i32, i32) {
 fn first_place(owner: HWND, opens: SettingsOpens, scale: f32) -> (i32, i32, i32, i32) {
     let px = |v: f32| (v * scale) as i32;
     match opens {
-        SettingsOpens::Floating => centred_on(owner, px(if LIST.with(Cell::get) { FLOAT_LIST_W } else { FLOAT_W }), px(FLOAT_H)),
+        // (A tab is put in its place by the main window, `fit`.)
+        SettingsOpens::Tab | SettingsOpens::Floating => centred_on(owner, px(if LIST.with(Cell::get) { FLOAT_LIST_W } else { FLOAT_W }), px(FLOAT_H)),
         SettingsOpens::Side => beside(owner, px(SIDE_W)),
         SettingsOpens::Panel => in_panel(owner, scale, px(PANEL_W)),
     }
@@ -1086,7 +1228,7 @@ fn follow(hwnd: HWND, fresh: bool) {
     let opens = OPENS.with(Cell::get);
     let to = match opens {
         _ if fresh => first_place(owner, opens, scale),
-        SettingsOpens::Floating => return,
+        SettingsOpens::Tab | SettingsOpens::Floating => return,
         SettingsOpens::Side => beside(owner, w),
         SettingsOpens::Panel => in_panel(owner, scale, w),
     };
@@ -1094,9 +1236,13 @@ fn follow(hwnd: HWND, fresh: bool) {
 }
 
 /// WM_NCHITTEST: floating, the title bar moves the window (all but the ×); glued to the side its
-/// edges still resize it; in the details panel's place it's part of the main window.
+/// edges still resize it; in the details panel's place it's part of the main window. As a tab, the
+/// main window's own edges still resize that (the mouse goes through to it there).
 fn hit_test(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let opens = OPENS.with(Cell::get);
+    if opens == SettingsOpens::Tab {
+        return LRESULT(if frame::resize_edge(main_of(hwnd), wparam, lparam).is_some() { HTTRANSPARENT as isize } else { HTCLIENT as isize });
+    }
     if opens != SettingsOpens::Panel {
         if let Some(edge) = frame::resize_edge(hwnd, wparam, lparam) {
             return LRESULT(edge as isize);
@@ -1132,8 +1278,53 @@ fn edit_colors(hdc: HDC) -> LRESULT {
 }
 
 impl SettingsWindow {
+    /// Settings is a tab of the main window.
+    pub fn is_tab(&self) -> bool {
+        self.opens == SettingsOpens::Tab
+    }
+
+    /// As a tab: puts it at `at` (left, top, width and height in the main window's client pixels),
+    /// drawn for `dpi`, shown or hidden. Does nothing when it's there already. (The move's own
+    /// messages come while the app's state is busy and never reach us, so what they'd do is done here.)
+    pub fn fit(&mut self, at: [i32; 4], dpi: u32, show: bool) {
+        let want = Some((at, dpi, show));
+        if self.fitted == want {
+            return;
+        }
+        self.fitted = want;
+        let [x, y, w, h] = at;
+        // SAFETY: focus queries and changes and a move, all on our own windows.
+        unsafe {
+            // Windows leaves the keyboard on a window that hides: the main window takes it.
+            if !show && (GetFocus() == self.hwnd || IsChild(self.hwnd, GetFocus()).as_bool()) {
+                crate::testhide::focus(main_of(self.hwnd));
+            }
+            let _ = SetWindowPos(self.hwnd, None, x, y, w.max(0), h.max(0), SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW });
+        }
+        if !show {
+            self.hover = None;
+            self.stop_waiting();
+        }
+        if dpi != self.dpi {
+            self.dpi = dpi;
+            self.renderer.set_dpi(dpi);
+        }
+        if w > 0 && h > 0 {
+            self.renderer.resize(w as u32, h as u32);
+            self.size = self.inner_size(w as u32, h as u32);
+        }
+        // (The text boxes are placed again.)
+        self.box_at = None;
+        self.search_at = None;
+        self.layout_dirty = true;
+        self.invalidate();
+    }
+
     /// Back in its place by the main window (it moved or changed size, or Settings did).
     pub fn follow_owner(&mut self) {
+        if self.is_tab() {
+            return; // (`fit`)
+        }
         follow(self.hwnd, false);
         // Moved onto a screen of another scale: that WM_DPICHANGED came while busy too. The new
         // scale is taken here, at the size WM_DPICHANGED would give (the same to the eye), and
@@ -1166,16 +1357,29 @@ impl SettingsWindow {
 
     /// The pages are tabs along the top: chosen so, or too narrow for the list down the left.
     fn tabs(&self) -> bool {
-        !self.style.list || self.size.0 < LIST_MIN_W
+        // (As a tab it's a list wherever that fits.)
+        !(self.style.list || self.is_tab()) || self.size.0 < LIST_MIN_W
     }
 
-    /// The title bar's height.
+    /// As a tab with the page list down the left: that list, the search box on top, is a column of
+    /// its own beside the page.
+    fn column(&self) -> bool {
+        self.is_tab() && !self.tabs()
+    }
+
+    /// The title bar's height (a tab has none).
     fn title_h(&self) -> f32 {
+        if self.is_tab() {
+            return 0.0;
+        }
         title_height()
     }
 
     /// The search box's frame (None when it's switched off).
     fn search_rect(&self) -> Option<Rect> {
+        if self.column() {
+            return self.style.search.then(|| Rect::new(TAB_NAV_PAD, TAB_NAV_PAD, (self.nav_list_w - 2.0 * TAB_NAV_PAD).max(40.0), SEARCH_H));
+        }
         self.style.search.then(|| Rect::new(PAD_X, self.title_h() + SEARCH_PAD, (self.size.0 - 2.0 * PAD_X).max(40.0), SEARCH_H))
     }
 
@@ -1218,7 +1422,7 @@ impl SettingsWindow {
 
     /// How wide 98 / 2000's window frame is round everything (0 for other skins or maximised).
     fn border(&self) -> f32 {
-        if self.classic && !frame::zoomed(self.hwnd) {
+        if self.classic && !self.is_tab() && !frame::zoomed(self.hwnd) {
             4.0
         } else {
             0.0
@@ -1246,6 +1450,7 @@ impl SettingsWindow {
     /// size: the pages are laid out for it).
     pub fn apply_theme(&mut self, theme: &Theme) {
         FLAT.with(|f| f.set(flat::on(theme)));
+        self.cards_fit = flat::on(theme) || kit::glass(theme);
         self.renderer.set_font(&theme.font, 1.0);
         self.renderer.set_title_font(&theme.title_font);
         self.layout_dirty = true;
@@ -1261,7 +1466,7 @@ impl SettingsWindow {
                 self.size = self.inner_size((rc.right - rc.left) as u32, (rc.bottom - rc.top) as u32);
             }
         }
-        let field = theme.input_over(theme.window);
+        let field = theme.input_over(ground(theme));
         let (bg, fg) = (field.to_colorref(), theme.text_over(field).to_colorref());
         // SAFETY: a new brush replaces the old one, which is deleted (no control paints in between:
         // this is the UI thread).
@@ -1271,7 +1476,9 @@ impl SettingsWindow {
             if old != 0 {
                 let _ = DeleteObject(HGDIOBJ(old as *mut _));
             }
-            frame::apply_theme(self.hwnd, theme);
+            if !self.is_tab() {
+                frame::apply_theme(self.hwnd, theme);
+            }
             let _ = RedrawWindow(Some(self.hwnd), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
         }
     }
@@ -1291,13 +1498,15 @@ impl SettingsWindow {
         self.invalidate();
     }
 
-    /// Opened again (Ctrl+, or SETTINGS while it's open), maybe for a particular page.
-    /// Puts the keyboard on the row titled `title` (on the page shown), in view - once the page is
-    /// laid out.
+    /// Puts the keyboard on the row titled `title` (on the page shown, or an inner page of it), in
+    /// view - once the page is laid out.
     pub fn point_at(&mut self, title: &str) {
         // Found by its row's key (round buttons have no title of their own); one behind "More
         // settings" brings the rest out.
-        let Some((key, more)) = pages::row_named(&self.values, title) else { return };
+        let Some((key, more, heading)) = pages::row_named(&self.values, title) else { return };
+        // (A search still on would hide it.)
+        self.clear_search();
+        self.inner = self.is_tab().then(|| heading.to_string());
         if more {
             self.show_more = true;
         }
@@ -1306,12 +1515,14 @@ impl SettingsWindow {
         self.invalidate();
     }
 
+    /// Opened again (Ctrl+, or SETTINGS while it's open), maybe for a particular page. (A tab comes to
+    /// the front in the main window: `window::open_settings`.)
     pub fn reopen(&mut self, page: Option<usize>) -> Vec<Ask> {
         if let Some(p) = page {
             self.go_to_page(p, false);
         }
         self.invalidate();
-        vec![Ask::Job(Job::Activate)]
+        if self.is_tab() { Vec::new() } else { vec![Ask::Job(Job::Activate)] }
     }
 
     /// Asks for what's slow to find out: which terminals are installed, how big the cache is.
@@ -1336,7 +1547,7 @@ impl SettingsWindow {
 
     /// The scrolling part, between the pages and the line at the bottom.
     fn content_rect(&self) -> Rect {
-        let (x, y) = (self.nav_w(), self.pills_bottom());
+        let (x, y) = (self.nav_w(), if self.column() { 0.0 } else { self.pills_bottom() });
         Rect::new(x, y, (self.size.0 - x).max(0.0), (self.foot_rect().y - y).max(0.0))
     }
 
@@ -1348,7 +1559,8 @@ impl SettingsWindow {
         if self.tabs() {
             return self.pills.get(i).copied().unwrap_or_default();
         }
-        Rect::new(0.0, self.search_bottom() + NAV_TOP + i as f32 * NAV_ITEM_H, self.nav_list_w, NAV_ITEM_H)
+        let h = if self.is_tab() { TAB_NAV_ITEM_H } else { NAV_ITEM_H };
+        Rect::new(0.0, self.search_bottom() + NAV_TOP + i as f32 * h, self.nav_list_w, h)
     }
 
     fn track(&self) -> Rect {
@@ -1436,11 +1648,13 @@ impl SettingsWindow {
     fn layout(&mut self) {
         self.layout_dirty = false;
         self.style = Style::of(&self.values);
+        self.style.cards &= self.cards_fit;
         // The page list is wide enough for the longest name in bold (the page shown), with the room
         // kit::nav_item leaves round it (more in 98 / 2000's list box).
         let bold = TextStyle::new(Color::hex(0)).size(ksize::NAV_FONT).semibold();
         let widest = PAGES.iter().map(|name| self.renderer.measure(name, &bold)).fold(0.0, f32::max);
-        self.nav_list_w = NAV_W.max((widest + NAV_ROOM + if self.classic { 18.0 } else { 0.0 }).ceil());
+        let (least, room) = if self.is_tab() { (TAB_NAV_W, TAB_NAV_INSET + 12.0) } else { (NAV_W, NAV_ROOM) };
+        self.nav_list_w = least.max((widest + room + if self.classic { 18.0 } else { 0.0 }).ceil());
         // The pages as tabs along the top, as many to a line as fit.
         self.pills.clear();
         if self.tabs() && flat_on() {
@@ -1485,14 +1699,42 @@ impl SettingsWindow {
             }
         }
         let content = self.content_rect();
-        let card_w = (content.w - 2.0 * PAD_X - GUTTER).clamp(160.0, MAX_CARD_W);
-        let x0 = content.x + PAD_X;
+        let (pad, most) = if self.column() { (TAB_PAD_X, TAB_CARD_W) } else { (PAD_X, MAX_CARD_W) };
+        let card_w = (content.w - 2.0 * pad - GUTTER).clamp(160.0, most);
+        let x0 = content.x + pad;
         let query = self.query.trim().to_lowercase();
-        let groups = self.groups(&query);
+        let mut groups = self.groups(&query);
         let style = self.style;
-        let boxes = !style.sentences;
-        // While only the basics show, the rest wait behind "More settings".
-        let basic = style.basic && query.is_empty();
+        let boxes = !style.sentences && !style.cards;
+        let mut blocks = Vec::new();
+        let mut rows = Vec::new();
+        let mut y = PAD_TOP;
+        // As a tab: the page's name on top, then its headings, each opening a page of its own - or
+        // the inner page that's open, with the way back over its name.
+        let mut opens = Vec::new();
+        let paged = self.is_tab() && query.is_empty();
+        if paged {
+            let names = inner_names(self.page, groups.iter().map(|(t, _)| t.as_str()));
+            self.inner = self.inner.take().filter(|n| names.contains(n));
+            if let Some(name) = &self.inner {
+                groups.retain(|(t, _)| t == name);
+                let w = self.renderer.measure(PAGES[self.page], &TextStyle::new(Color::hex(0)).size(TITLE_FONT)).ceil() + 24.0;
+                blocks.push(Block::Back(Rect::new(x0 - 4.0, y - 4.0, w, BACK_H), PAGES[self.page].to_string()));
+                y += BACK_H;
+            } else if !names.is_empty() {
+                groups.clear();
+                opens = names;
+            }
+            blocks.push(Block::Title(Rect::new(x0, y, card_w, PAGE_TITLE_H), self.inner.clone().unwrap_or_else(|| PAGES[self.page].to_string())));
+            y += PAGE_TITLE_H + 10.0;
+            for name in opens {
+                blocks.push(Block::Open(Rect::new(x0, y, card_w, CARD_H), name));
+                y += CARD_H + CARD_GAP;
+            }
+        }
+        // While only the basics show, the rest wait behind "More settings" (but an inner page of
+        // nothing else shows them: it would look empty).
+        let basic = style.basic && query.is_empty() && !(paged && self.inner.is_some() && groups.iter().all(|(_, rows)| rows.iter().all(|r| r.more)));
         let mut more = 0;
         // The basics first, then "More settings" - and once it's pressed, the rest under it, in
         // their groups, so the button stays where it was.
@@ -1517,11 +1759,9 @@ impl SettingsWindow {
             let w = self.renderer.measure(&text, &TextStyle::new(Color::hex(0)).size(TITLE_FONT).semibold()).ceil() + 8.0;
             (text, w)
         });
-        let mut blocks = Vec::new();
-        let mut rows = Vec::new();
         // (A group's title sits on its box's top line, half above it.)
-        let mut y = PAD_TOP + if boxes { HEADING_H / 2.0 } else { 0.0 };
-        for (n, (title, shown)) in sections.into_iter().enumerate() {
+        y += if boxes { HEADING_H / 2.0 } else { 0.0 };
+        for (n, (mut title, mut shown)) in sections.into_iter().enumerate() {
             if n == button_at {
                 if let Some((text, w)) = more_button.take() {
                     blocks.push(Block::More(Rect::new(x0 - 4.0, y - 4.0, w, ROW_H), text));
@@ -1530,6 +1770,20 @@ impl SettingsWindow {
             }
             if shown.is_empty() {
                 continue;
+            }
+            if style.cards {
+                // A card names itself: a question its group's title asks is the card's own name
+                // (and needn't be over it too).
+                let one = shown.len() == 1 && shown[0].title.is_empty();
+                for row in shown.iter_mut().filter(|row| row.title.is_empty() && matches!(row.ctl, Ctl::Choice(..))) {
+                    row.title = title.clone();
+                }
+                if one {
+                    title.clear();
+                }
+            }
+            if paged && self.inner.is_some() {
+                title.clear(); // (the page's title says it)
             }
             let top = y;
             // A group without a title (the first rows of General) has no box either.
@@ -1549,7 +1803,7 @@ impl SettingsWindow {
             };
             let r = &mut self.renderer;
             if shown.iter().all(|row| matches!(row.ctl, Ctl::Text(_))) {
-                y = place_keys(r, shown, left, y, w, &mut rows);
+                y = place_keys(shown, left, y, w, style.cards, &mut rows);
             } else {
                 // A group's drop-downs are all as wide as its widest one, so they line up.
                 let drop_w = shown
@@ -1561,10 +1815,12 @@ impl SettingsWindow {
                     })
                     .fold(0.0, f32::max);
                 for row in shown {
-                    let enabled = usable(&self.values, &row, self.portable_busy) && !(row.key == "Theme" && self.no_twin);
+                    let enabled = usable(&self.values, &row, self.portable_busy) && !(row.key == "Theme" && self.no_twin) && !(row.key == "SettingsPages" && self.opens == SettingsOpens::Tab);
                     let shape = shape_of(&row, style);
-                    let placed = place_row(r, row, shape, left, y, w, drop_w, enabled);
-                    y += placed.rect.h;
+                    // (Words on their own aren't a setting: no card.)
+                    let card = style.cards && row.ctl != Ctl::None;
+                    let placed = if card { place_card(r, row, shape, left, y, w, drop_w, enabled) } else { place_row(r, row, shape, left, y, w, drop_w, enabled) };
+                    y += placed.rect.h + if style.cards { CARD_GAP } else { 0.0 };
                     rows.push(placed);
                 }
             }
@@ -1598,6 +1854,8 @@ impl SettingsWindow {
             Spot::More => !self.blocks.iter().any(|b| matches!(b, Block::More(..))),
             Spot::Reset => self.reset_at.is_none(),
             Spot::Search => !style.search,
+            Spot::Back => self.inner.is_none() || !paged,
+            Spot::Open(n) => n >= self.openings().count(),
             Spot::Nav => false,
         };
         if gone {
@@ -1610,7 +1868,7 @@ impl SettingsWindow {
                 if let Some(i) = self.rows.iter().position(|p| p.row.key == key && (p.row.title.trim() == title || p.row.title.trim().is_empty())) {
                     let p = &self.rows[i];
                     let part = if p.row.ctl == Ctl::Folder || p.rect_of(Part::Main).is_none() { Part::Second } else { Part::Main };
-                    let part = if p.shape == Shape::Tick { p.tick_part() } else { part };
+                    let part = if matches!(p.shape, Shape::Tick | Shape::Switch) { p.tick_part() } else { part };
                     if p.enabled && p.rect_of(part).is_some() {
                         self.set_focus(Spot::Ctl(i, part));
                     } else {
@@ -1704,8 +1962,10 @@ impl SettingsWindow {
         let top = self.title_h();
         let below = Rect::new(0.0, top, self.size.0, (self.size.1 - top).max(0.0));
         if flat_on() {
-            // One colour all over, as the mockup.
-            self.renderer.fill_rect(below, theme.window);
+            // One colour all over, as the mockup; as a tab, the panel a folder's files are on.
+            if self.is_tab() {
+                self.renderer.fill_paint(below, theme.panel_corner().min(below.h / 2.0), &theme.panel_paint);
+            }
         } else {
             self.renderer.fill_paint(below, 0.0, &theme.sidebar_paint);
         }
@@ -1714,7 +1974,9 @@ impl SettingsWindow {
             let list = Rect::new(0.0, list_top, self.nav_list_w, (self.foot_rect().y - list_top).max(0.0));
             kit::page_list_well(&mut self.renderer, theme, list);
         }
-        self.paint_caption(theme);
+        if !self.is_tab() {
+            self.paint_caption(theme);
+        }
         self.paint_search(theme);
         self.paint_nav(theme);
         self.paint_page(theme);
@@ -1766,6 +2028,20 @@ impl SettingsWindow {
         for (i, name) in PAGES.iter().enumerate() {
             let rect = self.nav_rect(i);
             let look = Look { hover: self.hover == Some(Hot::Nav(i)), focused: self.cues && self.focus == Spot::Nav && i == self.page, ..Look::enabled() };
+            if self.column() {
+                // The page's picture before its name.
+                let on = i == self.page && !searching;
+                kit::nav_item_inset(&mut self.renderer, theme, rect, name, on, look, TAB_NAV_INSET);
+                let x = rect.x + 26.0 + if self.classic { 9.0 } else { 0.0 };
+                let ink = match (on, kit::panels(theme) || !flat_on()) {
+                    // (On a solid selection the accent might not show: the name's own colour.)
+                    (true, true) => if kit::panels(theme) { theme.sidebar_selection_text } else { theme.selection_text },
+                    (true, false) => theme.accent,
+                    (false, _) => theme.sidebar_text.with_alpha(theme.sidebar_text.a * 0.7),
+                };
+                icons::page(&mut self.renderer, i, Point::new(x, rect.y + rect.h / 2.0), ink);
+                continue;
+            }
             let draw = match (self.tabs(), flat_on()) {
                 (true, true) => flat::tab,
                 (true, false) => kit::nav_tab,
@@ -1779,16 +2055,53 @@ impl SettingsWindow {
         let content = self.content_rect();
         if !flat_on() {
             self.renderer.fill_paint(content, 0.0, &theme.toolbar_paint);
+        } else if self.column() {
+            self.renderer.fill_rect(Rect::new(content.x - 1.0, 0.0, 1.0, content.h), theme.line);
         }
         self.renderer.push_clip(content);
         let dy = content.y - self.scroller.offset;
         let shift = |r: Rect| Rect::new(r.x, r.y + dy, r.w, r.h);
+        let mut open = 0;
         for block in &self.blocks {
             let r = &mut self.renderer;
             match block {
-                Block::Group(rect, text) if flat_on() => flat::group(r, theme, shift(*rect), text, theme.window),
+                Block::Group(rect, text) if flat_on() => flat::group(r, theme, shift(*rect), text, ground(theme)),
                 Block::Group(rect, text) => kit::group(r, theme, shift(*rect), text),
                 Block::Heading(rect, text) => kit::heading(r, theme, shift(*rect), text),
+                Block::Title(rect, text) => r.text(text, shift(*rect), &TextStyle::new(theme.text).size(PAGE_TITLE_FONT).semibold()),
+                Block::Back(rect, text) => {
+                    let rect = shift(*rect);
+                    let color = if self.hover == Some(Hot::Back) { theme.text } else { theme.muted };
+                    let (x, y) = (rect.x + 7.0, rect.y + rect.h / 2.0);
+                    r.polyline(&[Point::new(x + 2.0, y - 4.0), Point::new(x - 2.0, y), Point::new(x + 2.0, y + 4.0)], 1.2, color);
+                    r.text(text, Rect::new(rect.x + 16.0, rect.y, rect.w - 16.0, rect.h), &TextStyle::new(color).size(TITLE_FONT));
+                    if self.cues && self.focus == Spot::Back {
+                        kit::focus_ring(r, theme, rect, 0.0);
+                    }
+                }
+                Block::Open(rect, text) => {
+                    let (rect, n) = (shift(*rect), open);
+                    open += 1;
+                    let hot = self.hover == Some(Hot::Open(n));
+                    if self.cards_fit {
+                        draw_card(r, theme, rect, hot);
+                    } else {
+                        // (An older Windows' skin: a line under each, no cards.)
+                        if hot {
+                            r.fill_paint(rect, 0.0, &theme.hover_paint);
+                        }
+                        kit::separator(r, theme, rect.x, rect.bottom(), rect.w);
+                    }
+                    r.text(text, Rect::new(rect.x + CARD_PAD, rect.y, (rect.w - 2.0 * CARD_PAD - 16.0).max(0.0), rect.h), &TextStyle::new(theme.text).size(TITLE_FONT));
+                    crate::pathbar::chevron_right(r, Point::new(rect.right() - CARD_PAD - 2.0, rect.y + rect.h / 2.0), 4.0, if hot { theme.text } else { theme.muted });
+                    if self.cues && self.focus == Spot::Open(n) {
+                        if flat_on() {
+                            kit::focus_ring_round(r, theme, rect, CARD_RADIUS, 0.0);
+                        } else {
+                            kit::focus_ring(r, theme, rect, 0.0);
+                        }
+                    }
+                }
                 Block::Note(rect, text) => r.text(text, shift(*rect), &TextStyle::new(theme.muted).size(TITLE_FONT)),
                 Block::More(rect, text) => {
                     let rect = shift(*rect);
@@ -1826,7 +2139,9 @@ impl SettingsWindow {
         }
         if let Some(bug) = self.bug_at {
             let hot = self.hover == Some(Hot::ReportBug);
-            r.text(REPORT_BUG, Rect::new(bug.x + 2.0, foot.y, bug.w, foot.h), &TextStyle::new(if hot { theme.text } else { theme.accent }).size(ksize::NOTE_FONT).semibold());
+            // (On a coloured sidebar, as XP's blue, the accent may hardly show.)
+            let faint = !flat_on() && crate::tags::contrast(theme.accent, theme.sidebar_paint.base()) < LINK_FAINT_BELOW;
+            r.text(REPORT_BUG, Rect::new(bug.x + 2.0, foot.y, bug.w, foot.h), &TextStyle::new(if hot || faint { theme.text } else { theme.accent }).size(ksize::NOTE_FONT).semibold());
         }
         if let Some(rect) = self.reset_at {
             let asked = self.reset_asked_at.is_some();
@@ -1874,6 +2189,9 @@ impl SettingsWindow {
         let live = p.row.live();
         let title_color = if p.enabled { theme.text } else { theme.muted };
         let r = &mut self.renderer;
+        if p.card {
+            draw_card(r, theme, rect, false);
+        }
         if dot {
             r.fill_ellipse(Point::new(p.dot.x, p.dot.y + dy), DOT / 2.0, DOT / 2.0, theme.accent);
         }
@@ -1918,7 +2236,8 @@ impl SettingsWindow {
         match (&p.row.ctl, p.shape) {
             (Ctl::Toggle(_) | Ctl::ToggleNot(_) | Ctl::ToggleIn(..), _) => {
                 if let Some(m) = main {
-                    draw_check(r, theme, m, tick(Part::Main), look_at(Part::Main, &parts));
+                    let draw = if p.shape == Shape::Switch { kit::toggle } else { draw_check };
+                    draw(r, theme, m, tick(Part::Main), look_at(Part::Main, &parts));
                 }
             }
             (Ctl::ButtonToggle(label, _, _), _) => {
@@ -1926,7 +2245,8 @@ impl SettingsWindow {
                     draw_button(r, theme, m, label, look_at(Part::Main, &parts));
                 }
                 if let Some(s) = second {
-                    draw_check(r, theme, s, tick(Part::Second), look_at(Part::Second, &parts));
+                    let draw = if p.shape == Shape::Switch { kit::toggle } else { draw_check };
+                    draw(r, theme, s, tick(Part::Second), look_at(Part::Second, &parts));
                 }
             }
             (Ctl::Choice(key, choices), Shape::Radios) => {
@@ -2090,6 +2410,12 @@ impl SettingsWindow {
         if !content.contains(p) {
             return None;
         }
+        if self.blocks.iter().any(|b| matches!(b, Block::Back(r, _) if self.on_screen(*r).contains(p))) {
+            return Some(Hot::Back);
+        }
+        if let Some(n) = self.openings().position(|(r, _)| self.on_screen(r).contains(p)) {
+            return Some(Hot::Open(n));
+        }
         if self.blocks.iter().any(|b| matches!(b, Block::More(r, _) if self.on_screen(*r).contains(p))) {
             return Some(Hot::More);
         }
@@ -2198,6 +2524,8 @@ impl SettingsWindow {
                 }
                 self.focus = Spot::Ctl(i, part);
             }
+            Some(Hot::Back) => self.focus = Spot::Back,
+            Some(Hot::Open(n)) => self.focus = Spot::Open(n),
             Some(Hot::More) => self.focus = Spot::More,
             Some(Hot::Reset) => self.focus = Spot::Reset,
             _ => {}
@@ -2228,6 +2556,14 @@ impl SettingsWindow {
         match was {
             Some(Hot::Close) => vec![Ask::Job(Job::Close)],
             Some(Hot::Ctl(i, part)) => self.activate(i, part, app),
+            Some(Hot::Back) => {
+                self.back();
+                Vec::new()
+            }
+            Some(Hot::Open(n)) => {
+                self.open_inner(n);
+                Vec::new()
+            }
             Some(Hot::More) => self.flip_more(),
             Some(Hot::Reset) => self.reset_page(app),
             Some(Hot::ReportBug) => self.act(Act::ReportBug),
@@ -2257,6 +2593,10 @@ impl SettingsWindow {
             spots.push(Spot::Search);
         }
         spots.push(Spot::Nav);
+        if self.blocks.iter().any(|b| matches!(b, Block::Back(..))) {
+            spots.push(Spot::Back);
+        }
+        spots.extend((0..self.openings().count()).map(Spot::Open));
         // "More settings" comes where it is: after the basics, before the rest it shows.
         let mut more_at = self.blocks.iter().find_map(|b| match b {
             Block::More(r, _) => Some(r.y),
@@ -2327,15 +2667,78 @@ impl SettingsWindow {
                 if self.folder_box.has_focus() {
                     self.folder_box.give_focus_back();
                 }
+                match spot {
+                    Spot::Back => {
+                        self.scroller.scroll_to(0.0, self.now());
+                    }
+                    Spot::Open(n) => {
+                        let at = self.openings().nth(n).map(|(r, _)| r);
+                        if let Some(r) = at {
+                            self.scroller.reveal(r.y, r.bottom(), 16.0, self.now());
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         self.invalidate();
     }
 
+    /// The headings that open inner pages, as laid out.
+    fn openings(&self) -> impl Iterator<Item = (Rect, &str)> {
+        self.blocks.iter().filter_map(|b| match b {
+            Block::Open(r, name) => Some((*r, name.as_str())),
+            _ => None,
+        })
+    }
+
+    /// Opens the inner page of heading `n`; the keyboard goes to the way back.
+    fn open_inner(&mut self, n: usize) {
+        let Some(name) = self.openings().nth(n).map(|(_, name)| name.to_string()) else { return };
+        self.turn_to(Some(name));
+        self.focus = Spot::Back;
+    }
+
+    /// Back up from an inner page (or from what a search found) to the page it's on. False when
+    /// there's nothing to go back from.
+    pub fn back(&mut self) -> bool {
+        if !self.query.trim().is_empty() {
+            self.clear_search();
+            self.set_focus(Spot::Nav);
+            return true;
+        }
+        let Some(was) = self.inner.clone() else { return false };
+        let cues = self.cues;
+        self.turn_to(None);
+        // The keyboard goes on from the heading just left, in view.
+        let at = self.openings().position(|(_, name)| name == was);
+        if let Some(n) = at {
+            self.set_focus(Spot::Open(n));
+            self.cues = cues;
+        }
+        true
+    }
+
+    /// Shows the inner page `inner` (None: the page itself), from its top.
+    fn turn_to(&mut self, inner: Option<String>) {
+        self.inner = inner;
+        self.stop_waiting();
+        self.reset_asked_at = None;
+        self.hover = None;
+        if self.folder_box.has_focus() {
+            self.folder_box.give_focus_back();
+        }
+        self.scroller.jump_to(0.0);
+        self.layout();
+        self.invalidate();
+    }
+
     fn go_to_page(&mut self, page: usize, keyboard: bool) {
         let page = page.min(PAGES.len() - 1);
-        if page != self.page {
+        // (A page's name goes to the page itself, also from an inner page of it.)
+        if page != self.page || self.inner.is_some() {
             self.page = page;
+            self.inner = None;
             self.stop_waiting();
             self.layout_dirty = true;
             self.scroller.jump_to(0.0);
@@ -2374,6 +2777,9 @@ impl SettingsWindow {
         }
         // Light/dark mode, with its shortcut as in the main window (an Alt one too).
         let theme_key = crate::keymap::KeyMap::of_settings(&app.settings).find(crate::keymap::Chord::new(vk, ctrl, shift, alt)) == Some(crate::keymap::Action::LightDarkMode);
+        // As a tab: the main window's shortcuts (Back, the tabs, Ctrl+W) are the main window's to
+        // carry out (`Window::settings_key`).
+        let tab = self.is_tab();
         if alt && !is(VK_DOWN) && !theme_key {
             return false; // Alt+F4, Alt+Space: Windows
         }
@@ -2383,7 +2789,11 @@ impl SettingsWindow {
         let (along, into) = if self.tabs() { (is(VK_LEFT) || is(VK_RIGHT), is(VK_DOWN)) } else { (is(VK_UP) || is(VK_DOWN), is(VK_RIGHT)) };
         let back = if self.tabs() { is(VK_LEFT) || is(VK_UP) } else { is(VK_UP) };
         match () {
-            _ if is(VK_ESCAPE) || (ctrl && vk == 'W' as u16) => asks.push(Ask::Job(Job::Close)),
+            _ if tab && is(VK_BACK) && !ctrl && !shift => {
+                self.back();
+            }
+            _ if is(VK_ESCAPE) || (ctrl && vk == 'W' as u16 && !tab) => asks.push(Ask::Job(Job::Close)),
+            _ if tab && ctrl && is(VK_TAB) => return false,
             _ if (ctrl && is(VK_TAB) && !shift) || (ctrl && is(VK_NEXT)) => self.go_to_page((self.page + 1) % n, true),
             _ if (ctrl && is(VK_TAB) && shift) || (ctrl && is(VK_PRIOR)) => self.go_to_page((self.page + n - 1) % n, true),
             _ if ctrl && vk == 'F' as u16 && self.style.search => self.set_focus(Spot::Search),
@@ -2414,6 +2824,10 @@ impl SettingsWindow {
                             asks.extend(self.activate(i, part, app));
                         }
                     }
+                    Spot::Back if press => {
+                        self.back();
+                    }
+                    Spot::Open(n) if press => self.open_inner(n),
                     Spot::More if press => asks.extend(self.flip_more()),
                     Spot::Reset if press => asks.extend(self.reset_page(app)),
                     _ => {}
@@ -2513,7 +2927,14 @@ impl SettingsWindow {
                 asks.push(Ask::Job(Job::Widen(FLOAT_LIST_W)));
             }
         }
-        if app.settings.settings_opens != self.opens {
+        if (app.settings.settings_opens == SettingsOpens::Tab) != self.is_tab() {
+            // A window of its own instead of a tab, or the other way round: another kind of window,
+            // so this one closes and the new one opens at the same row.
+            if key == "SettingsOpens" {
+                asks.push(Ask::Job(Job::Close));
+                asks.push(Ask::Command(Command::OpenSetting(self.page, pages::title_of(key).unwrap_or_default())));
+            }
+        } else if app.settings.settings_opens != self.opens {
             // "Opens" changed: to its new place now (a job: moving sends messages).
             self.opens = app.settings.settings_opens;
             OPENS.with(|o| o.set(self.opens));
@@ -2661,8 +3082,19 @@ impl SettingsWindow {
         }
         self.reset_asked_at = None;
         let mut keys: Vec<&'static str> = Vec::new();
+        let mut heading = "";
         for item in self.page_items(self.page) {
-            let Item::Card(rows) = item else { continue };
+            let rows = match item {
+                Item::Heading(h) => {
+                    heading = h;
+                    continue;
+                }
+                Item::Card(rows) => rows,
+            };
+            // (An inner page: only what's on it.)
+            if self.inner.as_deref().is_some_and(|inner| inner != heading) {
+                continue;
+            }
             for row in rows {
                 let key = match row.ctl {
                     Ctl::Toggle(k) | Ctl::ToggleNot(k) | Ctl::ToggleIn(k, _) | Ctl::ButtonToggle(_, _, k) | Ctl::Choice(k, _) => k,
@@ -2683,7 +3115,7 @@ impl SettingsWindow {
             }
         }
         self.apply_theme(&app.theme);
-        app.say(&format!("The {} page is back to its defaults.", PAGES[self.page]));
+        app.say(&format!("The {} page is back to its defaults.", self.inner.as_deref().unwrap_or(PAGES[self.page])));
         self.layout_dirty = true;
         self.invalidate();
         asks
@@ -2814,9 +3246,12 @@ impl SettingsWindow {
                     });
                 }
                 Bg::Open(dir) => {
-                    // The folder opens in Glint, and this window closes so it shows.
+                    // The folder opens in Glint, and this window closes so it shows (a tab just
+                    // isn't the current one any more).
                     asks.push(Ask::Command(Command::NewTabAt(dir)));
-                    asks.push(Ask::Job(Job::Close));
+                    if !self.is_tab() {
+                        asks.push(Ask::Job(Job::Close));
+                    }
                 }
             }
         }
@@ -3001,6 +3436,13 @@ impl SettingsWindow {
                 asks.extend(self.right_click(p, app));
                 Some(LRESULT(0))
             }
+            // As a tab: the mouse's Back button goes back up, then to the folder (`run_command`).
+            WM_XBUTTONUP if self.is_tab() => {
+                if hi_word(wparam.0) == 1 {
+                    asks.push(Ask::Command(Command::Back));
+                }
+                Some(LRESULT(1))
+            }
             WM_CAPTURECHANGED => {
                 self.pressed = None;
                 self.drag = None;
@@ -3133,6 +3575,8 @@ impl Drop for SettingsWindow {
     }
 }
 
+/// A link that stands out from what's behind it less than this (`tags::contrast`) is in the text's colour.
+const LINK_FAINT_BELOW: f32 = 2.0;
 /// The words of the link at the bottom that opens GitHub's issues page.
 const REPORT_BUG: &str = "Report an issue on GitHub";
 /// A shortcut's button while it waits for the new keys.
@@ -3159,9 +3603,11 @@ fn row_matches(row: &Row, heading: &str, query: &str) -> bool {
 /// How a row's control is shown, with the window's own choices.
 fn shape_of(row: &Row, style: Style) -> Shape {
     match &row.ctl {
+        Ctl::Toggle(_) | Ctl::ToggleNot(_) | Ctl::ToggleIn(..) | Ctl::ButtonToggle(..) if style.cards => Shape::Switch,
         Ctl::Toggle(_) | Ctl::ToggleNot(_) | Ctl::ToggleIn(..) | Ctl::ButtonToggle(..) => Shape::Tick,
         Ctl::Choice("Skin", _) if style.tiles => Shape::Tiles,
-        Ctl::Choice(..) if !row.long && (row.radios || style.sentences) => Shape::Radios,
+        // (On cards every other choice is a drop-down on the right.)
+        Ctl::Choice(..) if !style.cards && !row.long && (row.radios || style.sentences) => Shape::Radios,
         Ctl::Folder => Shape::Folder,
         Ctl::Text(_) => Shape::Keys,
         _ => Shape::Plain,
@@ -3187,6 +3633,7 @@ fn place_row(r: &mut Renderer, row: Row, shape: Shape, left: f32, y: f32, w: f32
     let mut placed = Placed {
         shape,
         rect: Rect::new(left, y, w, ROW_H),
+        card: false,
         title: Vec::new(),
         note: Vec::new(),
         text_x: lx,
@@ -3240,6 +3687,24 @@ fn place_row(r: &mut Renderer, row: Row, shape: Shape, left: f32, y: f32, w: f32
                 placed.second = Some(tick);
             } else {
                 placed.main = Some(tick);
+            }
+        }
+        Shape::Switch => {
+            // The title, its switch on the right (and EDIT… before that when it has one).
+            let button = match &placed.row.ctl {
+                Ctl::ButtonToggle(label, ..) => button_w(r, label),
+                _ => 0.0,
+            };
+            let switch = Rect::new(right - ksize::TOGGLE_W, y + ((ROW_H - ksize::TOGGLE_H) / 2.0).round(), ksize::TOGGLE_W, ksize::TOGGLE_H);
+            let end = if button > 0.0 { switch.x - CONTROL_GAP - button } else { switch.x };
+            let text_h = wrap_text(r, &mut placed, end - CONTROL_GAP - lx);
+            placed.rect.h = (text_h + 2.0 * text_y).max(ROW_H).ceil();
+            placed.hit = Some(placed.rect);
+            if button > 0.0 {
+                placed.main = Some(Rect::new(end, y + ((ROW_H - CTL_H) / 2.0).round(), button, CTL_H));
+                placed.second = Some(switch);
+            } else {
+                placed.main = Some(switch);
             }
         }
         Shape::Radios | Shape::Tiles => {
@@ -3325,26 +3790,62 @@ fn place_row(r: &mut Renderer, row: Row, shape: Shape, left: f32, y: f32, w: f32
     placed
 }
 
+/// Lays out one row on a card of its own, `w` wide from `left`: as `place_row` does inside the
+/// card's margins, its control in the middle of the card's height. A row that belongs to the one
+/// above it has its card pulled in; a click anywhere on a switch's card flips it.
+#[allow(clippy::too_many_arguments)]
+fn place_card(r: &mut Renderer, row: Row, shape: Shape, left: f32, y: f32, w: f32, drop_w: f32, enabled: bool) -> Placed {
+    let indent = if row.indent || shape == Shape::Folder { INDENT } else { 0.0 };
+    // (`place_row` pulls such a row in itself.)
+    let x = left + CARD_PAD;
+    let placed = place_row(r, row, shape, x, y, (left + w - CARD_PAD - x).max(40.0), drop_w, enabled);
+    on_card(placed, Rect::new(left + indent, y, w - indent, 0.0))
+}
+
+/// Puts a row, laid out from the card's top, in the middle of its card (`card`: its place and width).
+fn on_card(mut p: Placed, card: Rect) -> Placed {
+    let h = (p.rect.h + 2.0 * CARD_PAD_Y).max(CARD_H).ceil();
+    let down = ((h - p.rect.h) / 2.0).round();
+    // A control beside the words sits in the card's middle; one under them stays there.
+    let first = p.main.iter().chain(p.second.iter()).map(|c| c.x).fold(f32::MAX, f32::min);
+    let beside = matches!(p.shape, Shape::Switch | Shape::Plain) && first > p.text_x;
+    for c in [&mut p.main, &mut p.second].into_iter().flatten() {
+        c.y = if beside { card.y + ((h - c.h) / 2.0).round() } else { c.y + down };
+    }
+    for c in p.options.iter_mut().chain(&mut p.option_hits).chain(&mut p.info) {
+        c.y += down;
+    }
+    p.text_y += down;
+    p.dot = Point::new(card.x + CARD_PAD / 2.0, p.dot.y + down);
+    p.rect = Rect::new(card.x, card.y, card.w, h);
+    p.card = true;
+    if p.shape == Shape::Switch {
+        p.hit = Some(p.rect);
+    }
+    p
+}
+
 /// The (i)'s size.
 const INFO: f32 = 14.0;
 
 /// Lays out the shortcuts that can't be changed: what each does, then its keys at the right, a
-/// line each. Returns where they end.
-fn place_keys(r: &mut Renderer, rows: Vec<Row>, left: f32, y: f32, w: f32, out: &mut Vec<Placed>) -> f32 {
-    let _ = r;
+/// line (or a low card) each. Returns where they end.
+fn place_keys(rows: Vec<Row>, left: f32, y: f32, w: f32, cards: bool, out: &mut Vec<Placed>) -> f32 {
     let (x, col_w) = (left, w.floor());
+    let (row_h, step, pad) = if cards { (CARD_KEYS_H, CARD_KEYS_H + CARD_GAP, CARD_PAD) } else { (KEYS_ROW_H, KEYS_ROW_H, 0.0) };
     let lines = rows.len();
     for (line, row) in rows.into_iter().enumerate() {
-        let rect = Rect::new(x, y + line as f32 * KEYS_ROW_H, col_w, KEYS_ROW_H);
+        let rect = Rect::new(x, y + line as f32 * step, col_w, row_h);
         let enabled = row.live();
         out.push(Placed {
             shape: Shape::Keys,
             rect,
+            card: cards,
             title: Vec::new(),
             note: Vec::new(),
-            text_x: x,
+            text_x: x + pad,
             text_y: 0.0,
-            text_w: col_w,
+            text_w: col_w - 2.0 * pad,
             main: None,
             second: None,
             hit: None,
@@ -3356,7 +3857,7 @@ fn place_keys(r: &mut Renderer, rows: Vec<Row>, left: f32, y: f32, w: f32, out: 
             row,
         });
     }
-    y + lines as f32 * KEYS_ROW_H
+    y + lines as f32 * step
 }
 
 /// A skin's tile: its colours (background, a panel, the accent as a bar, a line of its text) over
@@ -3508,12 +4009,15 @@ mod tests {
             .unwrap_or_else(|| panic!("{key} isn't on page {page}"))
     }
 
-    /// Ticks: short choices as round buttons, long ones as drop-downs. Sentences: every choice
-    /// spelled out but the long ones. Skins as tiles only when asked for.
+    /// Cards: switches and drop-downs. Ticks: short choices as round buttons, long ones as
+    /// drop-downs. Sentences: every choice spelled out but the long ones. Skins as tiles only when
+    /// asked for.
     #[test]
     fn each_row_has_its_shape() {
-        let ticks = Style::of(&values_of(&Settings::default()));
-        assert!(!ticks.sentences && !ticks.list && !ticks.basic && !ticks.tiles && ticks.search && ticks.dots && ticks.reset);
+        let cards = Style::of(&values_of(&Settings::default()));
+        assert!(cards.cards && !cards.sentences);
+        let ticks = Style::of(&values_of(&Settings { settings_style: settings::SettingsStyle::Ticks, ..Default::default() }));
+        assert!(!ticks.cards && !ticks.sentences && !ticks.list && !ticks.basic && !ticks.tiles && ticks.search && ticks.dots && ticks.reset);
         let s = Settings { settings_style: settings::SettingsStyle::Sentences, settings_skins: settings::SettingsSkins::Tiles, settings_pages: settings::SettingsPages::List, settings_show: settings::SettingsShow::Basic, settings_search: false, ..Default::default() };
         let sentences = Style::of(&values_of(&s));
         assert!(sentences.sentences && sentences.list && sentences.basic && sentences.tiles && !sentences.search);
@@ -3527,6 +4031,9 @@ mod tests {
         assert_eq!(shape_of(&row_of(2, "ShowHidden"), sentences), Shape::Tick);
         assert_eq!(shape_of(&row_of(2, "CustomSort"), ticks), Shape::Tick, "a tick with EDIT… beside it");
         assert_eq!(shape_of(&row_of(0, "StartupFolder"), ticks), Shape::Folder);
+        assert_eq!((shape_of(&new_tab, cards), shape_of(&home, cards), shape_of(&skin, cards)), (Shape::Plain, Shape::Plain, Shape::Plain));
+        assert_eq!((shape_of(&skin, Style { tiles: true, ..cards }), shape_of(&row_of(0, "StartupFolder"), cards)), (Shape::Tiles, Shape::Folder));
+        assert_eq!((shape_of(&row_of(2, "ShowHidden"), cards), shape_of(&row_of(2, "CustomSort"), cards)), (Shape::Switch, Shape::Switch));
     }
 
     /// The search finds a setting by its title, its note, one of its choices or its group, in any
@@ -3595,5 +4102,74 @@ mod tests {
         // "!Name": while that switch is off.
         let folders = Row { key: "ShowSystem", needs: Some("!ShowHidden"), ..tray };
         assert!(!usable(&values, &folders, false));
+    }
+
+    /// A page's headings open as pages of their own; one heading, the shortcuts and About show
+    /// at once.
+    #[test]
+    fn pages_have_their_inner_pages() {
+        let values = values_of(&Settings::default());
+        let facts = pages::plain_facts(&values);
+        let names = |page: usize| {
+            let items = pages::page(page, &facts);
+            inner_names(
+                page,
+                items.iter().filter_map(|i| match i {
+                    Item::Heading(h) => Some(*h),
+                    Item::Card(_) => None,
+                }),
+            )
+        };
+        assert_eq!(names(0).first().map(String::as_str), Some("Startup"));
+        assert!(names(1).iter().any(|n| n == "Settings window"));
+        assert!(names(pages::KEYS).is_empty(), "the shortcuts are one list");
+        assert!(names(pages::ABOUT).is_empty(), "About shows on one page");
+        assert!(inner_names(0, ["Startup"].into_iter()).is_empty(), "one heading");
+        assert!(inner_names(0, std::iter::empty()).is_empty());
+        assert_eq!(inner_names(0, ["", "A", "B", "A"].into_iter()), ["A", "B"], "each once, none without a name");
+        // Every row the command box can jump to is on an inner page there is, or on a page shown whole.
+        for (title, page) in pages::findable(&Settings::default()) {
+            let (_, _, heading) = pages::row_named(&values, &title).unwrap_or_else(|| panic!("{title}"));
+            let names = names(page);
+            assert!(names.is_empty() || names.iter().any(|n| n == heading), "{title} under {heading}");
+        }
+    }
+
+    /// On a card, a control beside the words is in the middle of the card, one under them stays
+    /// under them, and a switch takes a click anywhere on its card.
+    #[test]
+    fn a_card_holds_its_row() {
+        let row = |key: &str, page: usize, shape: Shape, main: Rect, h: f32| Placed {
+            shape,
+            rect: Rect::new(36.0, 100.0, 400.0, h),
+            card: false,
+            title: Vec::new(),
+            note: Vec::new(),
+            text_x: 36.0,
+            text_y: 5.0,
+            text_w: 300.0,
+            main: Some(main),
+            second: None,
+            hit: None,
+            options: Vec::new(),
+            option_hits: Vec::new(),
+            enabled: true,
+            dot: Point::new(29.0, 113.0),
+            info: None,
+            row: row_of(page, key),
+        };
+        let card = Rect::new(20.0, 100.0, 432.0, 0.0);
+        let p = on_card(row("ShowHidden", 2, Shape::Switch, Rect::new(396.0, 103.0, 40.0, 20.0), 26.0), card);
+        assert_eq!(p.rect, Rect::new(20.0, 100.0, 432.0, CARD_H));
+        assert_eq!(p.main, Some(Rect::new(396.0, 113.0, 40.0, 20.0)));
+        assert_eq!(p.hit_of(Part::Main), Some(p.rect));
+        assert!(p.dot.x > p.rect.x && p.dot.x < p.text_x);
+        // A long row: the card grows with it, its control still in the middle.
+        let p = on_card(row("HomeOpens", 0, Shape::Plain, Rect::new(300.0, 102.0, 136.0, 22.0), 60.0), card);
+        assert_eq!(p.rect.h, 60.0 + 2.0 * CARD_PAD_Y);
+        assert_eq!(p.main, Some(Rect::new(300.0, 128.0, 136.0, 22.0)));
+        // Under the words (no room beside them).
+        let p = on_card(row("HomeOpens", 0, Shape::Plain, Rect::new(36.0, 126.0, 136.0, 22.0), 54.0), card);
+        assert_eq!(p.main, Some(Rect::new(36.0, 126.0 + CARD_PAD_Y, 136.0, 22.0)));
     }
 }

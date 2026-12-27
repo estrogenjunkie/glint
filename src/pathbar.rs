@@ -199,7 +199,8 @@ impl PathBar {
     /// When they don't fit, the earliest go behind "…" (the folder you're in always stays); when
     /// even that one doesn't fit, its name is shortened, keeping its start (`fit_steps`).
     fn layout(&mut self, r: &mut Renderer, app: &AppState) {
-        let mut steps = app.path_steps(&app.tab().path);
+        // (Settings' tab: its name. The toolbar does nothing with a click on it.)
+        let mut steps = if app.on_settings() { vec![("Settings".to_string(), String::new())] } else { app.path_steps(&app.tab().path) };
         let style_now = self.style;
         if style_now == Crumbs::Plain {
             // The path as Windows wrote it: no "This PC" in front, a drive as its letter ("C:").

@@ -721,7 +721,7 @@ impl Sidebar {
     /// (Downloads while you're in Downloads\Setup, the drive while you're anywhere else on it).
     /// Nothing on This PC.
     fn current_place(&self, app: &AppState) -> Option<Item> {
-        if app.settings_tab {
+        if app.on_settings() {
             return Some(Item::Settings); // Settings, open as a tab, is what's on screen
         }
         let path = app.tab().path.as_str();
@@ -2019,6 +2019,17 @@ mod tests {
     fn at(s: &Sidebar, item: Item, x: f32) -> MouseEvent {
         let row = s.row_of(item).unwrap_or_else(|| panic!("no {item:?}"));
         MouseEvent { pos: Point::new(x, row.y + row.h / 2.0), button: MouseButton::Left, mods: Default::default(), wheel: 0.0 }
+    }
+
+    /// Settings is marked while its tab is on screen, not while a folder's tab is.
+    #[test]
+    fn settings_is_marked_only_while_it_is_on_screen() {
+        let (s, mut app, _) = sidebar(900.0);
+        app.settings_tab = true;
+        app.settings_shown = true;
+        assert_eq!(s.current_place(&app), Some(Item::Settings));
+        app.settings_shown = false;
+        assert_ne!(s.current_place(&app), Some(Item::Settings));
     }
 
     #[test]

@@ -26,7 +26,8 @@ pub(super) fn open_sort(hwnd: HWND, ptr: *mut Window) {
             return;
         }
         // The editor takes over from Settings and the Skins window (one docked window at a time).
-        if let Some(s) = (*ptr).settings_win.as_ref() {
+        // (Settings as a tab isn't docked: it stays.)
+        if let Some(s) = (*ptr).settings_win.as_ref().filter(|s| !s.is_tab()) {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(s.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
         if let Some(s) = (*ptr).skin_win.as_ref() {

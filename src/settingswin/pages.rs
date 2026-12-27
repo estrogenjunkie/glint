@@ -28,6 +28,8 @@ use crate::ui::Command;
 pub const PAGES: [&str; 5] = ["General", "Appearance", "Files", "Keyboard shortcuts", "About"];
 /// Where SETTINGS > About Glint goes: the About page, at the row about updates.
 pub const ABOUT: usize = 4;
+/// The Keyboard shortcuts page.
+pub const KEYS: usize = 3;
 pub const ABOUT_ROW: &str = "Updates";
 
 /// The (i) next to "System info" in About.
@@ -167,8 +169,8 @@ pub fn findable(settings: &Settings) -> Vec<(String, usize)> {
 }
 
 /// The row the command box's "Setting: `title`" is about, as [`findable`] names it (round buttons
-/// by their group's title): its key, and whether it waits behind "More settings".
-pub fn row_named(values: &Map<String, Value>, title: &str) -> Option<(&'static str, bool)> {
+/// by their group's title): its key, whether it waits behind "More settings", and its heading.
+pub fn row_named(values: &Map<String, Value>, title: &str) -> Option<(&'static str, bool, &'static str)> {
     let facts = plain_facts(values);
     for i in 0..PAGES.len() {
         let mut heading = "";
@@ -183,7 +185,7 @@ pub fn row_named(values: &Map<String, Value>, title: &str) -> Option<(&'static s
             for row in rows {
                 let named = if row.title.is_empty() && matches!(row.ctl, Ctl::Choice(..)) { heading } else { row.title.trim() };
                 if !named.is_empty() && named == title.trim() {
-                    return Some((row.key, row.more));
+                    return Some((row.key, row.more, heading));
                 }
             }
         }
@@ -737,9 +739,9 @@ fn look(f: &Facts) -> Vec<Item> {
         // The window's own choices, together and last, so they never get in the way.
         Item::Heading("Settings window"),
         Item::Card(vec![
-            choice("SettingsOpens", "Display settings as", None, &[(S("floating"), "Floating"), (S("side"), "Next to Glint"), (S("panel"), "In the details panel")]).long(),
+            choice("SettingsOpens", "Display settings as", None, &[(S("tab"), "Tab"), (S("floating"), "Floating"), (S("side"), "Next to Glint"), (S("panel"), "In the details panel")]).long(),
             choice("SettingsPages", "Page navigation", None, &[(S("tabs"), "Tabs on top"), (S("list"), "List on the left")]).long(),
-            choice("SettingsStyle", "Option style", None, &[(S("ticks"), "Checkboxes and radio buttons"), (S("sentences"), "Sentences")]).long(),
+            choice("SettingsStyle", "Option style", None, &[(S("cards"), "Cards"), (S("ticks"), "Checkboxes and radio buttons"), (S("sentences"), "Sentences")]).long(),
             choice("SettingsShow", "Settings to show", None, &[(S("all"), "All settings"), (S("basic"), "Basic first")]).long(),
             choice("SettingsSkins", "Skin picker style", None, &[(S("list"), "Drop-down"), (S("tiles"), "Tiles")]).long(),
             toggle("SettingsSearch", "Show settings search", None),
@@ -916,8 +918,8 @@ mod tests {
         for (title, _) in findable(&Settings::default()) {
             assert!(row_named(&values, &title).is_some(), "{title}");
         }
-        assert_eq!(row_named(&values, "Ask before deleting").map(|(k, _)| k), Some("ConfirmDelete"));
-        assert_eq!(row_named(&values, "Date format"), Some(("DateFormat", true)));
+        assert_eq!(row_named(&values, "Ask before deleting").map(|(k, ..)| k), Some("ConfirmDelete"));
+        assert_eq!(row_named(&values, "Date format"), Some(("DateFormat", true, "Dates and sizes")));
     }
 
     #[test]

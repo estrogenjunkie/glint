@@ -235,10 +235,10 @@ impl TitleBar {
                 (TAB_PAD + icon_room + words + 6.0 + close_room + TAB_PAD * 0.5).clamp(tab_min, tab_max)
             })
             .collect();
-        // Settings open as a tab: its tab after the folders' (no picture, the same ×).
+        // Settings open as a tab: its tab after the folders' (a gear for its picture, the same ×).
         if app.settings_tab {
             let words = self.measure(r, SETTINGS_TAB, bold, text);
-            widths.push((TAB_PAD + words + 6.0 + close_room + TAB_PAD * 0.5).clamp(tab_min, tab_max));
+            widths.push((TAB_PAD + icon_room + words + 6.0 + close_room + TAB_PAD * 0.5).clamp(tab_min, tab_max));
         }
         let n = widths.len().max(1) as f32;
         let total: f32 = widths.iter().sum::<f32>() + gap * (n - 1.0);
@@ -253,9 +253,9 @@ impl TitleBar {
         // it changes.
         let total: f32 = widths.iter().sum::<f32>() + gap * (n - 1.0);
         let overflow = (total - room).max(0.0);
-        let current = if app.settings_tab { Some(u64::MAX) } else { app.tabs.get(app.active).map(|t| t.id) };
+        let current = if app.on_settings() { Some(u64::MAX) } else { app.tabs.get(app.active).map(|t| t.id) };
         if overflow > 0.0 && current != self.shown_tab {
-            let i = if app.settings_tab { widths.len() - 1 } else { app.active.min(widths.len() - 1) };
+            let i = if app.on_settings() { widths.len() - 1 } else { app.active.min(widths.len() - 1) };
             let start: f32 = widths[..i].iter().map(|w| w + gap).sum();
             let end = start + widths[i];
             if start < self.scroll {
@@ -292,7 +292,7 @@ impl TitleBar {
 
     /// Where the current tab is (the part in sight in the tab strip), once laid out.
     fn current_tab(&self, app: &AppState) -> Option<Rect> {
-        let i = if app.settings_tab { app.tabs.len() } else { app.active };
+        let i = if app.on_settings() { app.tabs.len() } else { app.active };
         let t = self.tabs.get(i)?.rect;
         let (x0, x1) = (t.x.max(self.strip.x), t.right().min(self.strip.right()));
         (x1 > x0).then(|| Rect::new(x0, t.y, x1 - x0, t.h))
@@ -308,7 +308,7 @@ impl TitleBar {
         for i in 0..app.tabs.len() + app.settings_tab as usize {
             let Some(slot) = self.tabs.get_mut(i) else { break };
             let tab = app.tabs.get(i);
-            let active = if app.settings_tab { tab.is_none() } else { i == app.active };
+            let active = if app.on_settings() { tab.is_none() } else { i == app.active };
             let dropping = self.drop_tab == Some(i);
             let hot = matches!(self.hover, Some(Part::Tab(t) | Part::TabClose(t)) if t == i) || dropping;
             let rect = slot.rect;
@@ -364,10 +364,12 @@ impl TitleBar {
             let close = slot.close;
             let mid = rect.y + rect.h / 2.0 + if active && !pills { 1.0 } else { 0.0 };
             let mut x = rect.x + TAB_PAD;
-            // The folder's icon, when there is room for it and a name.
-            if let Some(tab) = tab.filter(|_| rect.w >= 80.0 && theme.parts.tab_icon() != Shown::Never) {
-                let at = Rect::new(x, (mid - size::ICON / 2.0).round(), size::ICON, size::ICON);
-                tab_icon(r, theme, app, &tab.path, at);
+            // The folder's icon (Settings' gear), when there is room for it and a name.
+            let icon_x = x;
+            if rect.w >= 80.0 && theme.parts.tab_icon() != Shown::Never {
+                if let Some(tab) = tab {
+                    tab_icon(r, theme, app, &tab.path, Rect::new(x, (mid - size::ICON / 2.0).round(), size::ICON, size::ICON));
+                }
                 x += size::ICON + TAB_ICON_GAP;
             }
             let right = if show_close || pinned { pin_at.x - 4.0 } else { rect.right() - TAB_PAD * 0.75 };
@@ -378,6 +380,9 @@ impl TitleBar {
             } else {
                 theme.tab_text
             };
+            if tab.is_none() && x > icon_x {
+                crate::settingswin::gear(r, Point::new(icon_x + size::ICON / 2.0, mid.round()), color);
+            }
             let title = tab.map_or_else(|| SETTINGS_TAB.to_string(), |t| app.display_name(&t.path));
             // The current pill's name is bold (any current tab's, with the skin's tab-bold).
             let style = TextStyle::new(color).size(tab_text(theme));
@@ -668,7 +673,7 @@ impl TitleBar {
     fn paint_classic_tabs(&mut self, r: &mut Renderer, theme: &Theme, app: &AppState) {
         r.push_clip(self.strip);
         // The current tab last: it overlaps its neighbours.
-        let current = if app.settings_tab { app.tabs.len() } else { app.active };
+        let current = if app.on_settings() { app.tabs.len() } else { app.active };
         let count = app.tabs.len() + app.settings_tab as usize;
         let order: Vec<usize> = (0..count).filter(|&i| i != current).chain((current < count).then_some(current)).collect();
         for i in order {
@@ -704,8 +709,11 @@ impl TitleBar {
             // The words and picture sit in the middle of the part below the top edge.
             let mid = (shape.y + 2.0 + (shape.h - 2.0) / 2.0).round();
             let mut x = rect.x + 8.0;
-            if let Some(tab) = tab.filter(|_| rect.w >= 80.0 && theme.parts.tab_icon() != Shown::Never) {
-                tab_icon(r, theme, app, &tab.path, Rect::new(x, mid - size::ICON / 2.0, size::ICON, size::ICON));
+            if rect.w >= 80.0 && theme.parts.tab_icon() != Shown::Never {
+                match tab {
+                    Some(tab) => tab_icon(r, theme, app, &tab.path, Rect::new(x, mid - size::ICON / 2.0, size::ICON, size::ICON)),
+                    None => crate::settingswin::gear(r, Point::new(x + size::ICON / 2.0, mid), if active { theme.tab_active_text } else { theme.tab_text }),
+                }
                 x += size::ICON + 6.0;
             }
             let right = if show_close || pinned { pin_at.x - 3.0 } else { rect.right() - 6.0 };
@@ -754,8 +762,8 @@ impl TitleBar {
         if !theme.era.classic() {
             return;
         }
-        // The same current tab as paint_classic_tabs: Settings' own when it is open as a tab.
-        let current = if app.settings_tab { app.tabs.len() } else { app.active };
+        // The same current tab as paint_classic_tabs: Settings' own when that's the one on screen.
+        let current = if app.on_settings() { app.tabs.len() } else { app.active };
         let Some(slot) = self.tabs.get(current) else { return };
         let shape = classic_tab_shape(slot.rect, true);
         let clip_right = self.button(2).x;
@@ -977,8 +985,8 @@ impl Component for TitleBar {
         }
         match (part, e.button) {
             // Switching happens on the way down, so it feels instant.
-            // Settings' own tab is already the current one.
-            (Part::Tab(i), MouseButton::Left) if i >= app.tabs.len() => Effect::None,
+            // Settings' own tab: Settings comes back to the front as it was left.
+            (Part::Tab(i), MouseButton::Left) if i >= app.tabs.len() => if app.on_settings() { Effect::None } else { Effect::Command(Command::OpenSettings(None)) },
             (Part::Tab(i), MouseButton::Left) => Effect::Command(Command::SwitchTab(i)),
             // The tab menu comes on the way up, like everywhere in Windows.
             (Part::Tab(_) | Part::TabClose(_), MouseButton::Middle | MouseButton::Right) | (_, MouseButton::Left) => {
@@ -1072,5 +1080,29 @@ mod tests {
         assert_eq!(close_label(&mut bar, &app).as_deref(), Some("Close tab\tCtrl+W"));
         app.tabs[0].pinned = true;
         assert_eq!(close_label(&mut bar, &app).as_deref(), Some("Close tab"));
+    }
+
+    /// Settings' tab isn't one of the folders': it's never saved, the folder's tab stays the active
+    /// one under it, and going through the tabs passes it last.
+    #[test]
+    fn settings_tab_comes_after_the_folders() {
+        let mut app = AppState::for_tests(crate::settings::Settings::default());
+        app.run(Command::NewTabAt("C:\\".into()));
+        let (n, active) = (app.tabs.len(), app.active);
+        app.settings_shown = true;
+        assert!(!app.on_settings(), "not open, so not on screen");
+        app.settings_tab = true;
+        assert!(app.on_settings());
+        assert_eq!((app.active, app.tab_beside(true), app.tab_beside(false)), (active, 0, n - 1));
+        let saved = app.snapshot();
+        assert_eq!((saved.tabs.len(), saved.active_tab), (n, active));
+        // From the last folder's tab on to Settings, and back to it from the first.
+        app.settings_shown = false;
+        app.active = n - 1;
+        assert_eq!(app.tab_beside(true), n);
+        app.active = 0;
+        assert_eq!(app.tab_beside(false), n);
+        app.settings_tab = false;
+        assert_eq!(app.tab_beside(false), n - 1);
     }
 }

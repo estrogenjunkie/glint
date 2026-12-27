@@ -257,7 +257,7 @@ impl Window {
     /// Resting on another tab starts the timer that switches to it.
     fn wait_on_tab(&mut self) {
         let on = match &self.drag.shown {
-            Some((Part::Title, DropTarget::Tab(i))) if *i != self.app.active => Some(*i),
+            Some((Part::Title, DropTarget::Tab(i))) if *i != self.app.active || self.app.on_settings() => Some(*i),
             _ => None,
         };
         if on == self.drag.waiting_tab {
@@ -305,7 +305,8 @@ impl Window {
     /// How fast the list under the drag should scroll, and whether that is split view's other
     /// half (`list2`, asked with its own tab as the active one, as in `drop_spot`).
     fn edge_scroll_speed(&mut self) -> (f32, bool) {
-        if self.drag.files.is_none() {
+        // (Settings' tab covers the list.)
+        if self.drag.files.is_none() || self.app.on_settings() {
             return (0.0, false);
         }
         let speed = self.list.drag_scroll_speed(self.drag.at, &self.app);

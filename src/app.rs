@@ -635,9 +635,12 @@ pub struct AppState {
     /// (see `snapshot` and window.rs). Its remembered state (tabs, window position) is only
     /// up to date in `snapshot`.
     pub settings: Settings,
-    /// Settings is open as a tab ("Settings opens": As a tab): the tab strip shows its tab, the
-    /// current (window.rs keeps it up to date).
+    /// Settings is open as a tab ("Display settings as": Tab): the tab strip shows its tab after the
+    /// folders' (window.rs keeps it up to date). It's never one of `tabs`, so never saved.
     pub settings_tab: bool,
+    /// ...and it's the tab on screen (`on_settings`). `active` stays the folder's tab used before,
+    /// where closing Settings goes back to.
+    pub settings_shown: bool,
     /// Recently closed tabs, the last one at the end.
     closed: Vec<ClosedTab>,
     /// All drives (for This PC, the sidebar and drive names in paths). Filled shortly after start.
@@ -782,6 +785,7 @@ impl AppState {
             sizing: Default::default(),
             settings: loaded,
             settings_tab: false,
+            settings_shown: false,
             closed: Vec::new(),
             drives: Vec::new(),
             extras: Vec::new(),
@@ -872,6 +876,7 @@ impl AppState {
             sizing: Default::default(),
             settings,
             settings_tab: false,
+            settings_shown: false,
             closed: Vec::new(),
             drives: Vec::new(),
             extras: Vec::new(),
@@ -1227,6 +1232,19 @@ impl AppState {
     pub fn note_time_left(&self) -> Option<std::time::Duration> {
         let (_, at) = self.note.as_ref()?;
         std::time::Duration::from_secs_f64(self.note_seconds()).checked_sub(at.elapsed()).filter(|d| !d.is_zero())
+    }
+
+    /// Settings' own tab is the one on screen.
+    pub fn on_settings(&self) -> bool {
+        self.settings_tab && self.settings_shown
+    }
+
+    /// The tab after the one on screen, or before it, round the ends: its place in the tab row,
+    /// where Settings' tab comes last (`tabs.len()`).
+    pub fn tab_beside(&self, forward: bool) -> usize {
+        let count = self.tabs.len() + usize::from(self.settings_tab);
+        let now = if self.on_settings() { self.tabs.len() } else { self.active };
+        (now + if forward { 1 } else { count - 1 }) % count
     }
 
     /// Runs a folder/tab/item command. Returns false for commands that belong to the window

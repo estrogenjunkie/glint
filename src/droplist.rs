@@ -772,11 +772,12 @@ fn run(owner: HWND, list: &DropList, parent: Option<Parent>) -> (u32, Closed) {
     }
 }
 
-/// The window that owns `hwnd` (the main window, for the Settings window), or `hwnd` itself.
+/// The window that owns `hwnd` (the main window, for the Settings window), or the one it's a part of
+/// (the main window, for Settings as a tab), or `hwnd` itself.
 fn owner_of(hwnd: HWND) -> HWND {
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_OWNER};
-    // SAFETY: a plain query.
-    unsafe { GetWindow(hwnd, GW_OWNER).unwrap_or(hwnd) }
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetWindow, GA_ROOT, GW_OWNER};
+    // SAFETY: plain queries.
+    unsafe { GetWindow(hwnd, GW_OWNER).unwrap_or_else(|_| GetAncestor(hwnd, GA_ROOT)) }
 }
 
 #[cfg(test)]
