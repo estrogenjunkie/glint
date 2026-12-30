@@ -2687,3 +2687,33 @@ fn counting_gives_up_at_its_limits() {
     assert_eq!(end(), Some(Contents::Unknown));
     assert_eq!(watched(5_000_000).ok(), Some(5_000_000), "no limits otherwise");
 }
+
+/// With "Use Zstandard" on, a zip and a 7z hold it and unpack to the same files, locked or not.
+#[test]
+fn zstandard_zip_and_7z_unpack_to_the_same_files() {
+    let t = Scratch::new("zstandard");
+    let top = t.dir("In");
+    std::fs::write(top.join("words.txt"), "some words that repeat ".repeat(50_000)).expect("write");
+    std::fs::write(top.join("small.txt"), "a").expect("write");
+    let never = AtomicBool::new(false);
+    let plan = plan_pack(&[s(&top)], &never).expect("plan").expect("not stopped");
+    set_pack_zstandard(true);
+    let made: Vec<_> = [Format::Zip, Format::SevenZ].into_iter().map(|format| {
+        let out = t.join(&format!("open{}", format.ext()));
+        pack(&plan, &s(&out), format).expect("pack");
+        let locked = t.join(&format!("locked{}", format.ext()));
+        pack_with(&plan, &s(&locked), format, Some("pw")).expect("pack locked");
+        out
+    }).collect();
+    set_pack_zstandard(false);
+    let mut zip = zip::ZipArchive::new(File::open(&made[0]).expect("open")).expect("zip");
+    assert_eq!(zip.by_name("In/words.txt").expect("entry").compression(), zip::CompressionMethod::Zstd);
+    let a = sevenz_rust2::Archive::open(&made[1]).expect("open");
+    assert!(a.blocks.iter().all(|b| b.coders.iter().all(|c| c.encoder_method_id() == sevenz_rust2::EncoderMethod::ID_ZSTD)));
+    for (i, out) in made.iter().enumerate() {
+        assert!(std::fs::metadata(out).expect("size").len() < 100_000);
+        let back = t.dir(&format!("back{i}"));
+        extract_all(&s(out), &s(&back), &mut Vec::new()).expect("unpack");
+        assert_eq!(tree(&back.join("In")), tree(&top));
+    }
+}

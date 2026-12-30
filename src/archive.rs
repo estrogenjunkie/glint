@@ -2345,10 +2345,11 @@ fn zip_problem(out: &Path) -> impl Fn(zip::result::ZipError) -> String + '_ {
     }
 }
 
-/// How a file or folder goes into the zip: Deflate at zlib's usual level, its date, AES-256 with a
-/// password.
+/// How a file or folder goes into the zip: Deflate at zlib's usual level (or Zstandard), its date,
+/// AES-256 with a password.
 fn zip_options<'k>(p: &Packed, password: Option<&'k str>) -> zip::write::FileOptions<'k, 'static, ()> {
-    let mut opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).compression_level(Some(6));
+    let (method, level) = if packs_zstandard() { (zip::CompressionMethod::Zstd, i64::from(ZSTANDARD_LEVEL)) } else { (zip::CompressionMethod::Deflated, 6) };
+    let mut opts = zip::write::SimpleFileOptions::default().compression_method(method).compression_level(Some(level));
     if let Some(t) = p.modified.and_then(dos_time) {
         opts = opts.last_modified_time(t);
     }
@@ -2787,6 +2788,9 @@ fn push_block<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, block
     let lock: Vec<EncoderConfiguration> = password.map(|pw| AesEncoderOptions::new(sevenz_rust2::Password::new(pw)).into()).into_iter().collect();
     if store {
         w.set_content_methods([lock, vec![EncoderConfiguration::new(EncoderMethod::COPY)]].concat());
+    } else if packs_zstandard() {
+        let options = sevenz_rust2::encoder_options::ZstandardOptions::from_level(ZSTANDARD_LEVEL);
+        w.set_content_methods([lock, vec![EncoderConfiguration::from(options)]].concat());
     } else {
         let (dict, threads) = lzma2_setup(bytes, pack_cores().min(packers_with_room()), most_dict);
         let mut options = if threads > 1 {
@@ -2829,6 +2833,20 @@ fn pack_setup() -> (u32, u32) {
         _ => (5, FAST_DICT),
     }
 }
+/// Whether zip and 7z files are packed with Zstandard ("Use Zstandard" under Compress).
+static ZSTANDARD: AtomicBool = AtomicBool::new(false);
+
+/// Settings' "Use Zstandard" (main.rs at start, the Settings window on a change).
+pub fn set_pack_zstandard(on: bool) {
+    ZSTANDARD.store(on, Ordering::Relaxed);
+}
+
+fn packs_zstandard() -> bool {
+    ZSTANDARD.load(Ordering::Relaxed)
+}
+/// Zstandard's level (its own usual one). Its packer in the 7z library runs on one core, whatever
+/// "Use multiple cores" says (a zip still packs one file on each core).
+const ZSTANDARD_LEVEL: u32 = 3;
 /// The dictionary Balanced and Fastest use at most.
 const FAST_DICT: u32 = 256 << 10;
 /// Level 6's dictionary: the most a block is given.

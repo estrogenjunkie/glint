@@ -53,6 +53,7 @@ pub const DEFAULT_COLUMNS: &str = "The same columns show in every folder.";
 /// What "Use multiple cores" does, behind its (i).
 pub const ALL_CORES: &str = "Makes zip and 7z files faster on a PC with several processor cores, by packing on several of them at once, always leaving one free. On a PC with one or two cores, or off, it uses one core and the PC stays calmer while it works.";
 pub const PACK_SPEED: &str = "Changes how hard 7z files are packed. Smallest makes the smallest files but is the slowest. Balanced is almost as small and about twice as fast. Fastest is about four times as fast, but the files come out bigger.";
+pub const ZSTANDARD: &str = "Packs zip and 7z files with Zstandard, a newer and faster method. Windows and plain 7-Zip may not open those files (Glint can). For 7z it takes the place of the choice above.";
 /// What "Video frame rate" changes, behind its (i).
 pub const VIDEO_FPS: &str = "Increases the frame rate of video previews, at the cost of slightly more CPU and GPU use.";
 
@@ -110,6 +111,7 @@ pub const LIVE: &[&str] = &[
     "ConfirmDelete",
     "VideoFps",
     "PackAllCores",
+    "PackZstandard",
     "PackSpeed",
     // Mouse and keyboard
     "SingleClick",
@@ -306,6 +308,10 @@ pub fn after_change(key: &str, before: &Settings, app: &mut AppState) -> Option<
             None
         }
         // The next Compress packs on every core, or on one.
+        "PackZstandard" => {
+            crate::archive::set_pack_zstandard(app.settings.pack_zstandard);
+            None
+        }
         "PackAllCores" => {
             crate::archive::set_pack_all_cores(app.settings.pack_all_cores);
             None
@@ -817,6 +823,7 @@ fn files(f: &Facts) -> Vec<Item> {
                 &[(S("smallest"), "Smallest"), (S("balanced"), "Balanced"), (S("fastest"), "Fastest")],
             )
             .info(),
+            toggle("PackZstandard", "Use Zstandard", f.info_open.filter(|k| *k == "PackZstandard").map(|_| ZSTANDARD)).info(),
             toggle("PackAllCores", "Use multiple cores", f.info_open.filter(|k| *k == "PackAllCores").map(|_| ALL_CORES)).info().more(),
         ]),
     ]

@@ -1380,6 +1380,9 @@ pub struct Settings {
     /// Compress packs on all but one core of the processor (one on a PC with one or two): zip files
     /// several at once, 7z with several packers (archive.rs). Off: one core, calmer PC.
     pub pack_all_cores: bool,
+    /// "Use Zstandard" ("PackZstandard", Settings > Files > Compress): zip and 7z files are packed
+    /// with it. Off: the usual methods, which every unpacker opens.
+    pub pack_zstandard: bool,
     /// How hard Compress packs a 7z (archive.rs).
     pub pack_speed: PackSpeed,
 }
@@ -1485,6 +1488,7 @@ impl Default for Settings {
             preview_volume: 0.5,
             video_fps: 30.0,
             pack_all_cores: false,
+            pack_zstandard: false,
             pack_speed: PackSpeed::Balanced,
         }
     }
@@ -1586,6 +1590,7 @@ const CHOICES: &[&str] = &[
     "VideoFps",
     // Compress (archive.rs).
     "PackAllCores",
+    "PackZstandard",
     "PackSpeed",
 ];
 

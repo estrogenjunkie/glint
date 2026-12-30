@@ -35,7 +35,7 @@ flate2 = { version = "=1.1.10", default-features = false, features = ["zlib-rs",
 # .7z files (archive.rs): browsing and unpacking (LZMA and LZMA2), and making them (Compress to 7z,
 # with LZMA2: "compress" adds the LZMA2 packer of the lzma-rust2 crate it already uses). "aes256":
 # 7z files with a password (AES-256, names hidden too), both ways.
-sevenz-rust2 = { version = "=0.24.0", default-features = false, features = ["compress", "aes256"] }
+sevenz-rust2 = { version = "=0.24.0", default-features = false, features = ["compress", "aes256", "zstd"] }
 # .rar files (archive.rs): browsing and unpacking only, RAR 1.5 to RAR 7, with a password too. Pure
 # Rust (Apache-2.0): no unrar.dll. Glint never makes .rar files.
 rars = { version = "=0.13.1", default-features = false, features = ["encryption"] }

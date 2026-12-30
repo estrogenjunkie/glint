@@ -602,6 +602,7 @@ dependencies = [
  "lzma-rust2 0.22.0",
  "sha2",
  "wasm-bindgen",
+ "zstd",
 ]
 
 [[package]]
