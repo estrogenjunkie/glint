@@ -23,7 +23,7 @@ BEGIN
       VALUE "ProductName", "Glint"
       VALUE "CompanyName", "tamara"
       VALUE "FileVersion", "@VERSION@"
-      VALUE "LegalCopyright", "Copyright (c) 2026 tamara. PolyForm Noncommercial 1.0.0."
+      VALUE "LegalCopyright", "Copyright (c) 2026 tamara. Free under the Glint License 1.0."
       VALUE "ProductVersion", "@VERSION@"
       VALUE "OriginalFilename", "glint.exe"
     END

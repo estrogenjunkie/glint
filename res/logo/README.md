@@ -16,7 +16,7 @@ instead).
 | `wordmark-caps-{dark,light}-{100..300}.png` | The same for GLiNT (wider: 103 x 39 at 100 %). |
 
 The SVGs are plain outlines, so no font is needed to open them. The letters are Unbounded Black (SIL Open Font
-Licence), turned into outlines; a logo made from an OFL font is fine to use anywhere.
+License), turned into outlines; a logo made from an OFL font is fine to use anywhere.
 
 **To change the logo:** edit `source/glint.js` (gradients, outline widths, sparkle), then rebuild:
 

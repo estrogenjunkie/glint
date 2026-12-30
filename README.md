@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/estrogenjunkie/glint/releases/latest"><img src="https://img.shields.io/github/v/release/estrogenjunkie/glint?label=version" alt="Latest version"></a>
   <a href="https://github.com/estrogenjunkie/glint/releases"><img src="https://img.shields.io/github/downloads/estrogenjunkie/glint/total" alt="Downloads"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-PolyForm%20Noncommercial-blue" alt="Licence"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Glint%20License-blue" alt="License"></a>
 </p>
 
 <p align="center">
@@ -259,12 +259,16 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 </details>
 
-## Feedback and licence
+## Feedback and license
 
 Bug reports and ideas are welcome in [Issues](https://github.com/estrogenjunkie/glint/issues).
 
-Free for personal and other non-commercial use under [PolyForm Noncommercial 1.0.0](LICENSE).
-Versions up to 26.12.3 were released under MIT.
+Glint is free for everyone, at home and at work, and will stay free. It has public source code, under the [Glint License](LICENSE).
+Use it, change it and share it. Just don't make money because of Glint.
+
+If you send in code, it stays yours. Tamara may use it in Glint without paying you, and promises that Glint stays free for everyone to use, change and share (section 6 of the license).
+
+Older versions keep the license they came with. Parts from other projects keep [their own licenses](LICENSE-OTHERS).
 
 Glint is not affiliated with AMD, NVIDIA or Google. Some skins are inspired by
 their designs.

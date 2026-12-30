@@ -3141,6 +3141,13 @@ impl SettingsWindow {
                 self.layout_dirty = true;
                 self.invalidate();
             }
+            Act::Licenses => {
+                shell::background("settings: open licenses", || {
+                    if let Some(file) = settings::write_licenses(&settings::folders().cache) {
+                        shell::open(&file.display().to_string());
+                    }
+                });
+            }
             Act::ClearCache => {
                 // Deleting files asks twice: the cache folder is next to glint.exe when portable,
                 // where a folder called "cache" might not be only Glint's.

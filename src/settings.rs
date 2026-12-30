@@ -649,6 +649,19 @@ fn clear_files(dir: &Path) {
     }
 }
 
+/// Glint's own license and those of the parts made by others. They're in glint.exe, so they come
+/// with every copy of it.
+const LICENSES: &str = concat!(include_str!("../LICENSE"), "\n\n", include_str!("../LICENSE-OTHERS"), "\n\n", include_str!("../LICENSE-LUCIDE"));
+
+/// Writes the licenses to a text file in the cache folder `cache` (Settings > About > Licenses) and
+/// says where. None when it can't be written. Touches the disk: call it on a background thread.
+pub fn write_licenses(cache: &Path) -> Option<PathBuf> {
+    let file = cache.join("Licenses.txt");
+    std::fs::create_dir_all(cache).ok()?;
+    std::fs::write(&file, LICENSES).ok()?;
+    Some(file)
+}
+
 /// A drive's search index (searchindex.rs) in the cache folder `cache`: a plain file right in it,
 /// so Clear deletes it too, and it follows Portable mode with the rest of the cache.
 pub fn search_index_file(cache: &Path, drive: char) -> PathBuf {
@@ -3057,6 +3070,17 @@ mod tests {
         assert!(dir.join("sub").join("keep.txt").exists(), "nothing in a subfolder is touched");
         assert!(cache_files(&dir.join("missing")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Settings > About > Licenses: Glint's own license and the other parts' ones, all in one file.
+    #[test]
+    fn the_licenses_file_has_them_all() {
+        let dir = std::env::temp_dir().join(format!("glint-licenses-test-{}", std::process::id()));
+        let text = std::fs::read_to_string(write_licenses(&dir).unwrap()).unwrap();
+        for part in ["Glint License 1.0", "Apache License", "bzip2", "Lucide", "zstd-sys", "Microsoft Corporation"] {
+            assert!(text.contains(part), "{part}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -131,6 +131,7 @@ pub const LIVE: &[&str] = &[
     "UpdateAutomatically",
     "@ReportBug",
     "@BugInfo",
+    "@Licenses",
     "@SettingsFolder",
     "@Portable",
     "@Cache",
@@ -456,6 +457,8 @@ pub enum Act {
     ReportBug,
     /// Copy the bug info (bugreport.rs) to the clipboard.
     CopyBugInfo,
+    /// Glint's license and those of the parts made by others, as a text file.
+    Licenses,
     /// Glint's Discord (not there yet: the row is hidden).
     Discord,
 }
@@ -898,6 +901,7 @@ fn about(f: &Facts) -> Vec<Item> {
         Item::Card(vec![
             Row::new("@ReportBug", "Report an issue on GitHub", None, Ctl::Button("REPORT".into(), Act::ReportBug)),
             Row::new("@BugInfo", "System info", bug_note.as_deref(), Ctl::Button("COPY".into(), Act::CopyBugInfo)).info(),
+            Row::new("@Licenses", "Licenses", None, Ctl::Button("OPEN".into(), Act::Licenses)),
             Row::new("@Discord", "Discord", None, Ctl::Button("OPEN".into(), Act::Discord)),
         ]),
         Item::Heading("Glint's files"),
@@ -1233,6 +1237,7 @@ mod tests {
         assert_eq!(row("UpdateAutomatically").title, "Install updates automatically");
         assert_eq!(row("@ReportBug").title, "Report an issue on GitHub");
         assert_eq!(row("@BugInfo").title, "System info");
+        assert_eq!((row("@Licenses").title.as_str(), row("@Licenses").ctl), ("Licenses", Ctl::Button("OPEN".into(), Act::Licenses)));
         assert_eq!(row("ErrorLog").title, "Write errors to a file");
         assert_eq!((row("@Cache").title.as_str(), row("@Cache").ctl), ("Disk cache", Ctl::Button("CLEAR CACHE (0 B)".into(), Act::ClearCache)));
         assert_eq!(row("@Portable").title, "Portable mode");

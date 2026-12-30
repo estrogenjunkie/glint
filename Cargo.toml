@@ -3,7 +3,7 @@ name = "glint"
 version = "26.12.11"
 edition = "2021"
 description = "A fast, lightweight file explorer for Windows that draws everything itself"
-license = "PolyForm-Noncommercial-1.0.0"
+license-file = "LICENSE"
 authors = ["tamara"]
 repository = "https://github.com/estrogenjunkie/glint"
 publish = false
@@ -120,7 +120,7 @@ panic = "abort"
 
 # lzma-rust2 (the LZMA2 packer under sevenz-rust2), with three changes for Compress to 7z
 # (marked "Glint:" in vendor/lzma-rust2): two pieces per thread in flight instead of one, room for
-# every thread's result, and pieces that don't shrink go in as they are. Its own licence
+# every thread's result, and pieces that don't shrink go in as they are. Its own license
 # (Apache-2.0) is in that folder.
 [patch.crates-io]
 lzma-rust2 = { path = "vendor/lzma-rust2" }
