@@ -1,5 +1,13 @@
 # Changelog
 
+## 26.12.12 · 30/12/2026 14:36
+
+- Added Workspaces in the sidebar
+- Added "Big ring", "Tree and map", and "All drives" views to Disk space
+- Added Zstandard switch under Settings > Files > Compress
+- Added a "Licenses" button under Settings > About
+- Updated License
+
 ## 26.12.11 · 30/12/2026 09:23
 
 - Added an eject button for USB drives and discs in the sidebar

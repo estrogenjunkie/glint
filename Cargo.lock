@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "glint"
-version = "26.12.11"
+version = "26.12.12"
 dependencies = [
  "flate2",
  "rars",
