@@ -492,3 +492,65 @@ The editor checks every line as you type.
 | Ctrl+/ | turn a line into a note and back |
 | Alt+Up / Alt+Down | move a line |
 | Ctrl+Z / Ctrl+Y | undo / redo |
+
+## All shortcuts
+
+| Shortcut | Action |
+|---|---|
+| Ctrl+T / Ctrl+W / Ctrl+Shift+T | New tab / Close tab / Reopen closed tab |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next tab / Previous tab |
+| Ctrl+1 to 9 | Go to tab 1 to 9 |
+| Ctrl+N | New window |
+| Ctrl+\\ / F6 | Split view / Switch pane |
+| Ctrl+L (or F4 or Alt+D) | Type a path |
+| Ctrl+F (or F3) / Ctrl+Shift+F | Search bar / Search subfolders |
+| Alt+Left / Alt+Right | Back / Forward |
+| Alt+Up (or Backspace) | Go up |
+| F5 (or Ctrl+R) | Refresh |
+| Ctrl+D | Pin to sidebar |
+| Ctrl+` | Open in terminal |
+| Ctrl+Shift+U | Disk space |
+| Ctrl+Enter | Open in new tab |
+| F2 | Rename |
+| Ctrl+C / Ctrl+X / Ctrl+V | Copy / Cut / Paste |
+| Ctrl+Shift+C | Copy path |
+| Delete / Shift+Delete | Delete / Delete permanently |
+| Ctrl+Shift+N | New folder |
+| Ctrl+Z / Ctrl+Y | Undo / Redo |
+| Ctrl+A | Select all |
+| Alt+Enter | Properties |
+| Space | Preview |
+| Ctrl+Shift+1 to 6 | Change view |
+| Ctrl+B | Show or hide sidebar |
+| Alt+P | Show or hide details panel |
+| Ctrl+H | Show or hide hidden files |
+| Ctrl+Shift+L | Light or dark mode |
+| Ctrl+U | Command box |
+| Ctrl+, | Settings |
+| Ctrl+Q | Exit Glint |
+| Shift+right-click | Full right-click menu |
+
+Ctrl+1 to 9, Ctrl+Shift+1 to 6 and Shift+right-click can't be changed.
+Backspace goes up a folder, or back if you choose that in **Settings > Keyboard shortcuts**.
+
+## If Glint won't start or has been deleted
+
+If `Glint.exe` is still there, run this in a command prompt to give folders, drives and Win+E back
+to File Explorer:
+
+```
+Glint.exe --restore-explorer
+```
+
+If `Glint.exe` is gone, press Win+R, type `cmd`, press Enter and paste these lines.
+They only remove Glint's own entries, for your account.
+
+```
+reg delete "HKCU\Software\Classes\Directory\shell\glint" /f
+reg delete "HKCU\Software\Classes\Drive\shell\glint" /f
+reg query "HKCU\Software\Classes\Directory\shell" /ve | find /i "glint" && reg delete "HKCU\Software\Classes\Directory\shell" /ve /f
+reg query "HKCU\Software\Classes\Drive\shell" /ve | find /i "glint" && reg delete "HKCU\Software\Classes\Drive\shell" /ve /f
+reg query "HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command" /v GlintOwned && reg delete "HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow" /f
+```
+
+Folders then open in File Explorer again.

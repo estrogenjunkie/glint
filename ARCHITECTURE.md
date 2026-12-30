@@ -152,6 +152,8 @@ Outside `src/`:
 - `res/` holds the icon, the manifest, the logo (`res/logo/README.md` says how to rebuild it) and the
   README's screenshots.
 - `skins/` holds the built-in skins, baked into the exe.
+- To build on Linux for Windows, install mingw-w64, then run `rustup target add x86_64-pc-windows-gnu`
+  and `cargo build --release --target x86_64-pc-windows-gnu`.
 
 ## Testing
 
