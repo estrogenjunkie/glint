@@ -251,12 +251,18 @@ pub enum Command {
     ForceCloseTab(usize),
     /// Pin tab `i`, or unpin it ("Pin tab" / "Unpin tab").
     TogglePinTab(usize),
-    /// Save the open tabs as a set, under a name asked for (app/forms.rs).
-    SaveTabSet,
-    /// Open the tabs of saved set `i`, after the ones open now.
-    OpenTabSet(usize),
-    /// Forget saved set `i`.
-    DeleteTabSet(usize),
+    /// Save the open tabs as a workspace, under a name asked for (app/workspaces.rs).
+    SaveWorkspace,
+    /// Save the open tabs to the workspace that's open.
+    SaveWorkspaceChanges,
+    /// Open workspace `i`: its tabs in place of the ones open now (pinned tabs stay).
+    OpenWorkspace(usize),
+    /// Open the tabs of workspace `i` after the ones open now.
+    AddWorkspace(usize),
+    /// Give workspace `i` another name (asked for).
+    RenameWorkspace(usize),
+    /// Forget workspace `i`.
+    RemoveWorkspace(usize),
     /// Rename the selected items all at once (F2 with several selected, "Rename all…"): a form asks
     /// how (app/forms.rs).
     RenameMany,
@@ -468,6 +474,9 @@ pub struct MenuItem {
     /// Drawn in this font instead of the skin's (the Skins window's font list shows each font in
     /// itself), in menus Glint draws itself (droplist.rs).
     pub font: Option<String>,
+    /// Returned in `menu_pick` when the item is right-clicked (0: a right-click picks it as a click
+    /// does), in menus Windows shows (popup.rs).
+    pub right_click: u32,
 }
 
 /// A slider row in a menu: dragging it (or the wheel, or Left and Right over it) changes the value
@@ -546,6 +555,11 @@ impl MenuItem {
     /// Its words drawn in the font `family`.
     pub fn font(mut self, family: &str) -> MenuItem {
         self.font = Some(family.to_string());
+        self
+    }
+    /// Right-clicked, it comes back as `id`.
+    pub fn right_click(mut self, id: u32) -> MenuItem {
+        self.right_click = id;
         self
     }
     pub fn separator() -> MenuItem {

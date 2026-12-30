@@ -25,11 +25,12 @@ pub enum Glyph {
     Linux,
     Tag,
     Gear,
+    Workspaces,
 }
 
 impl Glyph {
     #[cfg(test)]
-    const ALL: [Glyph; 17] = [
+    const ALL: [Glyph; 18] = [
         Glyph::Home,
         Glyph::Desktop,
         Glyph::Document,
@@ -47,6 +48,7 @@ impl Glyph {
         Glyph::Linux,
         Glyph::Tag,
         Glyph::Gear,
+        Glyph::Workspaces,
     ];
 
     /// A Quick access place's icon, by its name ("Downloads").
@@ -92,6 +94,7 @@ fn lines(glyph: Glyph) -> lucide::Icon {
         Glyph::Linux => lucide::SQUARE_TERMINAL,
         Glyph::Tag => lucide::TAG,
         Glyph::Gear => lucide::SETTINGS,
+        Glyph::Workspaces => lucide::MENU,
     }
 }
 

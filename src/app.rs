@@ -43,11 +43,13 @@ mod bin;
 pub(crate) mod disk;
 mod dropping;
 mod files;
-// The form box's forms: saving tabs as a set, renaming many items (form.rs draws them).
+// The form box's forms: naming a workspace, renaming many items (form.rs draws them).
 mod forms;
 pub use forms::{Form, Preview};
 mod places;
 mod split;
+// Workspaces: the open tabs saved under a name.
+mod workspaces;
 pub use files::{Question, RenameRequest, THIS_PC_NOTE};
 pub use places::can_pin;
 // Background mode and folders from outside (life.rs): hiding, coming back, opening a folder sent by
@@ -593,6 +595,7 @@ fn column_title(key: SortKey, bin: bool) -> &'static str {
 }
 
 /// A closed tab, kept for Ctrl+Shift+T.
+#[derive(Clone)]
 struct ClosedTab {
     /// Where it was in the tab row.
     index: usize,
@@ -603,6 +606,13 @@ struct ClosedTab {
     descending: bool,
     view: ViewMode,
     pinned: bool,
+}
+
+impl ClosedTab {
+    /// Tab `t`, closed from place `index`.
+    fn of(index: usize, t: &Tab) -> ClosedTab {
+        ClosedTab { index, path: t.path.clone(), back: t.back.clone(), forward: t.forward.clone(), sort: t.sort, descending: t.descending, view: t.own_view, pinned: t.pinned }
+    }
 }
 
 /// How many closed tabs Ctrl+Shift+T can bring back.
@@ -705,6 +715,9 @@ pub struct AppState {
     /// [`crate::undo::History::changes`] when it was said: once another step is recorded (a rename
     /// right after the delete), the button would undo that instead, so it goes.
     note_undo: Option<u64>,
+    /// The note is about a workspace just opened, added or removed: what its Undo puts back
+    /// (app/workspaces.rs).
+    workspace_undo: Option<workspaces::Before>,
     /// A required fix (hotfix) that couldn't be installed: the version. The status bar stays red
     /// until Glint is restarted, when it looks again.
     pub update_needed: Option<String>,
@@ -840,6 +853,7 @@ impl AppState {
             startup_ms: None,
             note: None,
             note_undo: None,
+            workspace_undo: None,
             update_needed: None,
             watcher: Watcher::new(hwnd.clone()),
             split: None,
@@ -932,6 +946,7 @@ impl AppState {
             startup_ms: None,
             note: None,
             note_undo: None,
+            workspace_undo: None,
             update_needed: None,
             watcher: Watcher::new(hwnd.clone()),
             split: None,
@@ -982,7 +997,10 @@ impl AppState {
     fn ensure_loaded(&mut self, i: usize) {
         if let Some(t) = self.tabs.get(i) {
             if t.loading.is_none() && t.load_ms.is_none() && t.folder.entries.is_empty() && t.folder.error.is_none() {
+                // (Looking through a workspace's tabs keeps its Undo.)
+                let note = self.note.take().filter(|_| self.workspace_undo.is_some());
                 self.start_load(i);
+                self.note = note;
             }
         }
     }
@@ -1247,6 +1265,7 @@ impl AppState {
     pub fn say(&mut self, text: impl Into<String>) {
         self.note = Some((text.into(), Instant::now()));
         self.note_undo = None;
+        self.workspace_undo = None;
     }
 
     /// A note with an Undo button after it in the status bar (what was just done can be undone).
@@ -1272,7 +1291,7 @@ impl AppState {
 
     /// Whether the note on show offers Undo (and what it said is still what Ctrl+Z would undo).
     pub fn note_offers_undo(&self) -> bool {
-        self.note_undo == Some(self.history.changes()) && self.note().is_some() && self.history.can_undo()
+        self.note_undo == Some(self.history.changes()) && self.note().is_some() && (self.workspace_undo.is_some() || self.history.can_undo())
     }
 
     /// How long the current note still shows (the window sets a timer to take it away).
@@ -1390,9 +1409,12 @@ impl AppState {
             Command::Paste => self.paste(None),
             Command::PasteInto(folder) => self.paste(Some(folder)),
             Command::Delete { permanent } => self.delete(permanent),
-            Command::SaveTabSet => self.ask_tab_set_name(),
-            Command::OpenTabSet(i) => self.open_tab_set(i),
-            Command::DeleteTabSet(i) => self.delete_tab_set(i),
+            Command::SaveWorkspace => self.ask_workspace_name(),
+            Command::SaveWorkspaceChanges => self.save_workspace_changes(),
+            Command::OpenWorkspace(i) => self.open_workspace(i),
+            Command::AddWorkspace(i) => self.add_workspace(i),
+            Command::RenameWorkspace(i) => self.ask_workspace_rename(i),
+            Command::RemoveWorkspace(i) => self.remove_workspace(i),
             Command::RenameMany => self.ask_rename_many(),
             Command::FindDuplicates => self.find_duplicates(),
             Command::SelectExtraCopies => self.select_extra_copies(),
@@ -1402,6 +1424,8 @@ impl AppState {
                     self.end_search(i, true);
                 }
             }
+            // (While a workspace's note offers Undo, that's the last thing done.)
+            Command::Undo if self.workspace_undo.is_some() && self.note_offers_undo() => self.undo_workspace(),
             Command::Undo => self.undo(false),
             Command::Redo => self.undo(true),
             Command::NewFolder => self.new_item(true),
@@ -1671,6 +1695,9 @@ impl AppState {
         if i >= self.tabs.len() {
             return;
         }
+        if self.workspace_undo.is_some() {
+            self.note = None; // (its Undo counts on the same pinned tabs)
+        }
         let active_id = self.tab().id;
         let mut tab = self.tabs.remove(i);
         tab.pinned = !tab.pinned;
@@ -1696,7 +1723,7 @@ impl AppState {
             return;
         }
         let t = self.tabs.remove(i);
-        self.closed.push(ClosedTab { index: i, path: t.path, back: t.back, forward: t.forward, sort: t.sort, descending: t.descending, view: t.own_view, pinned: t.pinned });
+        self.closed.push(ClosedTab::of(i, &t));
         if self.closed.len() > CLOSED_TABS_KEPT {
             self.closed.remove(0);
         }
@@ -1711,14 +1738,19 @@ impl AppState {
             self.say("No closed tabs to bring back.");
             return;
         };
+        let at = self.put_back(c);
+        self.active = at;
+        self.start_load(at);
+    }
+
+    /// A closed tab where it was, not read yet; returns its place.
+    fn put_back(&mut self, c: ClosedTab) -> usize {
         let at = c.index.min(self.tabs.len());
         let mut tab = self.make_tab(c.path);
         (tab.back, tab.forward, tab.sort, tab.descending) = (c.back, c.forward, c.sort, c.descending);
         tab.set_own_view(c.view);
         tab.pinned = c.pinned;
-        let at = self.insert_tab(at, tab);
-        self.active = at;
-        self.start_load(at);
+        self.insert_tab(at, tab)
     }
 
     /// Starts reading the tab's folder on a background thread. While the tab shows search results
@@ -4242,7 +4274,7 @@ mod tests {
         assert_eq!(a.tab().view_mode, ViewMode::Medium);
     }
 
-    // ---- tabs, pinned tabs, tab sets, split view, wheel views
+    // ---- tabs, pinned tabs, workspaces, split view, wheel views
 
     /// A state with tabs at these folders after the first one (C:\, made for tests).
     fn with_tabs(more: &[&str]) -> AppState {
@@ -4260,7 +4292,7 @@ mod tests {
     }
 
     /// A pinned tab's Back and Forward places are saved (the nearest 50 each way) and read back;
-    /// another tab's aren't, and neither are a tab set's.
+    /// another tab's aren't, and neither are a workspace's.
     #[test]
     fn a_pinned_tabs_back_and_forward_come_back_after_a_restart() {
         let mut app = with_tabs(&["C:\\b"]);
@@ -4283,9 +4315,9 @@ mod tests {
         again.forward();
         again.forward();
         assert_eq!(again.tab().path, "C:\\next");
-        // A tab set keeps none.
-        save_set(&mut app, "Work");
-        assert!(app.settings.tab_sets.iter().flat_map(|s| &s.tabs).all(|t| t.back.is_empty() && t.forward.is_empty()));
+        // A workspace keeps none.
+        save_as(&mut app, "Work");
+        assert!(app.settings.workspaces.iter().flat_map(|s| &s.tabs).all(|t| t.back.is_empty() && t.forward.is_empty()));
     }
 
     #[test]
@@ -4381,75 +4413,215 @@ mod tests {
         assert_eq!(paths(&app), ["C:\\"]);
     }
 
-    /// Saves the tabs as a set called `name` the way the form does.
-    fn save_set(app: &mut AppState, name: &str) {
-        app.run(Command::SaveTabSet);
-        app.form_answer(Some(vec![name.to_string()]));
+    /// Saves the tabs as a workspace called `name` the way the form does. False: the form said no.
+    fn save_as(app: &mut AppState, name: &str) -> bool {
+        app.run(Command::SaveWorkspace);
+        let done = app.form_answer(Some(vec![name.to_string()]));
+        app.form = None;
+        done
+    }
+
+    fn names(app: &AppState) -> Vec<&str> {
+        app.settings.workspaces.iter().map(|w| w.name.as_str()).collect()
     }
 
     #[test]
-    fn a_tab_set_saved_twice_under_one_name_is_kept_once_and_the_newest_wins() {
+    fn a_workspace_needs_a_name_of_its_own() {
         let mut app = with_tabs(&["C:\\b"]);
-        save_set(&mut app, "Work");
-        app.run(Command::CloseOtherTabs(0));
-        save_set(&mut app, "WORK");
-        assert_eq!(app.settings.tab_sets.len(), 1);
-        assert_eq!(app.settings.tab_sets[0].name, "WORK");
-        assert_eq!(app.settings.tab_sets[0].tabs.len(), 1);
-        // A name of only spaces is not a name: nothing is saved.
-        save_set(&mut app, "   ");
-        assert_eq!(app.settings.tab_sets.len(), 1);
-        // The form can be cancelled too.
-        app.run(Command::SaveTabSet);
-        assert!(app.form_answer(None));
-        assert_eq!(app.settings.tab_sets.len(), 1);
+        assert!(save_as(&mut app, "Work"));
+        assert_eq!(app.settings.open_workspace.as_deref(), Some("Work"));
+        assert!(!save_as(&mut app, "WORK") && !save_as(&mut app, "   "));
+        assert_eq!(app.settings.workspaces.len(), 1);
+        app.run(Command::SaveWorkspace);
+        assert!(app.form_answer(None), "cancelled");
+        // The same for another name; its own in other letters is fine.
+        assert!(save_as(&mut app, "Photos"));
+        app.run(Command::RenameWorkspace(0));
+        assert!(!app.form_answer(Some(vec!["photos".into()])));
+        assert!(app.form_answer(Some(vec![" WORK ".into()])));
+        app.run(Command::RenameWorkspace(1));
+        assert!(app.form_answer(Some(vec!["Pictures".into()])));
+        assert_eq!(names(&app), ["WORK", "Pictures"]);
+        assert_eq!(app.settings.open_workspace.as_deref(), Some("Pictures"), "still the open one");
+        // The names offered are free ones.
+        assert_eq!(app.workspace_suggestion(), "Workspace 1");
     }
 
+    /// No workspace goes to make room for another: the form says to remove one.
     #[test]
-    fn only_the_newest_tab_sets_are_kept() {
+    fn there_can_be_only_so_many_workspaces() {
         let mut app = AppState::for_tests(Settings::default());
-        for n in 0..crate::settings::MAX_TAB_SETS + 5 {
-            save_set(&mut app, &format!("Set {n}"));
+        for n in 0..settings::MAX_WORKSPACES {
+            assert!(save_as(&mut app, &format!("W{n}")));
         }
-        assert_eq!(app.settings.tab_sets.len(), crate::settings::MAX_TAB_SETS);
-        assert_eq!(app.settings.tab_sets[0].name, "Set 5");
+        assert!(!save_as(&mut app, "One more"));
+        assert_eq!((app.settings.workspaces.len(), names(&app)[0]), (settings::MAX_WORKSPACES, "W0"));
     }
 
     #[test]
-    fn opening_a_tab_set_adds_its_tabs_after_the_ones_open_and_the_pinned_ones() {
-        let mut app = with_tabs(&["C:\\b"]);
+    fn opening_a_workspace_swaps_the_tabs_and_undo_brings_them_back() {
+        let mut app = with_tabs(&["C:\\b", "C:\\c"]);
         app.tabs[0].pinned = true;
-        save_set(&mut app, "Two");
-        app.run(Command::CloseOtherTabs(0));
-        assert_eq!(app.tabs.len(), 1);
-        app.run(Command::OpenTabSet(0));
-        assert_eq!(app.tabs.len(), 3);
-        // The set's pinned tab comes back pinned, after the pinned one open; pinned tabs stay
-        // together at the left.
-        assert_eq!(app.tabs.iter().take_while(|t| t.pinned).count(), 2, "pinned tabs stay together at the left");
-        assert_eq!(app.tabs.iter().filter(|t| t.pinned).count(), 2);
-        assert!(app.tabs[1].pinned && !app.tabs[2].pinned, "pinned as when it was saved");
-        assert_eq!(app.active, 1, "the first tab of the set is shown");
-        // A set number that isn't there, and a set deleted twice.
-        app.run(Command::OpenTabSet(7));
-        app.run(Command::DeleteTabSet(0));
-        app.run(Command::DeleteTabSet(0));
-        assert!(app.settings.tab_sets.is_empty());
-        assert_eq!(app.tabs.len(), 3);
+        app.active = 2;
+        assert!(save_as(&mut app, "Work"));
+        assert_eq!(app.settings.workspaces[0].tabs.iter().map(|t| t.path.as_str()).collect::<Vec<_>>(), ["C:\\b", "C:\\c"], "not the pinned one");
+        assert!(!app.workspace_changed());
+        // Other tabs, saved too.
+        app.run(Command::CloseTab(2));
+        app.tabs[1].path = "D:\\photos".into();
+        app.tabs[1].back = vec!["D:\\".into()];
+        assert!(app.workspace_changed());
+        assert!(save_as(&mut app, "Photos"));
+        app.tabs[1].path = "D:\\photos\\new".into();
+
+        app.run(Command::OpenWorkspace(0));
+        assert_eq!(paths(&app), ["C:\\", "C:\\b", "C:\\c"]);
+        assert_eq!((app.active, app.settings.open_workspace.as_deref()), (2, Some("Work")), "in the tab it was saved in");
+        assert!(!app.workspace_changed() && app.note_offers_undo());
+        // Looking at another of its tabs keeps the Undo.
+        app.run(Command::SwitchTab(1));
+        assert!(app.note_offers_undo());
+        app.run(Command::Undo);
+        assert_eq!(paths(&app), ["C:\\", "D:\\photos\\new"]);
+        assert_eq!(app.tabs[1].back, ["D:\\"], "with its history");
+        assert_eq!(app.settings.open_workspace.as_deref(), Some("Photos"));
+        assert!(app.workspace_changed(), "and the change that wasn't saved");
+        assert!(!app.note_offers_undo());
+        // Without Undo, Ctrl+Shift+T has the closed tabs.
+        app.run(Command::OpenWorkspace(0));
+        app.say("Something else.");
+        app.run(Command::ReopenClosedTab);
+        assert!(paths(&app).contains(&"D:\\photos\\new".to_string()));
+        // One that isn't there.
+        app.run(Command::OpenWorkspace(9));
+        app.run(Command::AddWorkspace(9));
+        app.run(Command::RenameWorkspace(9));
+        app.run(Command::RemoveWorkspace(9));
+        assert_eq!(app.settings.workspaces.len(), 2);
     }
 
-    /// A set whose pinned tab comes after an unpinned one (a hand-edited settings file): the pinned
-    /// tab moves left as it opens, and the set's first tab is still the one shown.
+    /// The dot: tabs, their order, sorting, view and split view count; which tab is in use doesn't.
     #[test]
-    fn a_tab_set_with_a_pinned_tab_last_shows_its_first_tab() {
-        let mut app = with_tabs(&["C:\\a"]);
-        let saved = |path: &str, pinned: bool| SavedTab { path: path.into(), sort_column: 0, sort_descending: false, view: None, pinned, back: Vec::new(), forward: Vec::new(), group: Default::default() };
-        app.settings.tab_sets.push(settings::TabSet { name: "Mixed".into(), tabs: vec![saved("C:\\first", false), saved("C:\\pinned", true)] });
-        let before = app.tabs.len();
-        app.run(Command::OpenTabSet(0));
-        assert_eq!(app.tabs.len(), before + 2);
-        assert!(app.tabs[0].pinned, "pinned tabs at the left");
-        assert_eq!(app.tab().path, "C:\\first", "the set's first tab is shown");
+    fn a_workspace_changes_with_its_tabs_and_is_saved_by_hand() {
+        let mut app = with_tabs(&["C:\\b"]);
+        assert!(!app.workspace_changed(), "none is open");
+        assert!(save_as(&mut app, "Work"));
+        app.run(Command::SwitchTab(1));
+        assert!(!app.workspace_changed());
+        app.run(Command::OpenWorkspace(0));
+        assert!(!app.note_offers_undo(), "already open: nothing to do");
+        app.run(Command::MoveTab(0, 1));
+        assert!(app.workspace_changed());
+        app.run(Command::MoveTab(0, 1));
+        assert!(!app.workspace_changed(), "as it was again");
+        app.tabs[0].descending = true;
+        assert!(app.workspace_changed());
+        app.run(Command::SaveWorkspaceChanges);
+        assert!(!app.workspace_changed() && app.settings.workspaces[0].tabs[0].sort_descending);
+        app.run(Command::ToggleSplit);
+        assert!(app.workspace_changed());
+        app.run(Command::SaveWorkspaceChanges);
+        app.run(Command::OtherPane);
+        assert!(!app.workspace_changed(), "the other side of split view");
+        // Opened again while changed: back as it was saved.
+        app.run(Command::CloseTab(0));
+        app.run(Command::OpenWorkspace(0));
+        assert_eq!(app.tabs.len(), 2);
+        assert!(app.split_index().is_some() && !app.workspace_changed());
+    }
+
+    #[test]
+    fn split_view_comes_back_with_its_folder() {
+        for (active, other) in [(0, 2), (2, 1), (1, 0)] {
+            let mut app = with_tabs(&["C:\\b", "C:\\c"]);
+            app.active = active;
+            app.split = Some(app.tabs[other].id);
+            let want = (app.tab().path.clone(), app.tabs[other].path.clone());
+            assert!(save_as(&mut app, "Work"));
+            app.split = None;
+            app.run(Command::CloseOtherTabs(0));
+            app.run(Command::OpenWorkspace(0));
+            assert_eq!((app.tab().path.clone(), app.tabs[app.split_index().unwrap()].path.clone()), want);
+            assert_eq!(app.tabs.len(), 3);
+            app.run(Command::Undo);
+            assert!(app.split.is_none() && app.tabs.len() == 1);
+        }
+        // Beside a pinned tab, whichever side is in use.
+        for active in [0, 1] {
+            let mut app = with_tabs(&["C:\\b"]);
+            app.tabs[0].pinned = true;
+            app.active = active;
+            app.split = Some(app.tabs[1 - active].id);
+            assert!(save_as(&mut app, "Work"));
+            app.split = None;
+            app.run(Command::OpenWorkspace(0));
+            assert_eq!(paths(&app), ["C:\\", "C:\\b"]);
+            assert!(app.split_index().is_some() && !app.workspace_changed());
+        }
+    }
+
+    #[test]
+    fn a_workspace_added_to_the_open_tabs_can_be_undone() {
+        let mut app = with_tabs(&["C:\\b"]);
+        assert!(save_as(&mut app, "Work"));
+        app.run(Command::CloseOtherTabs(0));
+        app.run(Command::AddWorkspace(0));
+        assert_eq!(paths(&app), ["C:\\", "C:\\", "C:\\b"]);
+        assert_eq!((app.active, app.settings.open_workspace.as_deref()), (1, None));
+        app.run(Command::Undo);
+        assert_eq!((paths(&app), app.active), (vec!["C:\\".to_string()], 0));
+        assert_eq!(app.settings.open_workspace.as_deref(), Some("Work"));
+    }
+
+    #[test]
+    fn a_removed_workspace_comes_back_with_undo() {
+        let mut app = with_tabs(&["C:\\b"]);
+        for name in ["One", "Two", "Three"] {
+            assert!(save_as(&mut app, name));
+        }
+        app.settings.open_workspace = Some("Two".into());
+        app.run(Command::RemoveWorkspace(1));
+        assert_eq!((names(&app), app.settings.open_workspace.as_deref(), app.tabs.len()), (vec!["One", "Three"], None, 2));
+        app.run(Command::Undo);
+        assert_eq!((names(&app), app.settings.open_workspace.as_deref()), (vec!["One", "Two", "Three"], Some("Two")));
+        // Something said since: its Undo is gone, and Ctrl+Z is about files again.
+        app.run(Command::RemoveWorkspace(0));
+        app.say("Path copied.");
+        app.run(Command::Undo);
+        assert_eq!(names(&app), ["Two", "Three"]);
+    }
+
+    /// Only pinned tabs open: there's nothing to save, and a workspace opens beside them.
+    #[test]
+    fn pinned_tabs_are_in_no_workspace() {
+        let mut app = with_tabs(&["C:\\b"]);
+        assert!(save_as(&mut app, "Work"));
+        app.tabs[0].pinned = true;
+        app.run(Command::CloseTab(1));
+        assert!(!save_as(&mut app, "Pinned"));
+        app.run(Command::SaveWorkspaceChanges);
+        assert_eq!(app.settings.workspaces[0].tabs.len(), 2, "not emptied");
+        app.run(Command::OpenWorkspace(0));
+        assert_eq!(paths(&app), ["C:\\", "C:\\", "C:\\b"]);
+        // Pinned since: the Undo that counted on the pinned tabs is gone.
+        app.run(Command::TogglePinTab(2));
+        assert!(!app.note_offers_undo());
+    }
+
+    /// Tab sets from older versions kept pinned tabs too: one whose folder is pinned now isn't opened
+    /// twice, another opens as an ordinary tab.
+    #[test]
+    fn an_older_versions_tab_sets_are_workspaces() {
+        let text = r#"{"TabSets": [{"Name": "Mixed", "Tabs": [{"Path": "C:\\", "Pinned": true}, {"Path": "D:\\gone", "Pinned": true}, "C:\\first"]}]}"#;
+        let old: Settings = serde_json::from_str(text).unwrap();
+        let mut app = with_tabs(&["C:\\b"]);
+        app.settings.workspaces = old.workspaces;
+        app.tabs[0].pinned = true;
+        app.run(Command::OpenWorkspace(0));
+        assert_eq!(paths(&app), ["C:\\", "D:\\gone", "C:\\first"]);
+        assert_eq!(app.tabs.iter().map(|t| t.pinned).collect::<Vec<_>>(), [true, false, false]);
+        assert!(!app.workspace_changed());
+        assert!(app.settings.to_json().contains("\"TabSets\""), "older versions still find them");
     }
 
     /// A name with "|" in it (an item inside a zip made elsewhere) is found again after going up,
@@ -4466,19 +4638,19 @@ mod tests {
     }
 
     #[test]
-    fn a_huge_tab_set_of_folders_that_are_gone_opens_without_reading_them_all() {
+    fn a_huge_workspace_of_folders_that_are_gone_opens_without_reading_them_all() {
         let mut app = with_tabs(&[]);
         let tabs: Vec<_> = (0..300).map(|n| SavedTab { path: format!("Z:\\no such folder {n}\\\u{1F600} \u{e9}#."), sort_column: 0, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new(), group: Default::default() }).collect();
-        app.settings.tab_sets.push(settings::TabSet { name: "Big".into(), tabs });
-        app.run(Command::OpenTabSet(0));
-        assert_eq!(app.tabs.len(), 301);
-        assert_eq!(app.active, 1);
+        app.settings.workspaces.push(settings::Workspace { name: "Big".into(), tabs, ..Default::default() });
+        app.run(Command::OpenWorkspace(0));
+        assert_eq!((app.tabs.len(), app.active), (300, 0));
         // Only the tab shown is being read; the rest wait until they are shown.
-        assert!(app.tabs[2..].iter().all(|t| t.loading.is_none()));
-        // An empty set opens nothing and leaves the active tab alone.
-        app.settings.tab_sets.push(settings::TabSet { name: "Empty".into(), tabs: Vec::new() });
-        app.run(Command::OpenTabSet(1));
-        assert_eq!((app.tabs.len(), app.active), (301, 1));
+        assert!(app.tabs[1..].iter().all(|t| t.loading.is_none()));
+        // An empty one opens nothing and leaves the tabs alone.
+        app.settings.workspaces.push(settings::Workspace { name: "Empty".into(), ..Default::default() });
+        app.run(Command::OpenWorkspace(1));
+        app.run(Command::AddWorkspace(1));
+        assert_eq!((app.tabs.len(), app.active), (300, 0));
     }
 
     /// "Show in folder" for several files selects each of them once the folder is read.

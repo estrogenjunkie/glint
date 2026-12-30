@@ -1,10 +1,6 @@
-//! What the form box (form.rs) is about: saving the open tabs as a set, and renaming many files at
+//! What the form box (form.rs) is about: naming a workspace (workspaces.rs), and renaming many files at
 //! once. Each form says what its boxes are, what the preview shows while typing, and what happens on
 //! yes.
-//!
-//! **Tab sets** ("Save tabs as a set…" on a tab's right-click menu) keep the tabs' folders, sorting and
-//! views under a name in settings.json ("TabSets"). Opening one opens its tabs after the ones already
-//! open (nothing is closed); saving under a name that's taken replaces that set.
 //!
 //! **Renaming many** (F2 with several items selected, or right-click > Rename all…): a new name with
 //! `#` for the number ("Holiday #" makes "Holiday 1", "Holiday 2"…; "###" makes "001"), and/or text
@@ -17,7 +13,6 @@ use super::files::AfterJob;
 use super::AppState;
 use crate::fileops::{check_name, Job, NameCheck};
 use crate::folder::{file_name, join, parent};
-use crate::settings::{SavedTab, TabSet, MAX_TAB_SETS};
 
 /// A form to fill in (form.rs draws it).
 pub struct Form {
@@ -99,7 +94,10 @@ pub struct Preview {
 }
 
 enum Kind {
-    SaveTabs,
+    /// A name for the open tabs, saved as a workspace.
+    SaveWorkspace,
+    /// Another name for the workspace called this.
+    RenameWorkspace(String),
     /// The items to rename: their full paths, in the order they're shown (the numbers follow it),
     /// and whether each is a folder (folders have no extension to keep).
     RenameMany { paths: Vec<String>, folders: Vec<bool> },
@@ -165,15 +163,16 @@ impl AppState {
         }
     }
 
-    /// "Save tabs as a set…": asks for a name.
-    pub(super) fn ask_tab_set_name(&mut self) {
-        let start = self.tab_set_suggestion();
-        self.open_form("Save these tabs as a set".into(), vec![Field { label: "Name", hint: "Work", start, note: "", secret: false }], "SAVE", Kind::SaveTabs);
+    /// "Save tabs as a workspace…": asks for a name.
+    pub(super) fn ask_workspace_name(&mut self) {
+        let start = self.workspace_suggestion();
+        self.open_form("Save these tabs as a workspace".into(), vec![Field { label: "Name", hint: "Work", start, note: "", secret: false }], "SAVE", Kind::SaveWorkspace);
     }
 
-    /// The name offered for a new set: "Set 1", "Set 2"…
-    fn tab_set_suggestion(&self) -> String {
-        (1..).map(|n| format!("Set {n}")).find(|n| !self.settings.tab_sets.iter().any(|s| s.name.eq_ignore_ascii_case(n))).unwrap_or_default()
+    /// Right-click a workspace > Rename.
+    pub(super) fn ask_workspace_rename(&mut self, i: usize) {
+        let Some(name) = self.settings.workspaces.get(i).map(|w| w.name.clone()) else { return };
+        self.open_form("Rename this workspace".into(), vec![Field { label: "Name", hint: "Work", start: name.clone(), note: "", secret: false }], "SAVE", Kind::RenameWorkspace(name));
     }
 
     /// F2 with several items selected, or right-click > Rename all…
@@ -202,14 +201,19 @@ impl AppState {
         let Some(form) = &self.form else { return Preview::default() };
         let value = |i: usize| values.get(i).map(String::as_str).unwrap_or("");
         match &form.kind {
-            Kind::SaveTabs => {
+            Kind::SaveWorkspace => {
                 let name = value(0).trim();
-                let folders: Vec<String> = self.tabs.iter().map(|t| self.display_name(&t.path)).collect();
-                let mut lines = vec![format!("{} tabs: {}", folders.len(), folders.join(", "))];
-                if self.settings.tab_sets.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {
-                    lines.push(format!("Replaces the set called \u{201c}{name}\u{201d}"));
+                if let Some(problem) = self.cant_save_workspace() {
+                    return Preview { problem: Some(problem), ..Default::default() };
                 }
-                Preview { lines, ready: !name.is_empty(), ..Default::default() }
+                // (Pinned tabs always stay, so they aren't in it.)
+                let folders: Vec<String> = self.tabs.iter().filter(|t| !t.pinned).map(|t| self.display_name(&t.path)).collect();
+                let lines = vec![format!("{} {}: {}", folders.len(), if folders.len() == 1 { "tab" } else { "tabs" }, folders.join(", "))];
+                Preview { lines, ready: !name.is_empty(), problem: self.workspace_name_taken(name, None).then(|| NAME_USED.to_string()), ..Default::default() }
+            }
+            Kind::RenameWorkspace(from) => {
+                let name = value(0).trim();
+                Preview { ready: !name.is_empty(), problem: self.workspace_name_taken(name, Some(from)).then(|| NAME_USED.to_string()), ..Default::default() }
             }
             Kind::RenameMany { paths, folders } => {
                 let names: Vec<&str> = paths.iter().map(|p| file_name(p)).collect();
@@ -308,7 +312,8 @@ impl AppState {
                 let split = pack_split(value(2), value(3), value(4), value(5)).unwrap_or(crate::fileops::Split::Files(1));
                 self.start_job(Job::Compress { paths, format: pack_format(value(1)), password, split }, after);
             }
-            Kind::SaveTabs => self.save_tab_set(value(0).trim()),
+            Kind::SaveWorkspace => self.save_workspace(value(0).trim()),
+            Kind::RenameWorkspace(from) => self.rename_workspace(&from, value(0).trim()),
             Kind::RenameMany { paths, folders } => {
                 let names: Vec<&str> = paths.iter().map(|p| file_name(p)).collect();
                 if let Ok(new) = new_names(&names, &folders, value(0), value(1), value(2)) {
@@ -325,51 +330,10 @@ impl AppState {
         }
         true
     }
-
-    fn save_tab_set(&mut self, name: &str) {
-        // (A set keeps no Back and Forward places, a pinned tab's either: it opens fresh tabs.)
-        let tabs: Vec<SavedTab> = self.snapshot().tabs.into_iter().map(|t| SavedTab { back: Vec::new(), forward: Vec::new(), ..t }).collect();
-        let sets = &mut self.settings.tab_sets;
-        sets.retain(|s| !s.name.eq_ignore_ascii_case(name));
-        sets.push(TabSet { name: name.to_string(), tabs });
-        let extra = sets.len().saturating_sub(MAX_TAB_SETS);
-        sets.drain(..extra);
-        self.say(format!("Saved the tabs as \u{201c}{name}\u{201d}."));
-    }
-
-    /// Opens the tabs of set `i` after the ones open now, and shows the first of them.
-    pub(super) fn open_tab_set(&mut self, i: usize) {
-        let Some(set) = self.settings.tab_sets.get(i).cloned() else { return };
-        let mut first = None;
-        for saved in &set.tabs {
-            let mut tab = self.make_tab(saved.path.clone());
-            tab.sort = crate::settings::sort_key(saved.sort_column);
-            tab.descending = saved.sort_descending;
-            if let Some(v) = saved.view {
-                tab.set_own_view(v);
-            }
-            // A tab pinned when the set was saved comes back pinned (after the pinned ones open).
-            tab.pinned = saved.pinned;
-            let id = tab.id;
-            let len = self.tabs.len();
-            self.insert_tab(len, tab);
-            // (By id: a pinned tab after it moves left, before it.)
-            first.get_or_insert(id);
-        }
-        if let Some(at) = first.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
-            self.active = at;
-            self.start_load(at);
-        }
-        self.say(format!("Opened \u{201c}{}\u{201d}.", set.name));
-    }
-
-    pub(super) fn delete_tab_set(&mut self, i: usize) {
-        if i < self.settings.tab_sets.len() {
-            let set = self.settings.tab_sets.remove(i);
-            self.say(format!("Removed the set \u{201c}{}\u{201d}.", set.name));
-        }
-    }
 }
+
+/// Two workspaces can't share a name.
+const NAME_USED: &str = "That name is already used.";
 
 /// The most parts Compress… cuts an archive into.
 const MOST_PARTS: u32 = 10;

@@ -24,7 +24,7 @@
 //! - Two Glint windows at once: each one writes its own tabs and window position (the last one to
 //!   close wins), but a choice changed in one (Show hidden files, say) is not
 //!   undone by the other: when writing, a choice this window didn't change is taken from the file,
-//!   and lists both change (pinned folders, tab sets...) are merged item by item.
+//!   and lists both change (pinned folders, workspaces...) are merged item by item.
 //!   Values this version of Glint doesn't know (from a newer version) are kept as they are.
 //! - An extra window (Ctrl+N, life.rs) writes only choices: the tabs and the window's place in the
 //!   file stay the main window's (`set_extra_window`).
@@ -1066,19 +1066,36 @@ pub struct SavedTab {
     pub group: crate::groups::GroupBy,
 }
 
+impl SavedTab {
+    /// A tab at `path`, sorted by name.
+    pub fn from_path(path: &str) -> SavedTab {
+        SavedTabForm::Path(path.to_string()).into()
+    }
+}
+
 /// How many Back (and Forward) places a pinned tab saves.
 pub const HISTORY_SAVED: usize = 50;
 
-/// Tabs saved together under a name ("Save tabs as a set…"), opened again with one click.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub struct TabSet {
+/// A workspace: tabs saved together under a name ("Save tabs as a workspace…"; app/workspaces.rs).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct Workspace {
     pub name: String,
     pub tabs: Vec<SavedTab>,
+    /// The tab that was in use, by its place in `tabs`.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub active: usize,
+    /// The folder split view's other side showed; None when split view was off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split: Option<String>,
 }
 
-/// How many tab sets are kept.
-pub const MAX_TAB_SETS: usize = 30;
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// The most workspaces there can be.
+pub const MAX_WORKSPACES: usize = 30;
 
 /// A saved tab is written as {"Path": ..., "SortColumn": ..., "SortDescending": ..., "View": ...};
 /// a plain "C:\\folder" (an older file, or a hand edit) is read too.
@@ -1244,9 +1261,10 @@ pub struct Settings {
     /// Files and folders marked with right-click > Add to Favorites (full paths, newest last):
     /// Home's Favorites list (home.rs).
     pub favorites: Vec<String>,
-    /// Groups of tabs saved under a name (a tab's right-click > Save tabs as a set…), to open
-    /// again with one click.
-    pub tab_sets: Vec<TabSet>,
+    /// The workspaces (app/workspaces.rs). In the file they have the name older versions gave them,
+    /// so what those saved is still there.
+    #[serde(rename = "TabSets")]
+    pub workspaces: Vec<Workspace>,
     /// Folders show how big they are in the Size column, worked out in the background
     /// (foldersize.rs).
     pub folder_sizes: bool,
@@ -1324,6 +1342,8 @@ pub struct Settings {
     pub active_tab: usize,
     /// The folder split view's other side showed; None when split view was off.
     pub split_folder: Option<String>,
+    /// The name of the workspace that's open; None when none is.
+    pub open_workspace: Option<String>,
     /// How much of the files' width split view's left side takes (0.2 to 0.8).
     pub split_ratio: f32,
     /// The window's position and size when not maximised: left, top, width, height in screen
@@ -1433,6 +1453,7 @@ impl Default for Settings {
             disk_bar_click: false,
             disk_view: DiskView::Ring,
             split_folder: None,
+            open_workspace: None,
             split_ratio: 0.5,
             sort_recipe: None,
             size: ListSize::Small,
@@ -1454,7 +1475,7 @@ impl Default for Settings {
             folded_headings: Vec::new(),
             sidebar_own_width: 0.0,
             favorites: Vec::new(),
-            tab_sets: Vec::new(),
+            workspaces: Vec::new(),
             folder_sizes: true,
             stay_running: true,
             tray_icon: true,
@@ -1568,7 +1589,7 @@ const CHOICES: &[&str] = &[
     "SidebarOwnWidth",
     // Home's Favorites (home.rs).
     "Favorites",
-    // Saved groups of tabs (app/forms.rs), and folder sizes (foldersize.rs).
+    // The workspaces (app/workspaces.rs), and folder sizes (foldersize.rs).
     "TabSets",
     "FolderSizes",
     // How Glint runs (life.rs).
@@ -1654,6 +1675,7 @@ impl Settings {
         self.tabs = d.tabs;
         self.active_tab = d.active_tab;
         self.split_folder = d.split_folder;
+        self.open_workspace = d.open_workspace;
         self.split_ratio = d.split_ratio;
         self.bounds = d.bounds;
         self.bounds_dpi = d.bounds_dpi;
@@ -1745,18 +1767,18 @@ impl Settings {
         }
         favorites.drain(..favorites.len().saturating_sub(MAX_PINS));
         self.favorites = favorites;
-        // Tab sets: each with a name and tabs, each name once (the newest kept), not too many.
-        let mut sets: Vec<TabSet> = Vec::new();
-        for mut set in self.tab_sets.drain(..).rev() {
+        // Workspaces: each with a name and tabs, each name once (the newest kept), not too many.
+        let mut sets: Vec<Workspace> = Vec::new();
+        for mut set in self.workspaces.drain(..).rev() {
             set.name = set.name.trim().to_string();
             if !set.name.is_empty() && !set.tabs.is_empty() && !sets.iter().any(|s| s.name.eq_ignore_ascii_case(&set.name)) {
                 sets.push(set);
             }
         }
         sets.reverse();
-        let extra = sets.len().saturating_sub(MAX_TAB_SETS);
+        let extra = sets.len().saturating_sub(MAX_WORKSPACES);
         sets.drain(..extra);
-        self.tab_sets = sets;
+        self.workspaces = sets;
         // A name only for a folder that is pinned, and only a name that says something.
         let pinned = &self.pinned;
         self.pin_names.retain(|path, name| !name.trim().is_empty() && pinned.iter().any(|p| same_path(p, path)));
@@ -1861,6 +1883,19 @@ pub fn dark_for(mode: ThemeMode) -> bool {
         ThemeMode::Light => false,
         ThemeMode::System => shell::windows_apps_dark().unwrap_or(true),
     }
+}
+
+/// The workspace still open at start: the one from last time, when its tabs come back too.
+pub fn workspace_at_start(s: &Settings) -> Option<String> {
+    let name = s.open_workspace.clone().filter(|_| s.startup == Startup::Restore)?;
+    s.workspaces.iter().any(|w| w.name == name).then_some(name)
+}
+
+/// Whether split view comes back at start: "Reopen split view" says so, or the workspace still open
+/// has one.
+pub fn split_at_start(s: &Settings) -> bool {
+    let open = workspace_at_start(s);
+    s.remember_split || s.workspaces.iter().any(|w| Some(&w.name) == open.as_ref() && w.split.is_some())
 }
 
 /// [`initial_tabs`] with the user folder (C:\Users\name) as "User folder": that's what the
@@ -2113,7 +2148,7 @@ fn merge(ours: &Settings, synced: Option<&Map<String, Value>>, disk: Option<Map<
     (out, extra)
 }
 
-/// Choices that are lists or maps both windows add to and take from (pins, tab sets...): merged item
+/// Choices that are lists or maps both windows add to and take from (pins, workspaces...): merged item
 /// by item, not taken whole.
 const LIST_CHOICES: &[&str] = &["Pinned", "PinNames", "HiddenPlaces", "FoldedHeadings", "Favorites", "TabSets", "FolderViews", "FolderIconSizes", "FolderGroups"];
 
@@ -2991,15 +3026,15 @@ mod tests {
         assert_eq!(out.pin_names.get("C:\\A").map(String::as_str), Some("Alpha"));
     }
 
-    /// A tab set saved in each window: both are kept.
+    /// A workspace saved in each window: both are kept.
     #[test]
-    fn tab_sets_saved_in_two_windows_are_both_kept() {
-        let set = |name: &str| TabSet { name: name.into(), tabs: vec![SavedTab { path: format!("C:\\{name}"), sort_column: 0, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new(), group: Default::default() }] };
+    fn workspaces_saved_in_two_windows_are_both_kept() {
+        let set = |name: &str| Workspace { name: name.into(), tabs: vec![SavedTab { path: format!("C:\\{name}"), sort_column: 0, sort_descending: false, view: None, pinned: false, back: Vec::new(), forward: Vec::new(), group: Default::default() }], ..Default::default() };
         let synced = choices_of(&Settings::default());
-        let ours = Settings { tab_sets: vec![set("Home")], ..Default::default() };
-        let disk = choices_of(&Settings { tab_sets: vec![set("Work")], ..Default::default() });
+        let ours = Settings { workspaces: vec![set("Home")], ..Default::default() };
+        let disk = choices_of(&Settings { workspaces: vec![set("Work")], ..Default::default() });
         let (out, _) = merge(&ours, Some(&synced), Some(disk), false);
-        assert_eq!(out.tab_sets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Home", "Work"]);
+        assert_eq!(out.workspaces.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Home", "Work"]);
     }
 
     #[test]
@@ -3179,16 +3214,16 @@ mod tests {
     }
 
     #[test]
-    fn tab_sets_read_from_a_hand_edited_file_are_tidied() {
-        let set = |name: &str, n: usize| TabSet { name: name.into(), tabs: (0..n).map(|i| saved(&format!("C:\\{i}"), false)).collect() };
-        let mut s = Settings { tab_sets: vec![set("A", 1), set(" ", 1), set("empty", 0), set("a ", 2), set("B", 1)], ..Default::default() };
+    fn workspaces_read_from_a_hand_edited_file_are_tidied() {
+        let set = |name: &str, n: usize| Workspace { name: name.into(), tabs: (0..n).map(|i| saved(&format!("C:\\{i}"), false)).collect(), ..Default::default() };
+        let mut s = Settings { workspaces: vec![set("A", 1), set(" ", 1), set("empty", 0), set("a ", 2), set("B", 1)], ..Default::default() };
         s.tidy();
         // No empty names, no empty sets, each name once (the later one wins, in capitals or not).
-        assert_eq!(s.tab_sets.iter().map(|t| (t.name.as_str(), t.tabs.len())).collect::<Vec<_>>(), [("a", 2), ("B", 1)]);
-        let mut many = Settings { tab_sets: (0..MAX_TAB_SETS + 10).map(|n| set(&format!("s{n}"), 1)).collect(), ..Default::default() };
+        assert_eq!(s.workspaces.iter().map(|t| (t.name.as_str(), t.tabs.len())).collect::<Vec<_>>(), [("a", 2), ("B", 1)]);
+        let mut many = Settings { workspaces: (0..MAX_WORKSPACES + 10).map(|n| set(&format!("s{n}"), 1)).collect(), ..Default::default() };
         many.tidy();
-        assert_eq!(many.tab_sets.len(), MAX_TAB_SETS);
-        assert_eq!(many.tab_sets.last().map(|t| t.name.as_str()), Some("s39"));
+        assert_eq!(many.workspaces.len(), MAX_WORKSPACES);
+        assert_eq!(many.workspaces.last().map(|t| t.name.as_str()), Some("s39"));
     }
 
     #[test]

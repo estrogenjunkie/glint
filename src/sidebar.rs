@@ -1,4 +1,5 @@
-//! The sidebar on the left: "Quick access" (Home, Desktop, Documents, Downloads, Pictures, Music and
+//! The sidebar on the left: a row that shows the open workspace and lists them all (app/workspaces.rs),
+//! then "Quick access" (Home, Desktop, Documents, Downloads, Pictures, Music and
 //! Videos), "Pinned" (folders you pinned), "This PC" (the drives, each with a thin red bar showing
 //! how full it is, and Network), "Cloud and Linux" (OneDrive, Ubuntu...: only on a PC that has them)
 //! and "Tags" (a row for each colour in use). The Recycle Bin and Settings sit below a thin line at
@@ -58,6 +59,7 @@ use crate::extraplaces;
 use crate::sideicons::{self, Glyph};
 use crate::tags::{self, Tag};
 use crate::theme::{size, Color, IconSet, SidebarStyle, Theme};
+use crate::workspaces;
 use crate::ui::{Anim, Command, Component, Ctx, DropTarget, Effect, Menu, MenuItem, MouseButton, MouseEvent, Point, Rect};
 
 /// A heading's height: the same as the file list's column titles, so "Quick access" and "Name"
@@ -122,8 +124,11 @@ pub const TIP_TIMER: usize = 14;
 /// The pinned folders' name box (text boxes 500-599 belong to the sidebar).
 const PIN_NAME_BOX: u16 = 500;
 
-/// The Recycle Bin's id among the places that can be hidden ("HiddenPlaces").
+/// The Recycle Bin's id among the places that can be hidden ("HiddenPlaces"), and the workspaces row's.
 const BIN_ID: &str = "recycle";
+const WORKSPACES_ID: &str = "workspaces";
+/// The dot on the workspaces row when the open one isn't as it was saved: how wide it is.
+const DOT: f32 = 6.0;
 
 const MENU_PLACE: u32 = 1;
 const PICK_OPEN: u32 = 1;
@@ -141,12 +146,16 @@ const PICK_REMOVE_PLACE: u32 = 12;
 const PICK_EMPTY_BIN: u32 = 13;
 const PICK_PIN_HERE: u32 = 14;
 const PICK_DISK_SPACE: u32 = 15;
+const PICK_HIDE_WORKSPACES: u32 = 16;
+const PICK_SHOW_WORKSPACES: u32 = 17;
 /// "Show in Quick access ›": this plus the place's number in `quick_places`.
 const PICK_SHOW_PLACE: u32 = 100;
 
 /// What a line of the sidebar is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Item {
+    /// The open workspace's name (or "Workspaces"), first of all: a click lists them.
+    Workspaces,
     /// "Quick access" (just a title).
     QuickHeading,
     /// One of the user's folders: an index into `Sidebar::known`.
@@ -448,9 +457,14 @@ impl Sidebar {
         };
         // A folded group is its heading alone. (With the headings hidden nothing could unfold it, so
         // everything shows.)
+        // The workspaces row, with panels in a small panel of its own.
+        let workspaces = !app.is_place_hidden(WORKSPACES_ID);
         let open = |heading: Item| self.headings == Headings::Hidden || !heading.heading().is_some_and(|(id, _)| app.is_heading_folded(id));
         let mut items = Vec::with_capacity(self.known.len() + app.settings.pinned.len() + app.drives.len() + 16);
-        push(&mut items, Item::QuickHeading, top, heading_h);
+        if workspaces {
+            push(&mut items, Item::Workspaces, if self.panels { top + PANEL_PAD } else { 0.0 }, row_h);
+        }
+        push(&mut items, Item::QuickHeading, if workspaces { between } else { top }, heading_h);
         if open(Item::QuickHeading) {
             let mut rows = self.quick_order(app);
             rows.retain(|&item| !app.is_place_hidden(&self.quick_id(item)));
@@ -526,6 +540,8 @@ impl Sidebar {
                 spans.push((placed.top, bottom));
             } else if let Some(span) = spans.last_mut() {
                 span.1 = bottom;
+            } else {
+                spans.push((placed.top - PANEL_PAD, bottom)); // (the workspaces row has no heading)
             }
         }
         spans
@@ -599,7 +615,7 @@ impl Sidebar {
     /// for a plain title or hint.
     fn path_of<'a>(&'a self, item: Item, app: &'a AppState) -> Option<&'a str> {
         match item {
-            Item::QuickHeading | Item::QuickHint | Item::PinnedHeading | Item::PinHint | Item::CloudHeading | Item::TagsHeading | Item::Settings => None,
+            Item::QuickHeading | Item::QuickHint | Item::PinnedHeading | Item::PinHint | Item::CloudHeading | Item::TagsHeading | Item::Settings | Item::Workspaces => None,
             Item::Known(i) if app.settings.home == HomePage::Page && self.known.get(i).is_some_and(|k| k.name == "Home") => Some(recent::LOCATION),
             Item::Known(i) => self.known.get(i).map(|k| k.path.as_str()),
             Item::Bin => Some(recycle::LOCATION),
@@ -974,7 +990,7 @@ impl Sidebar {
         // the simple icons: drawn with lines.
         let era_icons = theme.icons != IconSet::Windows;
         let lines = !era_icons && !theme.parts.windows_sidebar_icons();
-        if lines || matches!(item, Item::Settings | Item::Tagged(_)) || (!era_icons && is_linux(item, app)) {
+        if lines || matches!(item, Item::Settings | Item::Tagged(_) | Item::Workspaces) || (!era_icons && is_linux(item, app)) {
             let (glyph, wanted) = simple_icon(item, path, app, &self.known, theme);
             sideicons::draw(r, glyph, icon, self.readable(wanted, selected && !label_only && !links, theme));
         } else if era_icons {
@@ -1090,6 +1106,20 @@ impl Sidebar {
             }
             Item::Tagged(tag) => cut = put(r, tag.name(), Rect::new(text_x, row.y, text_w, row.h)),
             Item::Settings => cut = put(r, "Settings", Rect::new(text_x, row.y, text_w, row.h)),
+            Item::Workspaces => {
+                // The arrow that says there's a list, and before it the dot.
+                let mid = row.y + row.h / 2.0;
+                let mut right = text_x + text_w;
+                crate::home::chevron(r, Point::new(right - 4.0, mid), true, self.readable(theme.muted, false, theme));
+                right -= 16.0;
+                if app.workspace_changed() {
+                    let dot = Rect::new(r.snap(right - DOT), r.snap(mid - DOT / 2.0), DOT, DOT);
+                    r.fill_round_rect(dot, DOT / 2.0, self.readable(theme.accent, false, theme));
+                    right -= DOT + 6.0;
+                }
+                let name = app.settings.open_workspace.as_deref().filter(|_| app.open_workspace_index().is_some()).unwrap_or("Workspaces");
+                cut = put(r, name, Rect::new(text_x, row.y, (right - text_x).max(0.0), row.h));
+            }
             Item::QuickHeading | Item::QuickHint | Item::PinnedHeading | Item::PinHint | Item::PcHeading | Item::CloudHeading | Item::TagsHeading => {}
         }
         cut
@@ -1156,6 +1186,9 @@ impl Sidebar {
         if app.is_place_hidden(BIN_ID) {
             items.push(MenuItem::new(PICK_SHOW_PLACE + self.known.len() as u32, "Show Recycle Bin"));
         }
+        if app.is_place_hidden(WORKSPACES_ID) {
+            items.push(MenuItem::new(PICK_SHOW_WORKSPACES, "Show Workspaces"));
+        }
         items
     }
 
@@ -1206,6 +1239,15 @@ impl Sidebar {
             }
             Item::QuickHeading | Item::QuickHint | Item::Settings => items.extend(self.show_again_menu(app)),
             Item::CloudHeading | Item::TagsHeading => {}
+            Item::Workspaces => {
+                if let Some(n) = app.open_workspace_index() {
+                    items = workspaces::about(n);
+                    // (It's open already, its tabs too.)
+                    items.drain(..3);
+                    items.push(MenuItem::separator());
+                }
+                items.push(MenuItem::new(PICK_HIDE_WORKSPACES, "Hide from sidebar"));
+            }
             Item::Pin(i) => {
                 open(&mut items);
                 items.push(MenuItem::new(PICK_RENAME_PIN, "Rename"));
@@ -1669,6 +1711,16 @@ impl Component for Sidebar {
                 return self.fold(id, app);
             }
         }
+        // The workspaces drop down from their row.
+        if (e.button, item) == (MouseButton::Left, Item::Workspaces) {
+            let row = self.line_rect(item, self.top_of(&self.items[at]), self.items[at].h);
+            let mut items = workspaces::list(app);
+            if !items.is_empty() {
+                items.push(MenuItem::separator());
+            }
+            items.extend(workspaces::saving(app));
+            return Effect::Menu(Menu { tag: MENU_PLACE, at: Point::new(row.x + 4.0, row.bottom()), items, right_aligned: false });
+        }
         if (e.button, item) == (MouseButton::Left, Item::Settings) {
             return Effect::Command(Command::OpenSettings(None));
         }
@@ -1748,6 +1800,13 @@ impl Component for Sidebar {
     fn menu_pick(&mut self, ctx: &Ctx, tag: u32, item: u32, app: &mut AppState) -> Effect {
         if tag != MENU_PLACE {
             return Effect::None;
+        }
+        if let Some(effect) = workspaces::pick(item, MENU_PLACE, crate::popup::mouse(ctx)) {
+            return effect;
+        }
+        if matches!(item, PICK_HIDE_WORKSPACES | PICK_SHOW_WORKSPACES) {
+            app.set_place_hidden(WORKSPACES_ID, item == PICK_HIDE_WORKSPACES);
+            return Effect::Redraw;
         }
         let Some(MenuFor { item: line, path }) = self.menu_for.take() else { return Effect::None };
         // "Show in Quick access ›": the place picked comes back.
@@ -1837,7 +1896,7 @@ impl Component for Sidebar {
             Item::PinnedHeading | Item::PinHint => Some(DropTarget::Pin),
             Item::Bin => Some(DropTarget::RecycleBin),
             Item::Known(_) | Item::Pin(_) | Item::Drive(_) | Item::Extra(_) => Some(DropTarget::Folder(self.path_of(item, app)?.to_string())),
-            Item::QuickHeading | Item::QuickHint | Item::PcHeading | Item::CloudHeading | Item::TagsHeading | Item::Network | Item::Tagged(_) | Item::Settings => None,
+            Item::QuickHeading | Item::QuickHint | Item::PcHeading | Item::CloudHeading | Item::TagsHeading | Item::Network | Item::Tagged(_) | Item::Settings | Item::Workspaces => None,
         }
     }
 
@@ -1936,6 +1995,7 @@ fn simple_icon(item: Item, path: &str, app: &AppState, known: &[KnownFolder], th
         Item::Tagged(tag) => (Glyph::Tag, tag.color()),
         Item::Network => (Glyph::Network, theme.muted),
         Item::Settings => (Glyph::Gear, theme.muted),
+        Item::Workspaces => (Glyph::Workspaces, theme.accent),
         Item::Bin => (Glyph::Bin { full: recycle::seen_full() == Some(true) }, theme.muted),
         _ => (Glyph::Folder, theme.muted),
     }
@@ -2175,17 +2235,46 @@ mod tests {
     fn the_groups_come_in_their_order() {
         let (mut s, mut app, _) = sidebar(900.0);
         use Item::*;
-        assert_eq!(lines(&s), [QuickHeading, Known(0), Known(1), Known(2), PinnedHeading, Pin(0), Pin(1), PcHeading, Drive(0), Drive(1), Network, Bin, Settings]);
+        assert_eq!(lines(&s), [Workspaces, QuickHeading, Known(0), Known(1), Known(2), PinnedHeading, Pin(0), Pin(1), PcHeading, Drive(0), Drive(1), Network, Bin, Settings]);
         app.extras = vec![extraplaces::Extra { name: "OneDrive - Personal".into(), path: "C:\\Me\\OneDrive".into(), linux: false }, extraplaces::Extra { name: "Ubuntu".into(), path: "\\\\wsl.localhost\\Ubuntu".into(), linux: true }];
         app.tags.set(&["C:\\x".to_string()], Some(Tag::Blue));
         s.rebuild(&app);
-        assert_eq!(lines(&s)[10..], [Network, CloudHeading, Extra(0), Extra(1), TagsHeading, Tagged(Tag::Blue), Bin, Settings]);
+        assert_eq!(lines(&s)[11..], [Network, CloudHeading, Extra(0), Extra(1), TagsHeading, Tagged(Tag::Blue), Bin, Settings]);
         assert_eq!(s.path_of(Tagged(Tag::Blue), &app), Some("glint:tag:blue"));
         // The last tag gone, its heading goes too; so does Cloud and Linux.
         app.tags.set(&["C:\\x".to_string()], None);
         app.extras.clear();
         s.rebuild(&app);
-        assert_eq!(lines(&s).len(), 13);
+        assert_eq!(lines(&s).len(), 14);
+    }
+
+    /// The workspaces row: a click lists them, a right-click is about the open one, and it can be
+    /// hidden and shown again.
+    #[test]
+    fn the_workspaces_row_lists_them_and_can_be_hidden() {
+        let (mut s, mut app, ctx) = sidebar(900.0);
+        let labels = |e: Effect| match e {
+            Effect::Menu(m) => m.items.into_iter().filter(|i| !i.label.is_empty()).map(|i| i.label).collect::<Vec<_>>(),
+            _ => panic!("no menu"),
+        };
+        let left = at(&s, Item::Workspaces, 40.0);
+        let right = MouseEvent { button: MouseButton::Right, ..left };
+        assert_eq!(labels(s.mouse_down(&ctx, &left, &mut app)), ["Save tabs as a workspace\u{2026}"]);
+        assert_eq!(labels(s.mouse_down(&ctx, &right, &mut app)), ["Hide from sidebar"]);
+        let one = crate::settings::Workspace { name: "Work".into(), tabs: vec![crate::settings::SavedTab::from_path("C:\\")], ..Default::default() };
+        app.settings.workspaces.push(one);
+        app.settings.open_workspace = Some("Work".into());
+        assert_eq!(labels(s.mouse_down(&ctx, &left, &mut app)), ["Work\t1 tab", "Save tabs as a workspace\u{2026}"]);
+        assert_eq!(labels(s.mouse_down(&ctx, &right, &mut app)), ["Rename", "Remove", "Hide from sidebar"]);
+        assert_eq!(s.drop_target(left.pos, &app), None);
+
+        s.menu_pick(&ctx, MENU_PLACE, PICK_HIDE_WORKSPACES, &mut app);
+        s.rebuild(&app);
+        assert_eq!(lines(&s)[0], Item::QuickHeading);
+        assert_eq!(s.menu_items(Item::QuickHeading, None, &app).iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Show Workspaces"]);
+        s.menu_pick(&ctx, MENU_PLACE, PICK_SHOW_WORKSPACES, &mut app);
+        s.rebuild(&app);
+        assert_eq!(lines(&s)[0], Item::Workspaces);
     }
 
     #[test]

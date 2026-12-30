@@ -11,19 +11,19 @@
 //! window's message handler). A submenu copied this way belongs to Windows' menu too, so it is
 //! taken out of Glint's menu again (not destroyed) before Glint's menu is destroyed.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateDIBSection, DeleteObject, GetSysColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLOR_MENUTEXT, DIB_RGB_COLORS, HBITMAP, HGDIOBJ};
+use windows::Win32::Graphics::Gdi::{CreateDIBSection, DeleteObject, GetSysColor, ScreenToClient, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLOR_MENUTEXT, DIB_RGB_COLORS, HBITMAP, HGDIOBJ};
 use windows::Win32::Graphics::Imaging::{GUID_WICPixelFormat32bppPBGRA, WICBitmapInterpolationModeHighQualityCubic};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetMenuItemCount, GetMenuItemInfoW, InsertMenuItemW, RemoveMenu, SetMenuDefaultItem,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, EndMenu, GetCursorPos, GetMenuItemCount, GetSubMenu, GetMenuItemInfoW, InsertMenuItemW, RemoveMenu, SetMenuDefaultItem,
     SetMenuInfo, SetMenuItemInfoW, SystemParametersInfoW, TrackPopupMenuEx, HMENU, MENUINFO, MENUITEMINFOW, MENU_ITEM_STATE, MENU_ITEM_TYPE, MFS_DEFAULT, MFT_OWNERDRAW, MF_BYPOSITION,
     MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MIIM_BITMAP, MIIM_CHECKMARKS, MIIM_DATA, MIIM_FTYPE, MIIM_ID, MIIM_STATE,
-    MIIM_STRING, MIIM_SUBMENU, MIM_STYLE, MNS_CHECKORBMP, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN, WM_INITMENUPOPUP,
+    MIIM_STRING, MIIM_SUBMENU, MIM_STYLE, MNS_CHECKORBMP, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN, WM_INITMENUPOPUP, WM_MENURBUTTONUP,
 };
 
 use crate::folder::wide;
@@ -45,6 +45,9 @@ thread_local! {
     static HUNG: Cell<u64> = const { Cell::new(0) };
     /// Windows draws popup menus dark (frame.rs asked it to, and it can).
     static DARK: Cell<bool> = const { Cell::new(false) };
+    /// What a right-click picks in the menu on screen (see `right_clicks`), and what one picked.
+    static RIGHT_CLICKS: RefCell<Vec<(isize, u32, u32)>> = const { RefCell::new(Vec::new()) };
+    static RIGHT_CLICKED: Cell<u32> = const { Cell::new(0) };
 }
 
 /// What was picked.
@@ -85,7 +88,10 @@ fn high_contrast() -> bool {
 /// modal: this returns when it closes.
 pub fn show(owner: HWND, at: POINT, menu: &Menu, default_item: u32, built: Option<&Built>, whole: bool) -> Pick {
     let side = if menu.right_aligned { TPM_RIGHTALIGN } else { TPM_LEFTALIGN };
-    let flags = (TPM_RETURNCMD | TPM_RIGHTBUTTON | side | TPM_TOPALIGN).0;
+    // (Without TPM_RIGHTBUTTON Windows says which item was right-clicked instead of picking it: `forward`.)
+    let own_right_click = has_right_click(&menu.items);
+    let right = if own_right_click { Default::default() } else { TPM_RIGHTBUTTON };
+    let flags = (TPM_RETURNCMD | right | side | TPM_TOPALIGN).0;
     if let Some(b) = built.filter(|b| whole && b.hmenu != 0) {
         SHOWING.with(|s| s.set(b.session));
         // SAFETY: Windows' menu stays alive until the session is released, which only happens after
@@ -111,7 +117,13 @@ pub fn show(owner: HWND, at: POINT, menu: &Menu, default_item: u32, built: Optio
         add_dots(h, &menu.items, GetDpiForWindow(owner), &mut dots);
         add_icons(&icons, GetDpiForWindow(owner));
         SHOWING.with(|s| s.set(built.map_or(0, |b| b.session)));
-        let picked = TrackPopupMenuEx(h, flags, at.x, at.y, owner, None);
+        RIGHT_CLICKS.with(|r| *r.borrow_mut() = if own_right_click { right_clicks(h, &menu.items) } else { Vec::new() });
+        RIGHT_CLICKED.with(|r| r.set(0));
+        let mut picked = TrackPopupMenuEx(h, flags, at.x, at.y, owner, None);
+        RIGHT_CLICKS.with(|r| r.borrow_mut().clear());
+        if let id @ 1.. = RIGHT_CLICKED.with(|r| r.take()) {
+            picked.0 = id as i32;
+        }
         SHOWING.with(|s| s.set(0));
         if let Some(b) = built {
             log::line(&format!("shell menu {}: menu closed, picked {}", b.session, picked.0));
@@ -375,6 +387,9 @@ fn dot_pixels(color: Color, side: usize, scale: f32) -> Vec<u32> {
 /// in that app) could otherwise pass for one of Glint's - Delete, say - so it counts as no pick.
 fn to_pick(id: i32, ours: &[MenuItem]) -> Pick {
     fn has(items: &[MenuItem], id: u32) -> bool {
+        if items.iter().any(|i| i.right_click == id) {
+            return true;
+        }
         items.iter().any(|i| (i.submenu.is_empty() && !i.label.is_empty() && i.id == id) || has(&i.submenu, id))
     }
     match id.max(0) as u32 {
@@ -388,6 +403,16 @@ fn to_pick(id: i32, ours: &[MenuItem]) -> Pick {
 /// For the window's message handler, before anything else: while Windows' items are on screen,
 /// the menu messages they need go to their maker. Some(result) when it handled one.
 pub fn forward(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    if msg == WM_MENURBUTTONUP {
+        let (menu, pos) = (lparam.0, wparam.0 as u32);
+        let id = RIGHT_CLICKS.with(|r| r.borrow().iter().find(|c| (c.0, c.1) == (menu, pos)).map(|c| c.2))?;
+        RIGHT_CLICKED.with(|r| r.set(id));
+        // SAFETY: closes the menu this thread is showing.
+        unsafe {
+            let _ = EndMenu();
+        }
+        return Some(LRESULT(0));
+    }
     let session = SHOWING.with(|s| s.get());
     if session == 0 || !shellmenu::is_menu_message(msg, lparam) {
         return None;
@@ -418,6 +443,44 @@ pub fn forward(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
             None
         }
     }
+}
+
+/// Whether a menu or one of its side lists has an item with a right-click of its own.
+fn has_right_click(items: &[MenuItem]) -> bool {
+    items.iter().any(|i| i.right_click != 0 || has_right_click(&i.submenu))
+}
+
+/// What a right-click on each item of the menu built from `items` picks: (menu, place, id). An item
+/// with no right-click of its own is picked, as in every other menu.
+///
+/// # Safety
+/// `h` must be the menu `build` made from `items`, without Windows' items.
+unsafe fn right_clicks(h: HMENU, items: &[MenuItem]) -> Vec<(isize, u32, u32)> {
+    let mut all = Vec::new();
+    for (pos, item) in items.iter().enumerate() {
+        if !item.submenu.is_empty() {
+            // SAFETY: a live menu, as the caller promised.
+            let sub = unsafe { GetSubMenu(h, pos as i32) };
+            if !sub.is_invalid() {
+                // SAFETY: as above.
+                all.extend(unsafe { right_clicks(sub, &item.submenu) });
+            }
+        } else if !item.label.is_empty() && !item.disabled {
+            all.push((h.0 as isize, pos as u32, if item.right_click != 0 { item.right_click } else { item.id }));
+        }
+    }
+    all
+}
+
+/// Where the mouse is, in the window's DIPs.
+pub fn mouse(ctx: &crate::ui::Ctx) -> crate::ui::Point {
+    let mut p = POINT::default();
+    // SAFETY: plain query and conversion.
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+        let _ = ScreenToClient(ctx.hwnd, &mut p);
+    }
+    crate::ui::Point::new(p.x as f32 / ctx.scale, p.y as f32 / ctx.scale)
 }
 
 /// Builds a native menu from Glint's items, with Windows' (from `built`) at SHELL_SLOT. Submenus

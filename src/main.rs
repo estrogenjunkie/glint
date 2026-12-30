@@ -138,6 +138,7 @@ mod watch;
 mod window;
 mod winekey;
 mod winutil;
+mod workspaces;
 
 use std::time::{Duration, Instant};
 
@@ -287,7 +288,11 @@ fn main() {
     ));
 
     // Start reading the first folder now, while the window is being made.
-    let reopen_split = (main && loaded.remember_split).then(|| loaded.split_folder.clone()).flatten();
+    let restored = same_tabs.as_ref().unwrap_or(&loaded);
+    let reopen_split = (main && settings::split_at_start(restored)).then(|| loaded.split_folder.clone()).flatten();
+    let workspace = main.then(|| settings::workspace_at_start(restored)).flatten();
+    let mut loaded = loaded;
+    loaded.open_workspace = workspace;
     let mut app = app::AppState::new(loaded, &tabs, active, dark);
     keymap::remember(&app.settings.shortcuts);
     if let Some(folder) = reopen_split {

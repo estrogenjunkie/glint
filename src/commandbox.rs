@@ -175,13 +175,16 @@ pub fn actions(app: &AppState) -> Vec<Item> {
     if app.split.is_some() {
         v.push(Item::new("Switch pane", "F6", Run(Command::OtherPane)).guide(G::Tabs, "Moves to the other side of split view"));
     }
-    // Tab sets, as in a tab's right-click menu: save these tabs, open or remove a saved set.
-    v.push(Item::new("Save tabs as a set\u{2026}", "", Run(Command::SaveTabSet)).guide(G::Tabs, "Keeps these tabs, to open them all again later"));
-    for (n, set) in s.tab_sets.iter().enumerate() {
-        v.push(Item::new(&format!("Open tab set: {}", set.name), "", Run(Command::OpenTabSet(n))));
+    // Workspaces, as in the sidebar.
+    v.push(Item::new("Save tabs as a workspace\u{2026}", "", Run(Command::SaveWorkspace)).guide(G::Tabs, "Keeps these tabs, to open them all again later"));
+    if let Some(i) = app.open_workspace_index().filter(|_| app.workspace_changed()) {
+        v.push(Item::new(&format!("Save changes to workspace: {}", s.workspaces[i].name), "", Run(Command::SaveWorkspaceChanges)));
     }
-    for (n, set) in s.tab_sets.iter().enumerate() {
-        v.push(Item::new(&format!("Remove tab set: {}", set.name), "", Run(Command::DeleteTabSet(n))));
+    for (n, w) in s.workspaces.iter().enumerate() {
+        v.push(Item::new(&format!("Open workspace: {}", w.name), "", Run(Command::OpenWorkspace(n))));
+    }
+    for (n, w) in s.workspaces.iter().enumerate() {
+        v.push(Item::new(&format!("Remove workspace: {}", w.name), "", Run(Command::RemoveWorkspace(n))));
     }
     // The views, with their Ctrl+Shift+1 to 6.
     const VIEW_KEYS: [&str; 6] = ["Ctrl+Shift+1", "Ctrl+Shift+2", "Ctrl+Shift+3", "Ctrl+Shift+4", "Ctrl+Shift+5", "Ctrl+Shift+6"];
@@ -284,8 +287,8 @@ pub fn guide(all: &[Item]) -> Vec<Item> {
     if all.iter().any(|it| matches!(it.action, Action::Skin(_))) {
         v.push(Item::new("Skins", "", Action::Fill("skin ")).guide(Group::Glint, "Type skin to pick a different look"));
     }
-    if all.iter().any(|it| matches!(it.action, Action::Run(Command::OpenTabSet(_)))) {
-        v.push(Item::new("Tab sets", "", Action::Fill("tab set ")).guide(Group::Tabs, "Type tab set to open one you saved"));
+    if all.iter().any(|it| matches!(it.action, Action::Run(Command::OpenWorkspace(_)))) {
+        v.push(Item::new("Workspaces", "", Action::Fill("workspace ")).guide(Group::Tabs, "Type workspace to open one you saved"));
     }
     if all.iter().any(|it| matches!(it.action, Action::Run(Command::OpenSetting(..)))) {
         v.push(Item::new("Settings by name", "", Action::Fill("setting ")).guide(Group::Glint, "Type setting and a word to find a setting"));
@@ -308,7 +311,7 @@ pub fn looks_like_path(text: &str) -> bool {
 
 /// How well `name` matches what was typed: lower is better, None is no match. Every typed word
 /// must be found in the name (in any order; the start of a word counts most, and a whole word as
-/// much as the start of the name: "set" finds "Save tabs as a set" as well as "Settings"), or the
+/// much as the start of the name: "work" finds "Open workspace" as well as "Work folder"), or the
 /// typed letters must be the first letters of the name's words ("sv" for Split view).
 pub fn score(name: &str, query: &str) -> Option<u32> {
     let q = query.trim().to_lowercase();
@@ -330,7 +333,7 @@ pub fn score(name: &str, query: &str) -> Option<u32> {
         } else if n.contains(part) {
             3
         } else if part.len() > 3 && part.strip_suffix('s').is_some_and(|one| words.contains(&one)) {
-            // One typed in the plural ("tab sets" for "Save tabs as a set").
+            // One typed in the plural ("workspaces" for "Save tabs as a workspace").
             1
         } else {
             by_words = None;
@@ -989,39 +992,31 @@ mod tests {
         assert!(rows_for(&all, "setting light").iter().any(|r| r.name == "Setting: Light/dark mode"));
     }
 
-    /// Saving the tabs as a set, and each saved set (to open or remove), are found by "tab set",
-    /// "set" or the set's name, as in a tab's right-click menu.
+    /// Saving the tabs as a workspace, and each workspace, are found by "workspace" or its name.
     #[test]
-    fn tab_sets_are_found() {
-        use crate::settings::{Settings, TabSet};
-        let set = |name: &str| TabSet { name: name.into(), tabs: Vec::new() };
+    fn workspaces_are_found() {
+        use crate::settings::{SavedTab, Settings, Workspace};
+        let one = |name: &str| Workspace { name: name.into(), tabs: vec![SavedTab::from_path("C:\\b")], ..Default::default() };
         let none = AppState::for_tests(Settings::default());
         let all = actions(&none);
-        for typed in ["tab set", "set", "Tab Sets", "save tabs", "sets", "  TAB   set "] {
+        for typed in ["workspace", "Workspaces", "save tabs", "  save   workspace "] {
             let rows = rows_for(&all, typed);
-            assert!(rows.iter().any(|r| r.action == Action::Run(Command::SaveTabSet)), "{typed}: {:?}", names(&rows));
+            assert!(rows.iter().any(|r| r.action == Action::Run(Command::SaveWorkspace)), "{typed}: {:?}", names(&rows));
         }
-        assert!(!all.iter().any(|r| matches!(r.action, Action::Run(Command::OpenTabSet(_)))), "no sets, nothing to open");
-        assert!(!guide(&all).iter().any(|r| r.name == "Tab sets"));
-        // Two sets, one with an odd name.
-        let app = AppState::for_tests(Settings { tab_sets: vec![set("Work"), set("Photos & 2024 \u{2014} trip")], ..Default::default() });
+        assert!(!all.iter().any(|r| matches!(r.action, Action::Run(Command::OpenWorkspace(_)))), "nothing to open");
+        assert!(!guide(&all).iter().any(|r| r.name == "Workspaces"));
+        // Two, one with an odd name; the first is open, and changed.
+        let app = AppState::for_tests(Settings { workspaces: vec![one("Office"), one("Photos & 2024 \u{2014} trip")], open_workspace: Some("Office".into()), ..Default::default() });
         let all = actions(&app);
-        let rows = rows_for(&all, "tab set");
-        for want in [Command::SaveTabSet, Command::OpenTabSet(0), Command::OpenTabSet(1), Command::DeleteTabSet(0), Command::DeleteTabSet(1)] {
+        let rows = rows_for(&all, "workspace");
+        for want in [Command::SaveWorkspace, Command::SaveWorkspaceChanges, Command::OpenWorkspace(0), Command::OpenWorkspace(1), Command::RemoveWorkspace(0), Command::RemoveWorkspace(1)] {
             assert!(rows.iter().any(|r| r.action == Action::Run(want.clone())), "{want:?}: {:?}", names(&rows));
         }
-        let rows = rows_for(&all, "set");
-        assert_eq!(rows[0].action, Action::Run(Command::SaveTabSet), "{:?}", names(&rows));
-        assert_eq!(rows[1].action, Action::Run(Command::OpenTabSet(0)), "{:?}", names(&rows));
-        assert_eq!(rows_for(&all, "work")[0].action, Action::Run(Command::OpenTabSet(0)));
-        assert_eq!(rows_for(&all, "open trip")[0].action, Action::Run(Command::OpenTabSet(1)));
-        assert_eq!(rows_for(&all, "remove work")[0].action, Action::Run(Command::DeleteTabSet(0)));
+        assert_eq!(rows_for(&all, "open trip")[0].action, Action::Run(Command::OpenWorkspace(1)));
+        assert_eq!(rows_for(&all, "remove office")[0].action, Action::Run(Command::RemoveWorkspace(0)));
         // Settings still come first for what starts their name.
         assert_eq!(rows_for(&all, "settings")[0].name, "Settings");
-        assert_eq!(rows_for(&all, "setting light")[0].name, "Setting: Light/dark mode");
-        // The guide tells how to find them.
-        assert!(guide(&all).iter().any(|r| r.name == "Tab sets" && r.group == Group::Tabs && r.action == Action::Fill("tab set ")));
-        assert!(guide(&all).iter().any(|r| r.action == Action::Run(Command::SaveTabSet)));
+        assert!(guide(&all).iter().any(|r| r.name == "Workspaces" && r.group == Group::Tabs && r.action == Action::Fill("workspace ")));
     }
 
     #[test]

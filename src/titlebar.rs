@@ -27,6 +27,7 @@ use crate::render::{Renderer, TextStyle};
 use crate::retro;
 use crate::parts::{Shown, P};
 use crate::theme::{size, CaptionStyle, Color, Era, Paint, TabStyle, Theme};
+use crate::workspaces;
 use crate::ui::{Command, Component, Ctx, DropTarget, Effect, Hit, Menu, MenuItem, MouseButton, MouseEvent, Point, Rect};
 
 /// The tabs' text size: the standard one and the skin's tab-text-size.
@@ -69,10 +70,6 @@ const PICK_CLOSE: u32 = 2;
 const PICK_CLOSE_OTHERS: u32 = 3;
 const PICK_REOPEN: u32 = 4;
 const PICK_PIN: u32 = 5;
-const PICK_SAVE_SET: u32 = 6;
-/// "Tab sets ›": open set n (PICK_OPEN_SET + n), or remove it (PICK_REMOVE_SET + n).
-const PICK_OPEN_SET: u32 = 100;
-const PICK_REMOVE_SET: u32 = 200;
 
 /// One clickable thing in the title bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -443,25 +440,14 @@ impl TitleBar {
         // "Close tab" on the last tab closes the window (window.rs); there are no others to close.
         let one = app.tabs.len() <= 1;
         let pinned = app.tabs.get(i).is_some_and(|t| t.pinned);
-        // Saved sets: each opens with a click; "Remove" lists them again to forget one.
-        let sets = &app.settings.tab_sets;
-        let name = |s: &crate::settings::TabSet| s.name.replace('&', "&&");
-        let mut set_items: Vec<MenuItem> = sets.iter().enumerate().take(99).map(|(n, s)| MenuItem::new(PICK_OPEN_SET + n as u32, &name(s))).collect();
-        if !sets.is_empty() {
-            set_items.push(MenuItem::separator());
-            set_items.push(MenuItem::submenu(
-                "Remove a set",
-                sets.iter().enumerate().take(99).map(|(n, s)| MenuItem::new(PICK_REMOVE_SET + n as u32, &name(s))).collect(),
-            ));
-        }
         let mut items = vec![
             MenuItem::new(PICK_PIN, if pinned { "Unpin tab" } else { "Pin tab" }),
             MenuItem::new(PICK_DUPLICATE, "Duplicate tab"),
             MenuItem::separator(),
-            MenuItem::new(PICK_SAVE_SET, "Save tabs as a set\u{2026}"),
         ];
-        if !sets.is_empty() {
-            items.push(MenuItem::submenu("Tab sets", set_items));
+        items.extend(workspaces::saving(app));
+        if !app.settings.workspaces.is_empty() {
+            items.push(MenuItem::submenu("Workspaces", workspaces::list(app)));
         }
         items.extend([
             MenuItem::separator(),
@@ -1023,15 +1009,15 @@ impl Component for TitleBar {
         }
     }
 
-    fn menu_pick(&mut self, _ctx: &Ctx, tag: u32, item: u32, app: &mut AppState) -> Effect {
+    fn menu_pick(&mut self, ctx: &Ctx, tag: u32, item: u32, app: &mut AppState) -> Effect {
         if tag != MENU_TAB {
             return Effect::None;
         }
+        if let Some(effect) = workspaces::pick(item, MENU_TAB, crate::popup::mouse(ctx)) {
+            return effect;
+        }
         let Some(i) = self.menu_tab.take().and_then(|id| app.tabs.iter().position(|t| t.id == id)) else { return Effect::None };
         match item {
-            PICK_SAVE_SET => Effect::Command(Command::SaveTabSet),
-            n if (PICK_OPEN_SET..PICK_REMOVE_SET).contains(&n) => Effect::Command(Command::OpenTabSet((n - PICK_OPEN_SET) as usize)),
-            n if (PICK_REMOVE_SET..PICK_REMOVE_SET + 100).contains(&n) => Effect::Command(Command::DeleteTabSet((n - PICK_REMOVE_SET) as usize)),
             PICK_DUPLICATE => Effect::Command(Command::DuplicateTab(i)),
             // The menu's "Close tab" closes a pinned tab too (it's the way to close one).
             PICK_CLOSE => Effect::Command(Command::ForceCloseTab(i)),

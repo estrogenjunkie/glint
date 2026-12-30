@@ -45,7 +45,7 @@
     <td width="50%" valign="top">
       <h4>Navigation</h4>
       <ul>
-        <li><b>Tabs</b>, with pinned tabs and saved tab sets</li>
+        <li><b>Tabs</b>, with pinned tabs and workspaces</li>
         <li><b>Split view</b> for two folders side by side</li>
         <li><b>Sidebar</b> with Quick access, pinned folders and drives</li>
         <li><b>Path bar</b> you can click or type into</li>

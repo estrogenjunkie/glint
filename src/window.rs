@@ -3910,8 +3910,10 @@ fn stays_on_settings(cmd: &Command) -> bool {
             | Command::CloseOtherTabs(_)
             | Command::TogglePinTab(_)
             | Command::MoveTab(..)
-            | Command::SaveTabSet
-            | Command::DeleteTabSet(_)
+            | Command::SaveWorkspace
+            | Command::SaveWorkspaceChanges
+            | Command::RenameWorkspace(_)
+            | Command::RemoveWorkspace(_)
     )
 }
 

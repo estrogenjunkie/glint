@@ -58,6 +58,7 @@ All code is in `src/`.
 | `pathbar.rs` | The clickable path, plus the shared box shapes (slanted, straight, rounded). |
 | `sidebar.rs` | Quick access, Pinned, This PC (drives with usage bars, Network), Cloud and Linux, Tags, and the Recycle Bin and Settings at the bottom; folding, menus and drop targets. |
 | `eject.rs` | The sidebar's eject button: which drives can be taken out, and asking Windows to let go of one. |
+| `workspaces.rs` | The menus about workspaces, for the sidebar's row and a tab's right-click menu. |
 | `sideicons.rs` | The sidebar's simple one-colour icons, drawn with lines. |
 | `home.rs` | Home's page, laid out like File Explorer's: Quick access tiles, then Recent and Favorites. |
 | `recent.rs` | Home's items: your folders, pinned folders, files opened lately, and favorites. |
@@ -87,7 +88,8 @@ All code is in `src/`.
 | `app/tree.rs` | The tree view: open folders in a tab, their items, their watches, switching views. |
 | `app/skins.rs` | Using a skin: picking one, light and dark versions, applying changes. |
 | `app/split.rs` | Split view: two folders side by side, and Open, Copy and Move to the other side. |
-| `app/forms.rs` | What the form box asks for: saving tabs as a set, and renaming many files at once. |
+| `app/forms.rs` | What the form box asks for: naming a workspace, and renaming many files at once. |
+| `app/workspaces.rs` | Workspaces: opening, saving, renaming and removing them, and undoing that. |
 | `folder.rs` | The disk: reading folders, drives, sorting, the filter's rules, formatting sizes and dates, path helpers. |
 | `lastseen.rs` | What a network folder held the last time it was read, for when the server is off or slow. |
 | `search.rs` | Searching subfolders for the filter text on a thread of its own. |
