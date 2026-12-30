@@ -175,6 +175,6 @@ Glint is free for everyone, at home and at work, and will stay free, under the [
 
 If you send in code, it stays yours. Tamara may use it in Glint without paying you, and promises that Glint stays free for everyone to use, change and share.
 
-Older versions keep the license they came with. Parts from other projects keep [their own licenses](LICENSE-OTHERS).
+Older versions keep the license they came with. Parts from other projects keep [their own licenses](res/licenses).
 
 Glint is not affiliated with AMD or NVIDIA. The AMD Radeon and NVIDIA skins are inspired by their designs.

@@ -1,4 +1,4 @@
-//! Line icons from Lucide (lucide.dev, ISC license: see LICENSE-LUCIDE), as lines on their own
+//! Line icons from Lucide (lucide.dev, ISC license: see res/licenses/lucide-icons.txt), as lines on their own
 //! 24 x 24 grid: curves are cut into short straight pieces, close enough that no one sees it. Used by
 //! the sidebar (sideicons.rs), the right-click menus (menuicons.rs), Settings and the toolbar.
 #![cfg_attr(rustfmt, rustfmt_skip)]

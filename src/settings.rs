@@ -651,7 +651,7 @@ fn clear_files(dir: &Path) {
 
 /// Glint's own license and those of the parts made by others. They're in glint.exe, so they come
 /// with every copy of it.
-const LICENSES: &str = concat!(include_str!("../LICENSE"), "\n\n", include_str!("../LICENSE-OTHERS"), "\n\n", include_str!("../LICENSE-LUCIDE"));
+const LICENSES: &str = concat!(include_str!("../LICENSE"), "\n\n", include_str!("../res/licenses/other-projects.txt"), "\n\n", include_str!("../res/licenses/lucide-icons.txt"));
 
 /// Writes the licenses to a text file in the cache folder `cache` (Settings > About > Licenses) and
 /// says where. None when it can't be written. Touches the disk: call it on a background thread.

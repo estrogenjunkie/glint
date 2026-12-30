@@ -149,7 +149,7 @@ Outside `src/`:
 - `build.rs` bakes `res/glint.rc` (icons, manifest, version info) into the exe, with rc.exe (MSVC)
   or windres (MinGW). The version is written only in `Cargo.toml`: `res/glint.rc` and
   `res/glint.manifest` are templates that `build.rs` fills in.
-- `res/` holds the icon, the manifest, the logo (`res/logo/README.md` says how to rebuild it) and the
+- `res/` holds the icon, the manifest, the licenses of parts from other projects, the logo (`res/logo/README.md` says how to rebuild it) and the
   README's screenshots.
 - `skins/` holds the built-in skins, baked into the exe.
 - To build on Linux for Windows, install mingw-w64, then run `rustup target add x86_64-pc-windows-gnu`
