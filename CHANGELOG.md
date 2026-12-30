@@ -1,5 +1,9 @@
 # Changelog
 
+## 26.12.11 · 30/12/2026 09:23
+
+- Added an eject button for USB drives and discs in the sidebar
+
 ## 26.12.10 · 27/12/2026 08:33
 
 - Added a warning when closing Glint while copying files.
