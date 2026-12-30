@@ -132,6 +132,9 @@ const EDGE_GRAB: f32 = 5.0;
 /// The timer that saves the settings a moment after something worth remembering changed (a tab,
 /// a choice, the window's place), so a burst of changes is one write.
 const SAVE_TIMER: usize = 4;
+/// The timer that looks again for workspaces another window saved: a menu was open the last time.
+const WORKSPACES_TIMER: usize = 7;
+const WORKSPACES_AGAIN_MS: u32 = 300;
 /// The timer that paints the next frame of a wallpaper that is an animated GIF (wallgif.rs).
 const WALL_TIMER: usize = 5;
 /// The timer that sorts and groups the lists again just after midnight ("Today" moves on).
@@ -690,7 +693,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return LRESULT(0);
     }
     if ptr.is_null() || busy() {
-        if !ptr.is_null() && (msg == WM_CLOSE || msg == WM_APP_LIFE || (msg == WM_SYSCOMMAND && (wparam.0 & 0xFFF0) == SC_CLOSE as usize)) {
+        if !ptr.is_null() && (msg == WM_CLOSE || msg == WM_APP_LIFE || msg == settings::WM_APP_WORKSPACES || msg == settings::workspaces_message() || (msg == WM_SYSCOMMAND && (wparam.0 & 0xFFF0) == SC_CLOSE as usize)) {
             // Closing (which may only hide the window) and requests from the door are decided by
             // the state: posted again once the message being handled is done (see below).
             MISSED.with(|m| m.borrow_mut().push((msg, wparam.0, lparam.0)));
@@ -2255,6 +2258,14 @@ impl Window {
         if let Some(s) = self.settings_win.as_mut() {
             s.watch(&self.app.settings);
         }
+        // Workspaces are written at once: other Glint windows show them too.
+        if self.saving && self.app.settings.workspaces != self.last_saved.workspaces {
+            // SAFETY: stops our own timer (fine if it isn't running).
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), SAVE_TIMER);
+            }
+            self.save_soon_done();
+        }
         if self.saving && !self.save_pending {
             // Comparing means copying all the settings: with input coming fast (a held key, the
             // wheel), it's left to the save timer, which compares once when it's due.
@@ -2270,6 +2281,27 @@ impl Window {
                 }
                 self.save_pending = true;
             }
+        }
+    }
+
+    /// Whether something on screen lists the workspaces by their place, so none may come or go now.
+    fn lists_workspaces(&self) -> bool {
+        popup::is_open() || self.palette.is_open()
+    }
+
+    /// Looks whether another Glint window changed the workspaces - a little later while they're listed
+    /// on screen.
+    fn look_for_workspaces(&mut self) {
+        if !self.saving {
+            return;
+        }
+        if self.lists_workspaces() {
+            // SAFETY: a timer on our own window.
+            unsafe {
+                SetTimer(Some(self.hwnd), WORKSPACES_TIMER, WORKSPACES_AGAIN_MS, None);
+            }
+        } else {
+            settings::look_for_workspaces(self.hwnd);
         }
     }
 
@@ -3305,6 +3337,8 @@ impl Window {
                 if self.active {
                     // Colour tags another Glint window changed meanwhile (tags.rs).
                     self.app.tags_refresh();
+                    // The same for workspaces.
+                    self.look_for_workspaces();
                 }
                 self.invalidate();
                 // SAFETY: focus queries and changes on our own windows.
@@ -3336,6 +3370,27 @@ impl Window {
                 }
                 self.follow_sort();
                 None
+            }
+            // Another Glint window saved, changed or removed a workspace: the list here follows.
+            _ if msg != 0 && msg == settings::workspaces_message() => {
+                self.look_for_workspaces();
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wparam.0 == WORKSPACES_TIMER => {
+                // SAFETY: stops our own timer.
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), WORKSPACES_TIMER);
+                }
+                self.look_for_workspaces();
+                Some(LRESULT(0))
+            }
+            settings::WM_APP_WORKSPACES => {
+                if self.lists_workspaces() {
+                    self.look_for_workspaces();
+                } else if settings::found_workspaces().is_some_and(|f| self.app.take_workspaces(&f)) {
+                    self.invalidate();
+                }
+                Some(LRESULT(0))
             }
             WM_TIMER if wparam.0 == SAVE_TIMER => {
                 // SAFETY: stops our own timer.

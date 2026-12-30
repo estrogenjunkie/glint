@@ -48,6 +48,8 @@ thread_local! {
     /// What a right-click picks in the menu on screen (see `right_clicks`), and what one picked.
     static RIGHT_CLICKS: RefCell<Vec<(isize, u32, u32)>> = const { RefCell::new(Vec::new()) };
     static RIGHT_CLICKED: Cell<u32> = const { Cell::new(0) };
+    /// A menu is on screen.
+    static OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What was picked.
@@ -83,10 +85,23 @@ fn high_contrast() -> bool {
     asked.is_ok() && now.dwFlags.0 & HCF_HIGHCONTRASTON.0 != 0
 }
 
+/// Whether a menu is on screen (its items stand for things by their place in a list, so the list
+/// has to stay as it is).
+pub fn is_open() -> bool {
+    OPEN.with(|o| o.get())
+}
+
 /// Shows a files menu at `at` (screen pixels) and returns the pick. With `built`, Windows' items
 /// are merged in at SHELL_SLOT - or, with `whole`, Windows' menu is shown on its own. The menu is
 /// modal: this returns when it closes.
 pub fn show(owner: HWND, at: POINT, menu: &Menu, default_item: u32, built: Option<&Built>, whole: bool) -> Pick {
+    OPEN.with(|o| o.set(true));
+    let pick = show_now(owner, at, menu, default_item, built, whole);
+    OPEN.with(|o| o.set(false));
+    pick
+}
+
+fn show_now(owner: HWND, at: POINT, menu: &Menu, default_item: u32, built: Option<&Built>, whole: bool) -> Pick {
     let side = if menu.right_aligned { TPM_RIGHTALIGN } else { TPM_LEFTALIGN };
     // (Without TPM_RIGHTBUTTON Windows says which item was right-clicked instead of picking it: `forward`.)
     let own_right_click = has_right_click(&menu.items);

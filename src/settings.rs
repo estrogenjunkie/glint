@@ -25,6 +25,7 @@
 //!   close wins), but a choice changed in one (Show hidden files, say) is not
 //!   undone by the other: when writing, a choice this window didn't change is taken from the file,
 //!   and lists both change (pinned folders, workspaces...) are merged item by item.
+//!   Workspaces changed in one window show in the others at once (`look_for_workspaces`).
 //!   Values this version of Glint doesn't know (from a newer version) are kept as they are.
 //! - An extra window (Ctrl+N, life.rs) writes only choices: the tabs and the window's place in the
 //!   file stay the main window's (`set_extra_window`).
@@ -34,12 +35,15 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::channel;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use windows::core::w;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_RoamingAppData};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, RegisterWindowMessageW, HWND_BROADCAST, WM_APP};
 
 use crate::fileops::same_path;
 use crate::folder::SortKey;
@@ -2177,6 +2181,79 @@ fn combine(ours: &Value, base: &Value, disk: &Value) -> Option<Value> {
     }
 }
 
+/// The workspaces' name in the file.
+const WORKSPACES_KEY: &str = "TabSets";
+/// Posted to the window when `look_for_workspaces` found something.
+pub const WM_APP_WORKSPACES: u32 = WM_APP + 44;
+/// What it found, until the window takes it.
+static FOUND: Mutex<Option<FoundWorkspaces>> = Mutex::new(None);
+
+/// The workspaces in the file, and as this window last read or wrote them.
+pub struct FoundWorkspaces {
+    base: Value,
+    disk: Value,
+}
+
+/// The message every Glint window gets when one of them saved other workspaces than the file had.
+pub fn workspaces_message() -> u32 {
+    static MESSAGE: OnceLock<u32> = OnceLock::new();
+    // SAFETY: a plain call with a constant text.
+    *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("Glint.WorkspacesSaved")) })
+}
+
+fn tell_the_others() {
+    let message = workspaces_message();
+    if message != 0 {
+        // SAFETY: a posted message without pointers; only Glint knows it.
+        unsafe {
+            let _ = PostMessageW(Some(HWND_BROADCAST), message, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Reads the file's workspaces in the background; `window` gets WM_APP_WORKSPACES when they aren't as
+/// this window knows them (another Glint window saved, changed or removed one).
+pub fn look_for_workspaces(window: HWND) {
+    let window = window.0 as isize;
+    shell::background("look for workspaces", move || {
+        let found = {
+            let w = writer();
+            let Ok(Some(mut file)) = read_disk(&file_path()) else { return };
+            let Some(disk) = file.remove(WORKSPACES_KEY) else { return };
+            let base = w.synced.as_ref().and_then(|s| s.get(WORKSPACES_KEY).cloned()).unwrap_or_else(|| Value::Array(Vec::new()));
+            FoundWorkspaces { base, disk }
+        };
+        if found.base == found.disk {
+            return;
+        }
+        *FOUND.lock().unwrap_or_else(PoisonError::into_inner) = Some(found);
+        // SAFETY: a posted message without pointers (it goes nowhere if the window is gone).
+        unsafe {
+            let _ = PostMessageW(Some(HWND(window as *mut _)), WM_APP_WORKSPACES, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+/// What `look_for_workspaces` found, once.
+pub fn found_workspaces() -> Option<FoundWorkspaces> {
+    FOUND.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
+
+#[cfg(test)]
+pub fn found_for_tests(base: &[Workspace], disk: &[Workspace]) -> FoundWorkspaces {
+    let value = |w: &[Workspace]| serde_json::to_value(w).unwrap_or_default();
+    FoundWorkspaces { base: value(base), disk: value(disk) }
+}
+
+/// `ours` with what the other windows changed; None when that's nothing.
+pub fn with_found(ours: &[Workspace], found: &FoundWorkspaces) -> Option<Vec<Workspace>> {
+    let mine = serde_json::to_value(ours).ok()?;
+    let all = if mine == found.base { found.disk.clone() } else { combine(&mine, &found.base, &found.disk)? };
+    let mut s = Settings { workspaces: serde_json::from_value(all).ok()?, ..Default::default() };
+    s.tidy();
+    (s.workspaces != ours).then_some(s.workspaces)
+}
+
 /// The settings with values from a newer Glint after them, as they're written.
 #[derive(Serialize)]
 struct WithExtras<'a> {
@@ -2250,6 +2327,9 @@ fn write_in_order(s: &Settings, number: u64) -> bool {
     // Saved where the files are now (another Glint window may have moved them: Portable).
     follow_move();
     let path = file_path();
+    // One window at a time from here on: two that read the file at the same moment would each write it
+    // without what the other just added.
+    let _lock = crate::tags::Lock::named(w!("Local\\Glint.Settings"));
     let disk = match read_disk(&path) {
         Ok(disk) => disk,
         Err(e) => {
@@ -2263,6 +2343,7 @@ fn write_in_order(s: &Settings, number: u64) -> bool {
             return false;
         }
     };
+    let before = disk.as_ref().and_then(|d| d.get(WORKSPACES_KEY).cloned());
     let (merged, extra) = merge(s, w.synced.as_ref(), disk, is_extra_window());
     let text = serde_json::to_string_pretty(&WithExtras { settings: &merged, extra: &extra }).unwrap_or_else(|_| s.to_json());
     match write_atomically(&path, &text) {
@@ -2270,6 +2351,9 @@ fn write_in_order(s: &Settings, number: u64) -> bool {
             w.written = number;
             WRITTEN.store(number, Ordering::SeqCst);
             w.synced = Some(choices_of(s));
+            if serde_json::to_value(&merged.workspaces).ok() != before {
+                tell_the_others();
+            }
             if w.last_problem.take().is_some() {
                 log::error(&format!("The settings could be saved again ({}).", path.display()));
             }
@@ -3035,6 +3119,27 @@ mod tests {
         let disk = choices_of(&Settings { workspaces: vec![set("Work")], ..Default::default() });
         let (out, _) = merge(&ours, Some(&synced), Some(disk), false);
         assert_eq!(out.workspaces.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Home", "Work"]);
+    }
+
+    /// What another window did to the workspaces shows here, and what this one did stays.
+    #[test]
+    fn workspaces_changed_in_another_window_are_found() {
+        let set = |name: &str, folder: &str| Workspace { name: name.into(), tabs: vec![SavedTab::from_path(folder)], ..Default::default() };
+        let found = found_for_tests;
+        let (a, b, c) = (set("A", "C:\\a"), set("B", "C:\\b"), set("C", "C:\\c"));
+        let of = |s: &[&Workspace]| s.iter().map(|w| (*w).clone()).collect::<Vec<_>>();
+        // Added, removed, changed and put in another order there.
+        assert_eq!(with_found(&of(&[&a]), &found(&of(&[&a]), &of(&[&a, &b]))), Some(of(&[&a, &b])));
+        assert_eq!(with_found(&of(&[&a, &b]), &found(&of(&[&a, &b]), &of(&[&b]))), Some(of(&[&b])));
+        assert_eq!(with_found(&of(&[&a]), &found(&of(&[&a]), &[])), Some(vec![]));
+        let changed = set("A", "C:\\other");
+        assert_eq!(with_found(&of(&[&a, &b]), &found(&of(&[&a, &b]), &of(&[&changed, &b]))), Some(of(&[&changed, &b])));
+        // Changes here that aren't written yet stay.
+        assert_eq!(with_found(&of(&[&a, &c]), &found(&of(&[&a]), &of(&[&a, &b]))), Some(of(&[&a, &c, &b])));
+        assert_eq!(with_found(&[], &found(&of(&[&a]), &of(&[&a, &b]))), Some(of(&[&b])), "A was removed here");
+        // Seen already, or nothing that makes sense: as it is.
+        assert_eq!(with_found(&of(&[&a, &b]), &found(&of(&[&a]), &of(&[&a, &b]))), None);
+        assert_eq!(with_found(&of(&[&a]), &FoundWorkspaces { base: serde_json::to_value(of(&[&a])).unwrap(), disk: Value::from("?") }), None);
     }
 
     #[test]

@@ -25,7 +25,10 @@ const NAME_MAX: usize = 48;
 pub fn list(app: &AppState) -> Vec<MenuItem> {
     let open = app.open_workspace_index();
     let item = |(n, w): (usize, &Workspace)| {
-        let tabs = if w.tabs.len() == 1 { "1 tab".to_string() } else { format!("{} tabs", w.tabs.len()) };
+        let tabs = match app.tabs_to_open(w).len() {
+            1 => "1 tab".to_string(),
+            n => format!("{n} tabs"),
+        };
         MenuItem::new(OPEN + n as u32, &format!("{}\t{tabs}", label(&w.name))).checked(open == Some(n)).right_click(MORE + n as u32)
     };
     app.settings.workspaces.iter().enumerate().map(item).collect()
@@ -91,6 +94,17 @@ mod tests {
         assert_eq!(saving(&a).len(), 1, "nothing changed");
         a.tabs[0].path = "C:\\elsewhere".into();
         assert_eq!(saving(&a)[0].label, "Save changes to R&&D");
+    }
+
+    /// The count is what opening it opens: not a tab that's pinned here already.
+    #[test]
+    fn a_tab_that_is_pinned_already_is_not_counted() {
+        let mut a = app(&["Old"]);
+        a.settings.workspaces[0].tabs.push(SavedTab { pinned: true, ..SavedTab::from_path("D:\\pinned") });
+        assert_eq!(list(&a)[0].label, "Old\t2 tabs");
+        a.tabs[0].path = "D:\\pinned".into();
+        a.tabs[0].pinned = true;
+        assert_eq!(list(&a)[0].label, "Old\t1 tab");
     }
 
     #[test]

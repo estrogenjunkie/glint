@@ -10,7 +10,7 @@
 //! aren't as saved, the row shows a dot and the list has "Save changes to ...".
 
 use super::{AppState, ClosedTab, Tab, CLOSED_TABS_KEPT};
-use crate::settings::{sort_key, SavedTab, Workspace, MAX_WORKSPACES};
+use crate::settings::{self, sort_key, SavedTab, Workspace, MAX_WORKSPACES};
 
 /// How it was before a workspace was opened, added or removed, for the note's Undo.
 pub(super) enum Before {
@@ -39,7 +39,7 @@ impl AppState {
 
     /// The tabs opening `w` opens, each with its place in it: all but the pinned ones an older version
     /// saved whose folder a pinned tab shows already.
-    fn tabs_to_open<'a>(&self, w: &'a Workspace) -> Vec<(usize, &'a SavedTab)> {
+    pub fn tabs_to_open<'a>(&self, w: &'a Workspace) -> Vec<(usize, &'a SavedTab)> {
         w.tabs.iter().enumerate().filter(|(_, s)| !(s.pinned && self.tabs.iter().any(|t| t.pinned && same_folder(&t.path, &s.path)))).collect()
     }
 
@@ -104,6 +104,23 @@ impl AppState {
         if from != to {
             self.say(format!("Renamed \u{201c}{from}\u{201d} to \u{201c}{to}\u{201d}."));
         }
+    }
+
+    /// Takes over what other Glint windows did to the workspaces. False: nothing new.
+    pub fn take_workspaces(&mut self, found: &settings::FoundWorkspaces) -> bool {
+        let Some(new) = settings::with_found(&self.settings.workspaces, found) else { return false };
+        let old = std::mem::replace(&mut self.settings.workspaces, new);
+        // The one open here got another name there: it's still the open one.
+        if let Some(was) = old.iter().find(|w| Some(&w.name) == self.settings.open_workspace.as_ref()) {
+            let new = &self.settings.workspaces;
+            let known = |name: &str| old.iter().any(|w| w.name == name);
+            if !new.iter().any(|w| w.name == was.name) {
+                if let Some(w) = new.iter().find(|w| !known(&w.name) && (&w.tabs, w.active, &w.split) == (&was.tabs, was.active, &was.split)) {
+                    self.settings.open_workspace = Some(w.name.clone());
+                }
+            }
+        }
+        true
     }
 
     /// Opens workspace `i` in place of the tabs open now (pinned tabs stay).
@@ -197,6 +214,10 @@ impl AppState {
             }
             Before::Removed { at, workspace, open } => {
                 let name = workspace.name.clone();
+                if self.workspace_name_taken(&name, None) {
+                    // (Another Glint window has saved one with its name since.)
+                    return self.say("That name is already used.");
+                }
                 let at = at.min(self.settings.workspaces.len());
                 self.settings.workspaces.insert(at, workspace);
                 if open {

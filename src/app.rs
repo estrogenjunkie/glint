@@ -4608,6 +4608,29 @@ mod tests {
         assert!(!app.note_offers_undo());
     }
 
+    /// Another window renamed, removed and brought back the workspace that's open here.
+    #[test]
+    fn the_open_workspace_follows_other_windows() {
+        let mut app = with_tabs(&["C:\\b"]);
+        save_as(&mut app, "Work");
+        let work = app.settings.workspaces.clone();
+        let mut job = work.clone();
+        job[0].name = "Job".into();
+        let found = settings::found_for_tests;
+        assert!(app.take_workspaces(&found(&work, &job)));
+        assert_eq!((names(&app), app.settings.open_workspace.as_deref(), app.workspace_changed()), (vec!["Job"], Some("Job"), false));
+        assert!(!app.take_workspaces(&found(&work, &job)), "nothing new the second time");
+        assert!(app.take_workspaces(&found(&job, &[])));
+        assert!(app.open_workspace_index().is_none() && !app.workspace_changed());
+        assert!(app.take_workspaces(&found(&[], &job)));
+        assert_eq!(app.open_workspace_index(), Some(0));
+        // Removed here; then the other window saves one with its name, and Undo keeps that one.
+        app.run(Command::RemoveWorkspace(0));
+        assert!(app.take_workspaces(&found(&[], &job)));
+        app.run(Command::Undo);
+        assert_eq!(names(&app), ["Job"]);
+    }
+
     /// Tab sets from older versions kept pinned tabs too: one whose folder is pinned now isn't opened
     /// twice, another opens as an ordinary tab.
     #[test]

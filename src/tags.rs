@@ -642,13 +642,18 @@ fn write_atomically(file: &Path, text: &str) -> std::io::Result<()> {
 
 /// The lock every Glint window holds while it writes the file (a named mutex), until dropped. A
 /// window that doesn't get it in time writes all the same: better than losing the change.
-struct Lock(Option<HANDLE>);
+pub struct Lock(Option<HANDLE>);
 
 impl Lock {
     fn take() -> Lock {
+        Lock::named(LOCK_NAME)
+    }
+
+    /// The same for another file, by a name of its own (settings.rs).
+    pub fn named(name: PCWSTR) -> Lock {
         // SAFETY: a named mutex this thread opens (or makes) here and lets go of and closes in `drop`.
         unsafe {
-            let Ok(h) = CreateMutexW(None, false, LOCK_NAME) else { return Lock(None) };
+            let Ok(h) = CreateMutexW(None, false, name) else { return Lock(None) };
             // (Abandoned: a window ended while it held the lock. The file is whole all the same: it is
             // only ever replaced.)
             let got = WaitForSingleObject(h, LOCK_WAIT_MS);
