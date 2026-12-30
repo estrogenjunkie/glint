@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::{wake, AppState, Loaded};
 use crate::diskspace::{self, Change, Look, Remembered};
+use crate::folder::Drive;
 use crate::{shell, watch};
 
 /// How often a look under way has the page painted again (to show how far it got).
@@ -53,6 +54,39 @@ pub enum DiskLook {
 #[derive(Default)]
 pub struct Disks {
     pub looks: HashMap<String, DiskLook>,
+}
+
+impl Disks {
+    /// The finished look at `drive`.
+    pub fn done(&self, drive: &str) -> Option<&Arc<Look>> {
+        match self.looks.get(drive) {
+            Some(DiskLook::Done { look, .. }) => Some(look),
+            _ => None,
+        }
+    }
+
+    /// These items were deleted in Glint: the looks lose them (`binned`: to the Recycle Bin).
+    pub(super) fn taken(&mut self, paths: &[String], binned: bool) {
+        self.change(paths, |look, path| look.take_out(path, binned));
+    }
+
+    /// These items came back from the Recycle Bin (Ctrl+Z).
+    pub(super) fn came_back(&mut self, paths: &[String]) {
+        self.change(paths, |look, path| look.put_back(path));
+    }
+
+    fn change(&mut self, paths: &[String], each: impl Fn(&mut Look, &str) -> bool) {
+        for path in paths {
+            let drive = diskspace::drive_of(path).unwrap_or_default();
+            if let Some(DiskLook::Done { look, .. }) = self.looks.get_mut(&drive) {
+                // (A new copy only when it changes: the page tells looks apart by where they are.)
+                let mut new = Look::clone(look);
+                if each(&mut new, path) {
+                    *look = Arc::new(new);
+                }
+            }
+        }
+    }
 }
 
 impl Drop for Disks {
@@ -123,6 +157,20 @@ impl AppState {
         });
         let state = if started { DiskLook::Looking { counted, used, cancel, notice, ended } } else { DiskLook::Failed };
         self.disks.looks.insert(drive, state);
+    }
+
+    /// The drives Disk space shows side by side: this PC's own and plugged in ones, that can be
+    /// scanned from here (no network drives, no discs, no empty card readers).
+    pub fn disk_drives(&self) -> Vec<&Drive> {
+        self.drives.iter().filter(|d| d.ready && d.total > 0 && matches!(d.kind_name, "Local Disk" | "Removable Disk")).collect()
+    }
+
+    /// Looks at every drive Disk space shows (`again`: as SCAN AGAIN does).
+    pub fn look_at_all_disks(&mut self, again: bool) {
+        let roots: Vec<String> = self.disk_drives().iter().map(|d| d.root.clone()).collect();
+        for root in roots {
+            self.look_at_disk(&root, again);
+        }
     }
 
     /// WM_DEVICECHANGE: the drives ("E:\\") whose scan Windows asks to let go of, because the drive

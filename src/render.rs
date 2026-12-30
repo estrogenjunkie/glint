@@ -26,6 +26,11 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_BITMAP_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_ALIASED, D2D1_TEXT_ANTIALIAS_MODE_DEFAULT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
     D2D1_OPACITY_MASK_CONTENT_GRAPHICS,
 };
+// Disk space's ring and dashed outlines.
+use windows::Win32::Graphics::Direct2D::Common::D2D1_BEZIER_SEGMENT;
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_CAP_STYLE_FLAT, D2D1_DASH_STYLE_CUSTOM, D2D1_DRAW_TEXT_OPTIONS_NONE,
+};
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
@@ -104,6 +109,31 @@ pub enum Align {
     Left,
     Center,
     Right,
+}
+
+/// A piece of a ring: between two circles, from one angle to another (radians, clockwise from
+/// straight up).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RingPiece {
+    pub from: f32,
+    pub to: f32,
+    pub inner: f32,
+    pub outer: f32,
+}
+
+impl RingPiece {
+    /// The point `r` from `c` at `angle`.
+    pub fn at(c: Point, r: f32, angle: f32) -> Point {
+        Point::new(c.x + r * angle.sin(), c.y - r * angle.cos())
+    }
+
+    /// Whether `p` is on this piece of the ring round `c`.
+    pub fn contains(&self, c: Point, p: Point) -> bool {
+        let (dx, dy) = (p.x - c.x, p.y - c.y);
+        let r = dx.hypot(dy);
+        let angle = dx.atan2(-dy).rem_euclid(std::f32::consts::TAU);
+        r >= self.inner && r < self.outer && angle >= self.from && angle < self.to
+    }
 }
 
 /// How a piece of text looks. Build one with `TextStyle::new(theme.text).bold().align(Align::Right)`.
@@ -231,6 +261,8 @@ pub struct Renderer {
     target: Option<Target>,
     /// Round-capped lines for glyphs (arrows, chevrons, the caption-button signs).
     round: ID2D1StrokeStyle,
+    /// Short dashes (free space in Disk space).
+    dashes: ID2D1StrokeStyle,
     family: HSTRING,
     /// The font of the windows' titles, when the skin has one of its own (`set_title_font`).
     title_family: Option<HSTRING>,
@@ -331,6 +363,9 @@ impl Renderer {
         };
         // SAFETY: `props` lives across the call.
         let round = unsafe { d2d.CreateStrokeStyle(&props, None)? };
+        let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_FLAT, endCap: D2D1_CAP_STYLE_FLAT, dashCap: D2D1_CAP_STYLE_FLAT, dashStyle: D2D1_DASH_STYLE_CUSTOM, ..props };
+        // SAFETY: `props` and the dashes live across the call.
+        let dashes = unsafe { d2d.CreateStrokeStyle(&props, Some(&[4.0, 3.5]))? };
         let family = HSTRING::from(pick_font_family(&dwrite));
         Ok(Renderer {
             hwnd,
@@ -338,6 +373,7 @@ impl Renderer {
             dwrite,
             target: None,
             round,
+            dashes,
             family,
             title_family: None,
             formats: HashMap::new(),
@@ -846,6 +882,105 @@ impl Renderer {
         if let Some(t) = self.paint_with(color) {
             // SAFETY: the geometry and brush are live; no opacity brush.
             unsafe { t.rt.FillGeometry(&geo, &t.brush, None) };
+        }
+    }
+
+    /// A piece of a ring round `c` (Disk space's Big ring): filled, then its outline, each drawn when
+    /// given (`dashed`: the outline in dashes).
+    pub fn ring_piece(&mut self, c: Point, piece: RingPiece, fill: Option<Color>, outline: Option<(Color, f32)>, dashed: bool) {
+        let Some(geo) = self.ring_path(c, piece) else { return };
+        if let Some(t) = fill.and_then(|color| self.paint_with(color)) {
+            // SAFETY: the geometry and brush are live; no opacity brush.
+            unsafe { t.rt.FillGeometry(&geo, &t.brush, None) };
+        }
+        let Some((color, width)) = outline else { return };
+        if let Some(t) = self.paint_with(color) {
+            // SAFETY: the geometry, brush and stroke style are live.
+            unsafe { t.rt.DrawGeometry(&geo, &t.brush, width, if dashed { &self.dashes } else { &self.round }) };
+        }
+    }
+
+    fn ring_path(&self, c: Point, p: RingPiece) -> Option<ID2D1PathGeometry> {
+        const WHOLE: f32 = std::f32::consts::TAU;
+        let span = (p.to - p.from).min(WHOLE);
+        if span <= 0.0 || p.outer <= p.inner {
+            return None;
+        }
+        // SAFETY: the sink is opened, filled and closed in order; all values are plain and live
+        // across the calls.
+        unsafe {
+            let geo = self.d2d.CreatePathGeometry().ok()?;
+            let sink = geo.Open().ok()?;
+            // Round lines as curves of an eighth of a circle at most (closer to it than any pixel).
+            let round = |r: f32, from: f32, to: f32| {
+                let n = ((to - from).abs() / (WHOLE / 8.0)).ceil().max(1.0);
+                let step = (to - from) / n;
+                let arm = 4.0 / 3.0 * (step / 4.0).tan() * r;
+                for i in 0..n as usize {
+                    // (A whole circle ends exactly where it started.)
+                    let (a, b) = (from + step * i as f32, (from + step * (i + 1) as f32) % WHOLE);
+                    let (p, q) = (RingPiece::at(c, r, a), RingPiece::at(c, r, b));
+                    // (Along the circle at each end: a quarter turn on from the way out.)
+                    let (u, v) = (RingPiece::at(Point::new(0.0, 0.0), arm, a + WHOLE / 4.0), RingPiece::at(Point::new(0.0, 0.0), arm, b + WHOLE / 4.0));
+                    sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: vec2(Point::new(p.x + u.x, p.y + u.y)), point2: vec2(Point::new(q.x - v.x, q.y - v.y)), point3: vec2(q) });
+                }
+            };
+            if span >= WHOLE - 0.0005 {
+                // A whole ring: two circles, the space between them filled.
+                for r in [p.outer, p.inner] {
+                    sink.BeginFigure(vec2(RingPiece::at(c, r, 0.0)), D2D1_FIGURE_BEGIN_FILLED);
+                    round(r, 0.0, WHOLE);
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                }
+            } else {
+                sink.BeginFigure(vec2(RingPiece::at(c, p.inner, p.from)), D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddLine(vec2(RingPiece::at(c, p.outer, p.from)));
+                round(p.outer, p.from, p.to);
+                sink.AddLine(vec2(RingPiece::at(c, p.inner, p.to)));
+                round(p.inner, p.to, p.from);
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            }
+            sink.Close().ok()?;
+            Some(geo)
+        }
+    }
+
+    /// The outline of a rounded rectangle in dashes (Disk space's free space).
+    pub fn dash_round_rect(&mut self, r: Rect, radius: f32, width: f32, color: Color) {
+        if r.is_empty() || color.a <= 0.0 {
+            return;
+        }
+        let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }, radiusX: radius, radiusY: radius };
+        if let Some(t) = self.paint_with(color) {
+            // SAFETY: `rr` lives across the call; brush and stroke style are live.
+            unsafe { t.rt.DrawRoundedRectangle(&rr, &t.brush, width, &self.dashes) };
+        }
+    }
+
+    /// One line of text with its middle at `c`, turned clockwise by `turn` (radians).
+    pub fn text_turned(&mut self, text: &str, c: Point, turn: f32, style: &TextStyle) {
+        if text.is_empty() || !self.in_frame {
+            return;
+        }
+        let w = (self.measure(text, style) + 4.0).ceil();
+        let h = (style.size * self.text_scale * 1.6).ceil();
+        let Some(layout) = self.layout(text, w, h, &TextStyle { align: Align::Center, ..*style }, false) else { return };
+        if let Some(t) = self.paint_with(style.color) {
+            let (sin, cos) = turn.sin_cos();
+            // The box's middle goes to `c`, turned round it.
+            let m = windows_numerics::Matrix3x2 { M11: cos, M12: sin, M21: -sin, M22: cos, M31: c.x - cos * w / 2.0 + sin * h / 2.0, M32: c.y - sin * w / 2.0 - cos * h / 2.0 };
+            let mut before = windows_numerics::Matrix3x2::identity();
+            // SAFETY: plain getters and setters on a live target, put back after; the layout, brush
+            // and matrices live across the calls. (ClearType's coloured edges are for level text.)
+            unsafe {
+                t.rt.GetTransform(&mut before);
+                let smoothing = t.rt.GetTextAntialiasMode();
+                t.rt.SetTransform(&(m * before));
+                t.rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                t.rt.DrawTextLayout(vec2(Point::new(0.0, 0.0)), &layout, &t.brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                t.rt.SetTextAntialiasMode(smoothing);
+                t.rt.SetTransform(&before);
+            }
         }
     }
 

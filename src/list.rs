@@ -2916,7 +2916,7 @@ impl Component for ListView {
 
     fn mouse_move(&mut self, ctx: &Ctx, e: &MouseEvent, app: &mut AppState) -> Effect {
         if crate::diskspace::is_disk(&app.tab().path) {
-            return self.disk.mouse_move(e);
+            return self.disk.mouse_move(e, crate::kit::Bar::of(&app.theme));
         }
         // (The mouse coming in shows a scroll bar that only shows while it's in use.)
         let entered = self.mouse.is_none() && self.bars_while_used;
@@ -3001,7 +3001,12 @@ impl Component for ListView {
     fn mouse_down(&mut self, ctx: &Ctx, e: &MouseEvent, app: &mut AppState) -> Effect {
         self.drop_tip();
         if crate::diskspace::is_disk(&app.tab().path) {
-            return self.disk.mouse_down(e, app);
+            let done = self.disk.mouse_down(ctx, e, app);
+            // (What opened a folder: the second click of a double-click mustn't open what is there.)
+            if matches!(done, Effect::Command(_)) {
+                self.opened_at = Some(ctx.now);
+            }
+            return done;
         }
         self.mouse = Some(e.pos);
         self.cancel_slow_click();
@@ -3190,6 +3195,9 @@ impl Component for ListView {
     }
 
     fn mouse_up(&mut self, ctx: &Ctx, e: &MouseEvent, app: &mut AppState) -> Effect {
+        if crate::diskspace::is_disk(&app.tab().path) {
+            return self.disk.mouse_up();
+        }
         if self.drag != Drag::None {
             self.drag = Drag::None;
             if self.repeat.release() {
@@ -3265,6 +3273,9 @@ impl Component for ListView {
         if self.opened_at.take().is_some_and(|t| ctx.now - t <= double_time + 0.1) {
             return Effect::None;
         }
+        if crate::diskspace::is_disk(&app.tab().path) {
+            return self.disk.double_click(ctx, e, app);
+        }
         if e.button != MouseButton::Left || !self.rows_area().contains(e.pos) || self.near_track(e.pos) {
             return Effect::None;
         }
@@ -3325,7 +3336,14 @@ impl Component for ListView {
     fn key_down(&mut self, ctx: &Ctx, vk: u16, mods: crate::ui::Mods, app: &mut AppState) -> Effect {
         self.drop_tip();
         if crate::diskspace::is_disk(&app.tab().path) {
-            return if self.disk.key(vk) { Effect::Redraw } else { Effect::None };
+            use crate::keymap::Action as A;
+            return match crate::keymap::KeyMap::of_settings(&app.settings).find(crate::keymap::Chord::of(vk, mods)) {
+                // (Something deleted here comes back here.)
+                Some(A::Undo) => Effect::Command(Command::Undo),
+                Some(A::Redo) => Effect::Command(Command::Redo),
+                _ if mods.ctrl || mods.alt => Effect::None,
+                _ => self.disk.key(vk, ctx.now),
+            };
         }
         self.cancel_slow_click();
         if app.tab().waiting_long() {
@@ -3407,7 +3425,10 @@ impl Component for ListView {
         }
     }
 
-    fn menu_pick(&mut self, _ctx: &Ctx, tag: u32, item: u32, app: &mut AppState) -> Effect {
+    fn menu_pick(&mut self, ctx: &Ctx, tag: u32, item: u32, app: &mut AppState) -> Effect {
+        if tag == crate::diskpage::MENU_DISK {
+            return self.disk.menu_pick(ctx, item, app);
+        }
         if tag == MENU_HEADER {
             return self.header_pick(item, app);
         }
@@ -3479,6 +3500,9 @@ impl Component for ListView {
         // its zero height would scroll it back to the top.
         if self.rect.w <= 0.0 || self.rect.h <= 0.0 {
             return false;
+        }
+        if crate::diskspace::is_disk(&app.tab().path) {
+            return self.disk.tick(now, app);
         }
         self.take_size(app);
         let (max, lines) = {

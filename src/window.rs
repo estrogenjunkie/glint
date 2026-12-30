@@ -1566,7 +1566,8 @@ impl Window {
             // (Glint's menus show each shortcut as it is now: it may have been changed.)
             Effect::Menu(mut menu) => {
                 crate::keymap::swap_menu(&mut menu.items, &KeyMap::of_settings(&self.app.settings));
-                self.deferred.push(Deferred::Menu(part, menu))
+                self.deferred.push(Deferred::Menu(part, menu));
+                self.invalidate(); // what was right-clicked shows as picked behind the menu
             }
             Effect::FilesMenu(mut menu) => {
                 crate::keymap::swap_menu(&mut menu.menu.items, &KeyMap::of_settings(&self.app.settings));

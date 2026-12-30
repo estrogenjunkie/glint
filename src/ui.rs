@@ -226,6 +226,13 @@ pub enum Command {
     Eject(String),
     /// Disk space's SCAN AGAIN: a new look at the drive.
     DiskLookAgain(String),
+    /// Disk space's SCAN AGAIN while it shows every drive: a new look at each.
+    DisksLookAgain,
+    /// Go to the folder this file or folder (a full path) is in, with it selected.
+    ShowItem(String),
+    /// Delete these (full paths) to the Recycle Bin, asking first as the "Ask before deleting"
+    /// setting says: Disk space's right-click menu.
+    DeleteItems(Vec<String>),
     Back,
     Forward,
     /// Back or Forward that many places at once (XP's lists beside its Back and Forward).

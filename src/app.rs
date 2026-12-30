@@ -1310,6 +1310,9 @@ impl AppState {
             Command::DiskSpace(drive) => self.open_disk_space(drive),
             Command::Eject(root) => self.eject(root),
             Command::DiskLookAgain(drive) => self.look_at_disk(&drive, true),
+            Command::DisksLookAgain => self.look_at_all_disks(true),
+            Command::ShowItem(path) => self.show_item(&path),
+            Command::DeleteItems(paths) => self.delete_items(paths),
             Command::Back => self.back(),
             Command::Forward => self.forward(),
             Command::BackBy(steps) => self.back_by(steps),
@@ -2770,6 +2773,14 @@ impl AppState {
         if catch_up {
             self.reload(i, Armed::none());
         }
+    }
+
+    /// Goes to the folder `path` is in, with it selected.
+    fn show_item(&mut self, path: &str) {
+        let Some(dir) = folder::parent(path) else { return self.navigate(path) };
+        self.navigate(&dir);
+        let i = self.active;
+        self.tabs[i].select_after_load = Some(folder::file_name(path).to_string());
     }
 
     /// "Open file location" on a search result: its folder opens (without the filter) with the

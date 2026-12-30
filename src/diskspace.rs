@@ -1,17 +1,19 @@
 //! Disk space (Ctrl+Shift+U): what fills a drive.
 //!
 //! A look goes through every folder on the drive on a thread of its own and keeps:
-//! - the folders big enough to matter, as a tree (the "Biggest" tab: each folder's biggest
-//!   folders, with a bar), smaller ones folded into their parent's total;
-//! - how much each kind of file takes (the "By type" tab: videos, games, pictures, ...);
-//! - the space no folder shows: the Recycle Bin, the hibernation and page files, and the rest
-//!   (restore points and other system files Glint isn't allowed to read).
+//! - the folders and files big enough to matter, as a tree (Big ring, Tree and map and All drives
+//!   draw it), each with its kind and when it last changed; smaller ones are folded into their
+//!   folder's total;
+//! - how much each kind of file takes (videos, games, pictures, ...);
+//! - the space no folder shows, as items at the top of the drive: the Recycle Bin, the hibernation
+//!   and page files, and the rest (restore points and other files Glint isn't allowed to read).
 //!
 //! Each look is remembered in a small text file in the config folder, so the next look can say
-//! which folders grew or shrank since then (the "Changes" tab).
+//! which folders grew or shrank since then ("Changes").
 //!
 //! As everywhere else in Glint, every file counts (hidden or not), junctions and symbolic links are
-//! never followed, and a folder that can't be read counts as empty.
+//! never followed, and a folder that can't be read counts as empty. A file with several names (hard
+//! links) counts once.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -30,7 +32,7 @@ const ATTR_COMPRESSED: u32 = 0x800;
 const ATTR_OFFLINE: u32 = 0x1000;
 const ATTR_RECALL_ON_OPEN: u32 = 0x40000;
 const ATTR_RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
-/// Folders smaller than this part of the drive's used space are folded into their parent (but
+/// Folders and files smaller than this part of the drive's used space are folded into their parent (but
 /// never less than `KEEP_AT_LEAST`), so a drive with a million folders keeps a few thousand.
 const KEEP_PART: u64 = 10_000;
 const KEEP_AT_LEAST: u64 = 32 * 1024 * 1024;
@@ -41,25 +43,55 @@ const REMEMBER_FOR_SECS: u64 = 20 * 60 * 60;
 const GREW_AT_LEAST: u64 = 100 * 1024 * 1024;
 /// "Changes" shows this many folders at most.
 const GREW_MAX: usize = 30;
+/// The space no folder shows is left out when it's less than this.
+const HIDDEN_AT_LEAST: u64 = 1024 * 1024;
+/// Files smaller than this aren't checked for a second name (`Links`).
+const LINKS_AT_LEAST: u64 = 1024 * 1024;
 /// The first line of a remembered look.
 const FILE_HEAD: &str = "glint disk space 1";
 
-/// One folder in a look: its name, everything inside it, and the folders inside it big enough to
-/// keep (biggest first).
+/// What an item in a look is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum What {
+    #[default]
+    Folder,
+    File,
+    /// The drive's Recycle Bin.
+    Bin,
+    /// Windows' own space no folder shows: restore points and files Glint can't read.
+    System,
+}
+
+/// What the Recycle Bin and Windows' own space are called among a drive's items.
+pub const BIN_NAME: &str = "Recycle Bin";
+pub const SYSTEM_NAME: &str = "Restore points and system files";
+
+/// One folder (or big file) in a look: its name, everything inside it, and the folders and files
+/// inside it big enough to keep (biggest first).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Node {
     pub name: String,
     pub size: u64,
+    pub what: What,
+    /// The kind most of it is.
+    pub kind: Kind,
+    /// When it (or anything inside it) last changed: a FILETIME, 0 when unknown.
+    pub date: u64,
     pub kids: Vec<Node>,
 }
 
 impl Node {
-    /// What's in this folder outside the folders it kept: its own files and the small folders.
+    /// What's in this folder outside what it kept: its small files and folders.
     pub fn rest(&self) -> u64 {
         self.size.saturating_sub(self.kids.iter().map(|k| k.size).sum())
     }
 
-    /// The folder at `rel` inside this one ("Users\\me"; "" is this one), in any case.
+    /// The folders kept inside this one.
+    fn folders(&self) -> impl Iterator<Item = &Node> {
+        self.kids.iter().filter(|k| k.what == What::Folder)
+    }
+
+    /// The folder or file at `rel` inside this one ("Users\\me"; "" is this one), in any case.
     pub fn find(&self, rel: &str) -> Option<&Node> {
         let mut at = self;
         for part in rel.split('\\').filter(|p| !p.is_empty()) {
@@ -68,18 +100,18 @@ impl Node {
         Some(at)
     }
 
-    /// Every kept folder with its path inside this one, this one first ("").
+    /// Every kept folder with its path inside this one, this one first (""). No files.
     fn walk(&self, prefix: &str, each: &mut dyn FnMut(&str, &Node)) {
         each(prefix, self);
-        for k in &self.kids {
+        for k in self.folders() {
             let rel = if prefix.is_empty() { k.name.clone() } else { format!("{prefix}\\{}", k.name) };
             k.walk(&rel, each);
         }
     }
 }
 
-/// The kinds of files the "By type" tab adds up.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// The kinds of files a look adds up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Kind {
     Videos,
     Games,
@@ -89,6 +121,7 @@ pub enum Kind {
     Music,
     Documents,
     Archives,
+    #[default]
     Other,
 }
 
@@ -104,28 +137,17 @@ impl Kind {
             Kind::Pictures => "Pictures",
             Kind::Music => "Music",
             Kind::Documents => "Documents",
-            Kind::Archives => "Archives and disc images",
+            Kind::Archives => "Archives",
             Kind::Other => "Other",
         }
     }
 
-    /// The small line under the name: what counts as this kind, as `Zone` and `of_extension` decide
-    /// it (the folder first: a game's DLLs are Games, not Apps).
-    pub fn examples(self) -> &'static str {
-        match self {
-            Kind::Videos => "Files ending in .mp4, .mkv, .mov and similar",
-            Kind::Games => "Every file, DLLs too, in the game folders of Steam, Epic, Xbox, Riot, GOG, EA, Ubisoft and Battle.net",
-            Kind::Apps => "Files ending in .exe, .dll, .msi and similar",
-            Kind::Windows => "Everything in the Windows folder, whatever the file",
-            Kind::Pictures => "Files ending in .jpg, .png, .gif and similar",
-            Kind::Music => "Files ending in .mp3, .flac, .wav and similar",
-            Kind::Documents => "Files ending in .pdf, .docx, .xlsx, .txt and similar",
-            Kind::Archives => "Files ending in .zip, .7z, .iso and similar",
-            Kind::Other => "Files that fit no other type",
-        }
+    /// The kind with the most bytes in `kinds` (in `ALL`'s order).
+    fn most(kinds: &[u64; 9]) -> Kind {
+        Kind::ALL.iter().copied().fold(Kind::Other, |best, k| if kinds[k.index()] > kinds[best.index()] { k } else { best })
     }
 
-    fn index(self) -> usize {
+    pub fn index(self) -> usize {
         Kind::ALL.iter().position(|&k| k == self).unwrap_or(Kind::ALL.len() - 1)
     }
 
@@ -144,10 +166,9 @@ impl Kind {
 }
 
 /// The folders the game shops keep their games in (lower case), wherever on the drive they are:
-/// Steam's, Epic's, Xbox's, Riot's, GOG's, EA's, Ubisoft's and Battle.net's, as `Kind::examples`
-/// names them. A folder of games that someone made themselves isn't one: its files count by
+/// Steam's, Epic's, Xbox's, Riot's, GOG's, EA's, Ubisoft's and Battle.net's. A folder of games that someone made themselves isn't one: its files count by
 /// their extensions.
-const GAME_FOLDERS: [&str; 8] = ["steamapps", "epic games", "xboxgames", "riot games", "gog galaxy", "ea games", "ubisoft game launcher", "battle.net"];
+pub const GAME_FOLDERS: [&str; 8] = ["steamapps", "epic games", "xboxgames", "riot games", "gog galaxy", "ea games", "ubisoft game launcher", "battle.net"];
 
 /// Which part of the drive a folder is in: inside Windows' folder or a game library, everything
 /// counts as that kind whatever its extension.
@@ -177,20 +198,14 @@ impl Zone {
 
 /// Space on the drive no folder shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Hidden {
-    pub recycle_bin: u64,
+struct Hidden {
+    recycle_bin: u64,
     /// hiberfil.sys.
-    pub hibernation: u64,
+    hibernation: u64,
     /// pagefile.sys and swapfile.sys.
-    pub page_file: u64,
+    page_file: u64,
     /// The rest: restore points and system files Glint can't read.
-    pub other: u64,
-}
-
-impl Hidden {
-    pub fn total(&self) -> u64 {
-        self.recycle_bin + self.hibernation + self.page_file + self.other
-    }
+    other: u64,
 }
 
 /// One look at a drive.
@@ -201,7 +216,6 @@ pub struct Look {
     pub tree: Node,
     /// Bytes per kind, in `Kind::ALL`'s order.
     pub kinds: [u64; 9],
-    pub hidden: Hidden,
     pub total: u64,
     pub free: u64,
     /// When it was made (seconds since 1970).
@@ -209,19 +223,113 @@ pub struct Look {
     /// The volume's serial number (0: unknown), so another USB stick that gets the same letter
     /// isn't compared with this one.
     pub serial: u32,
+    /// What was deleted from it in Glint since: the folder it was in, the item, and whether it went
+    /// to the Recycle Bin (so Ctrl+Z can put it back here too).
+    taken: Vec<(String, Node, bool)>,
 }
 
+/// A type of file with less than this on a drive isn't listed.
+pub const SHOWN: u64 = 1024 * 1024;
+
 impl Look {
+    /// The item at the real path `path` was deleted in Glint: it goes from this look, its size to
+    /// the Recycle Bin (`binned`) or to the free space. False when this look has no such item.
+    pub fn take_out(&mut self, path: &str, binned: bool) -> bool {
+        let Some(rel) = self.rel_of(path) else { return false };
+        let (dir, name) = rel.rsplit_once('\\').unwrap_or(("", &rel));
+        let (dir, name) = (dir.to_string(), name.to_string());
+        let mut gone = None;
+        change_at(&mut self.tree, &dir, &mut |folder| {
+            if let Some(i) = folder.kids.iter().position(|k| matches!(k.what, What::Folder | What::File) && k.name.eq_ignore_ascii_case(&name)) {
+                gone = Some(folder.kids.remove(i));
+            }
+            gone.as_ref().map_or(0, |n| -(n.size as i64))
+        });
+        let Some(node) = gone else { return false };
+        self.shift(&node, true, binned);
+        self.taken.push((dir, node, binned));
+        true
+    }
+
+    /// The item at `path` came back (Ctrl+Z after a delete): into this look again.
+    pub fn put_back(&mut self, path: &str) -> bool {
+        let Some(rel) = self.rel_of(path) else { return false };
+        let same = |(dir, n, _): &(String, Node, bool)| if dir.is_empty() { n.name.eq_ignore_ascii_case(&rel) } else { format!("{dir}\\{}", n.name).eq_ignore_ascii_case(&rel) };
+        let Some(i) = self.taken.iter().rposition(same) else { return false };
+        if self.tree.find(&self.taken[i].0).is_none() {
+            return false; // the folder it was in went too
+        }
+        let (dir, node, binned) = self.taken.remove(i);
+        let back = node.clone();
+        change_at(&mut self.tree, &dir, &mut |folder| {
+            folder.kids.push(back.clone());
+            by_size(&mut folder.kids);
+            back.size as i64
+        });
+        self.shift(&node, false, binned);
+        true
+    }
+
+    /// `path`'s place inside this look's drive.
+    fn rel_of(&self, path: &str) -> Option<String> {
+        let start = path.get(..self.root.len())?;
+        (start.eq_ignore_ascii_case(&self.root) && path.len() > start.len()).then(|| path[start.len()..].trim_end_matches('\\').to_string())
+    }
+
+    /// Counts `node` as gone from the drive's folders (`out`), or as back in them.
+    fn shift(&mut self, node: &Node, out: bool, binned: bool) {
+        let sign = if out { 1 } else { -1 };
+        let k = node.kind.index();
+        self.kinds[k] = add(self.kinds[k], -sign * node.size as i64);
+        if !binned {
+            self.free = add(self.free, sign * node.size as i64).min(self.total);
+            return;
+        }
+        let other = Kind::Other.index();
+        self.kinds[other] = add(self.kinds[other], sign * node.size as i64);
+        self.tree.size = add(self.tree.size, sign * node.size as i64);
+        match self.tree.kids.iter_mut().find(|n| n.what == What::Bin) {
+            Some(bin) => bin.size = add(bin.size, sign * node.size as i64),
+            None if out => self.tree.kids.push(Node { name: BIN_NAME.into(), size: node.size, what: What::Bin, ..Node::default() }),
+            None => {}
+        }
+        self.tree.kids.retain(|n| n.what != What::Bin || n.size > 0);
+        by_size(&mut self.tree.kids);
+    }
+
     pub fn used(&self) -> u64 {
         self.total.saturating_sub(self.free)
     }
 
     /// The kinds with something in them, biggest first.
     pub fn kinds_by_size(&self) -> Vec<(Kind, u64)> {
-        let mut v: Vec<(Kind, u64)> = Kind::ALL.iter().map(|&k| (k, self.kinds[k.index()])).filter(|&(_, b)| b > 0).collect();
+        let mut v: Vec<(Kind, u64)> = Kind::ALL.iter().map(|&k| (k, self.kinds[k.index()])).filter(|&(_, b)| b >= SHOWN).collect();
         v.sort_by(|a, b| b.1.cmp(&a.1));
         v
     }
+}
+
+/// `n` with `by` more (or less, never under 0).
+fn add(n: u64, by: i64) -> u64 {
+    n.saturating_add_signed(by)
+}
+
+/// Runs `change` on the folder at `rel` inside `node`; what it says it added (or took) counts in
+/// every folder on the way, which keep their items biggest first.
+fn change_at(node: &mut Node, rel: &str, change: &mut dyn FnMut(&mut Node) -> i64) -> i64 {
+    let by = match rel.split_once('\\').unwrap_or((rel, "")) {
+        ("", _) => change(node),
+        (first, rest) => match node.kids.iter_mut().find(|k| k.name.eq_ignore_ascii_case(first)) {
+            Some(kid) => {
+                let by = change_at(kid, rest, change);
+                by_size(&mut node.kids);
+                by
+            }
+            None => 0,
+        },
+    };
+    node.size = add(node.size, by);
+    by
 }
 
 /// Seconds since 1970.
@@ -306,6 +414,46 @@ fn packed_size(path: &str) -> Option<u64> {
     (low != u32::MAX).then(|| ((high as u64) << 32) | low as u64)
 }
 
+/// Finds files that have more than one name on the drive (hard links), so their space counts once.
+/// Two names of one file say the same size and date: only files that do are opened to ask, so a
+/// scan of a slow disk stays as fast as it was.
+#[derive(Default)]
+struct Links {
+    /// The first file seen of each size and date; None once its id is in `ids`.
+    seen: HashMap<(u64, u64), Option<Box<str>>>,
+    ids: std::collections::HashSet<(u64, u128)>,
+}
+
+impl Links {
+    /// Whether the file at `path` was counted before, under another name.
+    fn counted(&mut self, path: &str, size: u64, date: u64) -> bool {
+        use std::collections::hash_map::Entry;
+        match self.seen.entry((size, date)) {
+            Entry::Vacant(e) => {
+                e.insert(Some(path.into()));
+                false
+            }
+            Entry::Occupied(mut e) => {
+                if let Some(id) = e.get_mut().take().and_then(|first| id_of(&first)) {
+                    self.ids.insert(id);
+                }
+                id_of(path).is_some_and(|id| !self.ids.insert(id))
+            }
+        }
+    }
+}
+
+/// Which file `path` is, asked without opening it for reading.
+fn id_of(path: &str) -> Option<(u64, u128)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    let w = folder::wide_path(path);
+    let path = std::ffi::OsString::from_wide(w.strip_suffix(&[0]).unwrap_or(&w));
+    let f = std::fs::OpenOptions::new().access_mode(0).share_mode(7).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path).ok()?;
+    crate::dupes::file_id(&f)
+}
+
 /// A folder on the way down, while it is being added up.
 struct Frame {
     path: String,
@@ -314,6 +462,8 @@ struct Frame {
     depth: usize,
     /// Its folders still to go through.
     todo: Vec<String>,
+    /// Bytes per kind inside it, in `Kind::ALL`'s order.
+    kinds: [u64; 9],
 }
 
 /// Looks at the whole drive `root` ("C:\\"). `counted` goes up as files are added up (for "312 GB
@@ -332,17 +482,18 @@ pub fn look(root: &str, cancel: &AtomicBool, counted: &AtomicU64, used_out: &Ato
     let serial = serial_of(&root);
     tick();
     let keep = (used / KEEP_PART).max(KEEP_AT_LEAST);
-    let mut kinds = [0u64; 9];
     let mut hidden = Hidden { recycle_bin: bin_bytes(&root), ..Hidden::default() };
-    let mut stack = vec![Frame { path: root.clone(), node: Node { name: root.trim_end_matches('\\').to_string(), ..Node::default() }, zone: Zone::Any, depth: 0, todo: Vec::new() }];
+    let mut stack = vec![Frame { path: root.clone(), node: Node { name: root.trim_end_matches('\\').to_string(), ..Node::default() }, zone: Zone::Any, depth: 0, todo: Vec::new(), kinds: [0; 9] }];
     let mut tree = None;
+    let mut links = Links::default();
     // The root is listed first, then each folder as it comes up.
     let mut fresh = true;
     while let Some(top) = stack.last_mut() {
         if fresh {
             fresh = false;
             let (path, zone, depth) = (top.path.clone(), top.zone, top.depth);
-            let mut size = 0u64;
+            let (mut size, mut newest) = (0u64, 0u64);
+            let (mut kinds, mut files) = ([0u64; 9], Vec::new());
             let mut todo = Vec::new();
             let listed = search::list(&path, cancel, &mut |data: &WIN32_FIND_DATAW| {
                 let len = data.cFileName.iter().position(|&c| c == 0).unwrap_or(data.cFileName.len());
@@ -371,6 +522,10 @@ pub fn look(root: &str, cancel: &AtomicBool, counted: &AtomicU64, used_out: &Ato
                         return true;
                     }
                 }
+                let date = ((data.ftLastWriteTime.dwHighDateTime as u64) << 32) | data.ftLastWriteTime.dwLowDateTime as u64;
+                if bytes >= LINKS_AT_LEAST && links.counted(&folder::join(&path, &name), logical, date) {
+                    return true;
+                }
                 let kind = match zone {
                     Zone::Windows => Kind::Windows,
                     Zone::Games => Kind::Games,
@@ -378,6 +533,10 @@ pub fn look(root: &str, cancel: &AtomicBool, counted: &AtomicU64, used_out: &Ato
                 };
                 kinds[kind.index()] += bytes;
                 size += bytes;
+                newest = newest.max(date);
+                if bytes >= keep {
+                    files.push(Node { name, size: bytes, what: What::File, kind, date, kids: Vec::new() });
+                }
                 counted.fetch_add(bytes, Ordering::Relaxed);
                 true
             });
@@ -387,34 +546,69 @@ pub fn look(root: &str, cancel: &AtomicBool, counted: &AtomicU64, used_out: &Ato
             }
             let top = stack.last_mut().expect("the frame just listed");
             top.node.size += size;
+            top.node.date = newest;
+            top.node.kids = files;
+            top.kinds = kinds;
             top.todo = todo;
             continue;
         }
         if let Some(name) = top.todo.pop() {
             let path = folder::join(&top.path, &name);
             let (zone, depth) = (top.zone.inside(&name, top.depth + 1), top.depth + 1);
-            stack.push(Frame { path, node: Node { name, ..Node::default() }, zone, depth, todo: Vec::new() });
+            stack.push(Frame { path, node: Node { name, ..Node::default() }, zone, depth, todo: Vec::new(), kinds: [0; 9] });
             fresh = true;
             continue;
         }
         // All its folders are added up: it is done.
         let mut done = stack.pop().expect("the frame on top");
-        done.node.kids.retain(|k| k.size >= keep);
-        done.node.kids.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
+        done.node.kind = Kind::most(&done.kinds);
+        by_size(&mut done.node.kids);
+        done.node.kids.shrink_to_fit();
         match stack.last_mut() {
             Some(parent) => {
                 parent.node.size += done.node.size;
-                parent.node.kids.push(done.node);
+                parent.node.date = parent.node.date.max(done.node.date);
+                for (sum, k) in parent.kinds.iter_mut().zip(done.kinds) {
+                    *sum += k;
+                }
+                if done.node.size >= keep {
+                    parent.node.kids.push(done.node);
+                }
             }
-            None => tree = Some(done.node),
+            None => tree = Some((done.node, done.kinds)),
         }
     }
-    let tree = tree?;
+    let (mut tree, mut kinds) = tree?;
     hidden.other = used.saturating_sub(tree.size + hidden.recycle_bin + hidden.hibernation + hidden.page_file);
     if serial_of(&root) != serial {
         return None; // not one volume's look: the drive went (or changed) while it was scanned
     }
-    Some(Look { root, tree, kinds, hidden, total, free, at: now(), serial })
+    show_hidden(&mut tree, &mut kinds, &hidden);
+    Some(Look { root, tree, kinds, total, free, at: now(), serial, taken: Vec::new() })
+}
+
+/// Biggest first.
+fn by_size(kids: &mut [Node]) {
+    kids.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
+}
+
+/// Puts the space no folder shows among the drive's own items (each one that is big enough to
+/// see), so everything on the drive adds up to what's used.
+fn show_hidden(tree: &mut Node, kinds: &mut [u64; 9], hidden: &Hidden) {
+    let items = [
+        (BIN_NAME, hidden.recycle_bin, What::Bin, Kind::Other),
+        ("hiberfil.sys", hidden.hibernation, What::File, Kind::Windows),
+        ("pagefile.sys", hidden.page_file, What::File, Kind::Windows),
+        (SYSTEM_NAME, hidden.other, What::System, Kind::Windows),
+    ];
+    for (name, size, what, kind) in items {
+        if size >= HIDDEN_AT_LEAST {
+            tree.size += size;
+            kinds[kind.index()] += size;
+            tree.kids.push(Node { name: name.into(), size, what, kind, date: 0, kids: Vec::new() });
+        }
+    }
+    by_size(&mut tree.kids);
 }
 
 // ---------------------------------------------------------------- remembering looks
@@ -536,14 +730,14 @@ pub fn grew(look: &Look, then: &Remembered) -> Vec<Change> {
         let change = node.size as i64 - then.sizes.get(&key).copied().unwrap_or(0) as i64;
         let kid_rel = |k: &Node| if rel.is_empty() { k.name.clone() } else { format!("{rel}\\{}", k.name) };
         // Does one folder inside carry most of this change?
-        let carried = node.kids.iter().any(|k| {
+        let carried = node.folders().any(|k| {
             let kc = k.size as i64 - then.sizes.get(&kid_rel(k).to_lowercase()).copied().unwrap_or(0) as i64;
             kc.signum() == change.signum() && kc.unsigned_abs() * 10 >= change.unsigned_abs() * 7
         });
         if !rel.is_empty() && change.unsigned_abs() >= GREW_AT_LEAST && !carried {
             out.push(Change { rel: rel.to_string(), change });
         }
-        for k in &node.kids {
+        for k in node.folders() {
             visit(k, &kid_rel(k), then, seen, out);
         }
     }
@@ -603,7 +797,7 @@ mod tests {
     use super::*;
 
     fn node(name: &str, size: u64, kids: Vec<Node>) -> Node {
-        Node { name: name.into(), size, kids }
+        Node { name: name.into(), size, kids, ..Node::default() }
     }
 
     const GB: u64 = 1024 * 1024 * 1024;
@@ -703,6 +897,105 @@ mod tests {
         assert_eq!(files_for("e:\\", 0).0.file_name().unwrap(), "E.txt", "unknown: by the letter, as before");
     }
 
+    fn file(name: &str, size: u64, kind: Kind) -> Node {
+        Node { name: name.into(), size, what: What::File, kind, date: 5, kids: Vec::new() }
+    }
+
+    /// A scan keeps the big files by name with their kind and date, folds the small ones into their
+    /// folder, and says of each folder what most of it is and when anything in it last changed.
+    #[test]
+    fn a_scan_keeps_big_files_with_their_kind_and_date() {
+        let dir = std::env::temp_dir().join(format!("glint-big-files-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Clips").join("Empty")).unwrap();
+        let big = KEEP_AT_LEAST as usize + 10;
+        std::fs::write(dir.join("Clips").join("film.mkv"), vec![1u8; big]).unwrap();
+        std::fs::write(dir.join("Clips").join("note.txt"), b"small").unwrap();
+        std::fs::write(dir.join("little.txt"), b"small too").unwrap();
+        let root = format!("{}\\", dir.to_string_lossy());
+        // (Kept: at least a ten-thousandth of what the test PC's drive holds, too.)
+        let (_, used) = { let (t, f) = space(&root); (t, t - f) };
+        let look = look(&root, &AtomicBool::new(false), &AtomicU64::new(0), &AtomicU64::new(0), &mut || {}).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        if used / KEEP_PART > big as u64 {
+            return;
+        }
+        let clips = look.tree.find("clips").expect("the folder with the big file");
+        assert_eq!((clips.size, clips.what, clips.kind), (big as u64 + 5, What::Folder, Kind::Videos));
+        assert_eq!(clips.rest(), 5, "the note is in the folder's total only");
+        assert_eq!(clips.kids.len(), 1);
+        let film = look.tree.find("Clips\\film.mkv").unwrap();
+        assert_eq!((film.size, film.what, film.kind), (big as u64, What::File, Kind::Videos));
+        assert!(film.date > 0 && clips.date >= film.date && look.tree.date >= clips.date);
+        assert_eq!(look.kinds[Kind::Documents.index()], 5 + 9);
+        // Everything on the drive adds up to its items and what is too small to list.
+        assert_eq!(look.kinds.iter().sum::<u64>(), look.tree.size);
+    }
+
+    /// A file with two names takes its space once; two files of the same size and date both count.
+    #[test]
+    fn a_file_with_two_names_counts_once() {
+        let dir = std::env::temp_dir().join(format!("glint-two-names-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Clips")).unwrap();
+        let big = LINKS_AT_LEAST as usize;
+        let (first, copy) = (dir.join("film.mkv"), dir.join("copy.mkv"));
+        for f in [&first, &copy] {
+            std::fs::write(f, vec![1u8; big]).unwrap();
+        }
+        let date = std::fs::metadata(&first).unwrap().modified().unwrap();
+        std::fs::OpenOptions::new().write(true).open(&copy).unwrap().set_modified(date).unwrap();
+        for name in ["film again.mkv", "film too.mkv"] {
+            std::fs::hard_link(&first, dir.join("Clips").join(name)).unwrap();
+        }
+        let look = look(&format!("{}\\", dir.to_string_lossy()), &AtomicBool::new(false), &AtomicU64::new(0), &AtomicU64::new(0), &mut || {}).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(look.kinds[Kind::Videos.index()], 2 * big as u64);
+    }
+
+    /// Files don't come into what is remembered or into Changes: those are about folders.
+    #[test]
+    fn files_stay_out_of_changes() {
+        let mut look = sample();
+        look.tree.kids[1].kids.push(file("save.bin", 140 * GB, Kind::Games));
+        assert!(!to_text(&look).contains("save.bin"));
+        let mut then = from_text(&to_text(&sample())).unwrap();
+        then.sizes.insert("games".into(), 10 * GB);
+        assert_eq!(grew(&look, &then), vec![Change { rel: "Games".into(), change: 140 * GB as i64 }]);
+    }
+
+    #[test]
+    fn the_space_no_folder_shows_is_among_the_drives_items() {
+        let mut look = sample();
+        let hidden = Hidden { recycle_bin: 20 * GB, hibernation: 6 * GB, page_file: 100, other: 9 * GB };
+        show_hidden(&mut look.tree, &mut look.kinds, &hidden);
+        let names: Vec<&str> = look.tree.kids.iter().map(|k| k.name.as_str()).collect();
+        assert_eq!(names, ["Users", "Games", BIN_NAME, SYSTEM_NAME, "hiberfil.sys"], "biggest first, next to nothing left out");
+        assert_eq!(look.tree.size, 535 * GB);
+        assert_eq!(look.tree.rest(), 50 * GB);
+    }
+
+    /// What is deleted in Glint goes from the picture at once, and comes back with Ctrl+Z.
+    #[test]
+    fn deleting_and_undoing_keep_the_look_right() {
+        let mut look = sample();
+        look.kinds[Kind::Other.index()] = 500 * GB;
+        let was = look.clone();
+        assert!(!look.take_out("D:\\Users\\me\\Videos", true), "another drive");
+        assert!(!look.take_out("C:\\Users\\me\\tiny.txt", true), "not an item here");
+        assert!(!look.take_out("C:\\", true));
+        assert!(look.take_out("c:\\users\\ME\\videos", true));
+        assert!(look.tree.find("Users\\me\\Videos").is_none());
+        assert_eq!(look.tree.find("Users").map(|n| n.size), Some(100 * GB));
+        assert_eq!(look.tree.kids.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(), [BIN_NAME, "Games", "Users"]);
+        assert_eq!((look.tree.size, look.free), (500 * GB, 400 * GB), "it still takes its space in the bin");
+        assert!(look.put_back("C:\\Users\\me\\Videos"));
+        assert!(!look.put_back("C:\\Users\\me\\Videos"), "once");
+        assert_eq!((&look.tree, look.kinds), (&was.tree, was.kinds));
+        // For good: the space is free.
+        assert!(look.take_out("C:\\Games", false));
+        assert_eq!((look.tree.size, look.free), (350 * GB, 550 * GB));
+        assert_eq!(look.kinds[Kind::Other.index()], 350 * GB);
+    }
+
     #[test]
     fn the_rest_is_what_no_kept_folder_holds() {
         let look = sample();
@@ -723,28 +1016,12 @@ mod tests {
     }
 
     #[test]
-    fn each_kinds_line_says_the_rule_that_really_decides_it() {
-        // Every ending a line names is that kind's.
-        for k in Kind::ALL {
-            let line = k.examples();
-            let endings: Vec<&str> = line.split([' ', ',']).filter_map(|w| w.strip_prefix('.')).collect();
-            for e in &endings {
-                assert_eq!(Kind::of_extension(e), k, "{line}");
-            }
-            assert_eq!(endings.is_empty(), matches!(k, Kind::Games | Kind::Windows | Kind::Other), "{line}");
-        }
-        // The game folders named are game folders, wherever they are; their DLLs are Games.
+    fn a_files_folder_decides_its_kind_before_its_ending() {
         for name in ["steamapps", "Epic Games", "XboxGames", "Riot Games", "GOG Galaxy", "EA Games", "Ubisoft Game Launcher", "Battle.net"] {
             assert_eq!(Zone::Any.inside(name, 3), Zone::Games, "{name}");
         }
-        // Each shop the Games line names has its folder, and the line names no other.
-        let games = Kind::Games.examples();
-        for (shop, folder) in [("Steam", "steamapps"), ("Epic", "epic games"), ("Xbox", "xboxgames"), ("Riot", "riot games"), ("GOG", "gog galaxy"), ("EA", "ea games"), ("Ubisoft", "ubisoft game launcher"), ("Battle.net", "battle.net")] {
-            assert!(games.contains(shop) && GAME_FOLDERS.contains(&folder), "{shop}");
-        }
-        assert_eq!(GAME_FOLDERS.len(), 8);
         // Steam's own folder, and a folder of games someone made, aren't game folders: what's in
-        // them counts by its extension (a DLL there is Apps), as the lines say.
+        // them counts by its extension (a DLL there is Apps).
         assert_eq!(Zone::Any.inside("Program Files (x86)", 1).inside("Steam", 2), Zone::Any);
         assert_eq!(Zone::Any.inside("Games", 1).inside("My game", 2), Zone::Any);
         assert_eq!(Kind::of_extension("dll"), Kind::Apps);

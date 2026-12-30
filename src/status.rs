@@ -132,6 +132,9 @@ impl StatusBar {
         if tab.waiting_long() {
             return "Loading\u{2026}".into(); // the list shows no rows of the old folder either
         }
+        if crate::diskspace::is_disk(&tab.path) {
+            return String::new(); // Disk space has no list to count
+        }
         // (A folded group's items count: they're only out of sight.)
         let shown = tab.view.len() + tab.groups.iter().filter(|g| g.folded).map(|g| g.total).sum::<usize>();
         // Hidden files that aren't shown aren't counted (like Explorer); a filter shows "3 of 12".

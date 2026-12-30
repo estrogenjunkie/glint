@@ -327,7 +327,7 @@ fn runs<T, K: PartialEq>(items: &[T], key: impl Fn(&T) -> K) -> Vec<&[T]> {
 /// Which file this is on which drive, to tell two names of the same file (hard links): the
 /// 128-bit id where the drive has one (ReFS's shorter ids can repeat). None when the drive gives
 /// no real id (all zeros, as some network drives do), so the file is never taken for another.
-fn file_id(f: &File) -> Option<(u64, u128)> {
+pub fn file_id(f: &File) -> Option<(u64, u128)> {
     let handle = HANDLE(f.as_raw_handle());
     let mut long = FILE_ID_INFO::default();
     // SAFETY: the handle belongs to `f`, which is open for the whole call; `long` is a buffer of

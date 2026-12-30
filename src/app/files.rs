@@ -526,6 +526,14 @@ impl AppState {
         }
     }
 
+    /// Deletes these (full paths; not the selection) to the Recycle Bin: Disk space's menu.
+    pub(super) fn delete_items(&mut self, paths: Vec<String>) {
+        if !paths.is_empty() {
+            let after = AfterJob::new(self.tab().id);
+            self.delete_asking(paths, false, after);
+        }
+    }
+
     /// The item the selection goes to when the selected ones are deleted: the first one below them
     /// that isn't selected, else the one just above them (like Explorer).
     fn next_after_selection(&self) -> Option<String> {
@@ -736,6 +744,16 @@ impl AppState {
         self.tags_follow(&moves);
         if let Some(crate::undo::Step::Recycled { paths }) = &outcome.undo {
             self.tags.recycled(paths);
+        }
+        // Disk space's pictures of the drives lose what was deleted (and get it back) at once.
+        match (&after.history, &outcome.undo) {
+            (None, Some(crate::undo::Step::Recycled { paths })) => self.disks.taken(paths, true),
+            (Some((true, crate::undo::Step::Recycled { paths })), _) if outcome.ok => self.disks.taken(paths, true),
+            (Some((false, crate::undo::Step::Recycled { paths })), _) if outcome.ok => self.disks.came_back(paths),
+            _ => {}
+        }
+        if outcome.ok {
+            self.disks.taken(&after.deleted, false);
         }
         if outcome.ok && self.tags.deleted(&after.deleted) {
             self.tags_changed();

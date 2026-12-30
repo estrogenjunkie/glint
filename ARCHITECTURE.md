@@ -109,7 +109,9 @@ All code is in `src/`.
 | `archive/edit.rs` | Changing what's inside a zip or 7z: removing, renaming, moving and adding items, with Ctrl+Z. |
 | `dupes.rs` | Finding duplicate files by their content. |
 | `diskspace.rs` | Disk space (Ctrl+Shift+U): what fills a drive, worked out in the background. |
-| `diskpage.rs` | Disk space's page, drawn in the file list's place. |
+| `diskpage.rs` | Disk space's page, drawn in the file list's place: its buttons, Changes, clicks and the right-click menu. |
+| `diskpage/ring.rs`, `diskpage/tree.rs`, `diskpage/drives.rs` | Its views: Big ring, Tree and map, All drives. |
+| `diskpage/things.rs` | A folder or file on those views: its path, its menu, its colour. |
 | `app/disk.rs` | Disk space in the app state: a look per drive, started when a tab opens it. |
 | `dragdrop.rs` | OLE drag and drop: the drop target, the drop menu, dragging items out. |
 | `ask.rs` | The question box ("Delete 3 items permanently?"). |

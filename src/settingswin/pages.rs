@@ -116,6 +116,7 @@ pub const LIVE: &[&str] = &[
     "DoubleClickUp",
     "CtrlWheelView",
     "DiskBarClick",
+    "DiskView",
     "Backspace",
     "@Search",
     "@Pins",
@@ -805,6 +806,8 @@ fn files(f: &Facts) -> Vec<Item> {
         ]),
         Item::Heading("Ask before deleting"),
         Item::Card(vec![choice("ConfirmDelete", "", None, &[(S("permanent"), "Only when deleting permanently"), (S("always"), "Always"), (S("never"), "Never")]).radios()]),
+        Item::Heading("Disk space"),
+        Item::Card(vec![choice("DiskView", "View", None, &[(S("ring"), "Big ring"), (S("tree"), "Tree and map"), (S("drives"), "All drives"), (S("changes"), "Changes")]).long()]),
         Item::Heading("Compress"),
         Item::Card(vec![
             choice(
@@ -1182,7 +1185,7 @@ mod tests {
         let headings = |p: usize| -> Vec<&str> { page(p, &facts(&values)).iter().filter_map(|i| if let Item::Heading(h) = i { Some(*h) } else { None }).collect() };
         assert_eq!(headings(0), ["Startup", "Home and tabs", "Mouse", "Default file explorer", "Right-click menu"]);
         assert_eq!(headings(1), ["Skin", "Layout", "Details panel", "Status bar", "Settings window"]);
-        assert_eq!(headings(2), ["Show", "Columns", "Folder rules", "Ask before deleting", "Compress"]);
+        assert_eq!(headings(2), ["Show", "Columns", "Folder rules", "Ask before deleting", "Disk space", "Compress"]);
         let under = |p: usize, heading: &'static str| -> Vec<&'static str> {
             let items = page(p, &facts(&values));
             let at = items.iter().position(|i| *i == Item::Heading(heading)).unwrap_or_else(|| panic!("{heading}"));

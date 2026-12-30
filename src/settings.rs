@@ -679,6 +679,34 @@ pub enum NewTab {
     ThisPc,
 }
 
+/// How Disk space shows a drive ("DiskView"), in any skin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiskView {
+    /// Rings round the drive, each one a folder deeper.
+    #[default]
+    Ring,
+    /// The folders as a tree, the biggest files, and a map of it all.
+    Tree,
+    /// Every drive side by side.
+    Drives,
+    /// What grew or shrank since the last scan.
+    Changes,
+}
+
+impl DiskView {
+    pub const ALL: [DiskView; 4] = [DiskView::Ring, DiskView::Tree, DiskView::Drives, DiskView::Changes];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            DiskView::Ring => "Big ring",
+            DiskView::Tree => "Tree and map",
+            DiskView::Drives => "All drives",
+            DiskView::Changes => "Changes",
+        }
+    }
+}
+
 /// What "Home" opens ("Home opens"): the sidebar's Home, and "Home folder" when Glint starts or a
 /// tab is opened.
 /// How big Home's Quick access tiles are ("HomeTiles").
@@ -1193,6 +1221,8 @@ pub struct Settings {
     /// Clicking a drive's usage bar in the sidebar opens Disk space for it (off: the bar is part of
     /// the drive's row, so a click opens the drive).
     pub disk_bar_click: bool,
+    /// How Disk space shows a drive: the last one picked, on its page or in Settings.
+    pub disk_view: DiskView,
     /// The custom sort order's rules; None: the starter rules.
     pub sort_recipe: Option<String>,
     /// The folders pinned to the sidebar (Ctrl+D, right-click > Pin to sidebar), in their order.
@@ -1398,6 +1428,7 @@ impl Default for Settings {
             remember_split: false,
             ctrl_wheel_view: false,
             disk_bar_click: false,
+            disk_view: DiskView::Ring,
             split_folder: None,
             split_ratio: 0.5,
             sort_recipe: None,
@@ -1506,6 +1537,8 @@ const CHOICES: &[&str] = &[
     "SortRecipe",
     // The sidebar's drive usage bars (sidebar.rs).
     "DiskBarClick",
+    // Disk space's page (diskpage.rs).
+    "DiskView",
     // The file list's (list.rs).
     "Size",
     "ShowSidebar",

@@ -293,6 +293,11 @@ impl Icons {
         self.store(path.to_string(), icon.map(LoadedIcon::into_raw))
     }
 
+    /// The icon files ending in `ext` ("mkv", lower case) have.
+    pub fn of_type(&self, ext: &str) -> IconId {
+        self.generic_sized(ext, &format!("x.{ext}"), FILE_ATTRIBUTE_NORMAL, false)
+    }
+
     /// The generic folder icon.
     pub fn folder(&self) -> IconId {
         self.generic_sized("\\folder", "folder", FILE_ATTRIBUTE_DIRECTORY, false)
