@@ -57,6 +57,7 @@ All code is in `src/`.
 | `commandbox.rs` | The command box (Ctrl+U): actions with their shortcuts, Go to a path, search here, and select by pattern. |
 | `pathbar.rs` | The clickable path, plus the shared box shapes (slanted, straight, rounded). |
 | `sidebar.rs` | Quick access, Pinned, This PC (drives with usage bars, Network), Cloud and Linux, Tags, and the Recycle Bin and Settings at the bottom; folding, menus and drop targets. |
+| `eject.rs` | The sidebar's eject button: which drives can be taken out, and asking Windows to let go of one. |
 | `sideicons.rs` | The sidebar's simple one-colour icons, drawn with lines. |
 | `home.rs` | Home's page, laid out like File Explorer's: Quick access tiles, then Recent and Favorites. |
 | `recent.rs` | Home's items: your folders, pinned folders, files opened lately, and favorites. |

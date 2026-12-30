@@ -619,6 +619,8 @@ enum Loaded {
     Reached { tab_id: u64, folder: Folder },
     /// The drive list; the number tells reads apart, so one that finishes late can't undo a newer one.
     Drives(u64, Vec<Drive>),
+    /// A drive was asked to eject ("D:\\", its name): whether it's gone (eject.rs).
+    Ejected { root: String, name: String, done: bool },
     /// The cloud and Linux folders found (extraplaces.rs).
     Extras(Vec<crate::extraplaces::Extra>),
     /// A file job (copy, delete, rename...) finished; see app/files.rs.
@@ -746,6 +748,8 @@ pub struct AppState {
     /// Drive-list reads asked for, and the newest one shown (see `Loaded::Drives`).
     drives_asked: u64,
     drives_shown: u64,
+    /// The drives being ejected right now ("D:\\"): not asked twice.
+    ejecting: Vec<String>,
     /// Disk space's looks, by drive (app/disk.rs).
     pub disks: disk::Disks,
     /// Windows telling about changes to the Recycle Bin while the active tab (this id) shows it
@@ -858,6 +862,7 @@ impl AppState {
             next_tab_id: 1,
             drives_asked: 0,
             drives_shown: 0,
+            ejecting: Vec::new(),
             disks: disk::Disks::default(),
             bin_watch: None,
             tags: crate::tags::Tags::open(),
@@ -946,6 +951,7 @@ impl AppState {
             next_tab_id: 2,
             drives_asked: 0,
             drives_shown: 0,
+            ejecting: Vec::new(),
             disks: disk::Disks::default(),
             bin_watch: None,
             subfolders: false,
@@ -1302,6 +1308,7 @@ impl AppState {
         match cmd {
             Command::Navigate(p) => self.navigate(&p),
             Command::DiskSpace(drive) => self.open_disk_space(drive),
+            Command::Eject(root) => self.eject(root),
             Command::DiskLookAgain(drive) => self.look_at_disk(&drive, true),
             Command::Back => self.back(),
             Command::Forward => self.forward(),
@@ -1806,6 +1813,28 @@ impl AppState {
         });
     }
 
+    /// Ejects a drive in the background (the button on its line in the sidebar). Windows asks this
+    /// window to let go of it first (`device_change`), so the UI thread must stay free.
+    fn eject(&mut self, root: String) {
+        if self.ejecting.contains(&root) {
+            return;
+        }
+        let Some(name) = self.drives.iter().find(|d| d.root == root).map(|d| d.name.clone()) else { return };
+        let (tx, hwnd, r, n) = (self.tx.clone(), self.hwnd.clone(), root.clone(), name.clone());
+        let started = shell::background("eject", move || {
+            let done = crate::eject::eject(&r);
+            if tx.send(Loaded::Ejected { root: r, name: n, done }).is_ok() {
+                wake(&hwnd);
+            }
+        });
+        if started {
+            self.say(format!("Ejecting {name}."));
+            self.ejecting.push(root);
+        } else {
+            self.say(format!("Failed to eject {name}. Try again."));
+        }
+    }
+
     /// Looks for the cloud and Linux folders again (one look at a time: it can take a while).
     fn refresh_extras(&mut self) {
         if self.extras_asked {
@@ -1829,6 +1858,12 @@ impl AppState {
                     changed = true;
                 }
                 Loaded::DiskProgress => changed = true,
+                Loaded::Ejected { root, name, done } => {
+                    self.ejecting.retain(|r| *r != root);
+                    self.say(if done { format!("{name} can be taken out now.") } else { format!("Failed to eject {name}. Something on it is still in use.") });
+                    self.refresh_drives();
+                    changed = true;
+                }
                 Loaded::Extras(found) => {
                     self.extras_asked = false;
                     self.extras = found;

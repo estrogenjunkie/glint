@@ -72,6 +72,7 @@ pub enum P {
     SidebarHeadings,
     DriveBarH,
     DriveBars,
+    EjectButton,
     ListRows,
     ColumnLines,
     ListIcon,
@@ -134,6 +135,7 @@ pub const ALL: [P; COUNT] = [
     P::SidebarHeadings,
     P::DriveBarH,
     P::DriveBars,
+    P::EjectButton,
     P::ListRows,
     P::ColumnLines,
     P::ListIcon,
@@ -215,6 +217,7 @@ pub const SPECS: [Spec; COUNT] = [
     words("sidebar-headings", "the sidebar's headings (Quick access, This PC): shown, capitals or hidden", &[("shown", "Shown"), ("capitals", "CAPITALS"), ("hidden", "Hidden")]),
     num("drive-bar-height", "how thick the drives' usage bars are, 1 to 10", 1.0, 10.0, 3.0, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0]),
     words("drive-bars", "the drives' usage bars: always, full (only when nearly full) or never", &[("always", "Always"), ("full", "When nearly full"), ("never", "Never")]),
+    words("eject-button", "the eject button on USB drives and discs in the sidebar: always, hover (only under the mouse) or never", &[("always", "Always"), ("hover", "Hover"), ("never", "Never")]),
     words("list-rows", "what's between the file list's rows: nothing, lines or stripes", &[("nothing", "Nothing"), ("lines", "Lines"), ("stripes", "Stripes")]),
     flag("column-lines", "lines between the file list's columns, down the rows: true or false", false),
     num("list-icon-size", "the file list's icons at the small size, 12 to 32", 12.0, 32.0, 16.0, ICON_OFFER),
@@ -355,6 +358,14 @@ pub enum DriveBars {
     Never,
 }
 
+/// The eject button on the sidebar's USB drives and discs (`eject-button`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EjectButton {
+    Always,
+    Hover,
+    Never,
+}
+
 /// Between the file list's rows (`list-rows`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListRows {
@@ -465,6 +476,9 @@ impl Parts {
     }
     pub fn drive_bars(&self) -> DriveBars {
         [DriveBars::Always, DriveBars::Full, DriveBars::Never][self.word(P::DriveBars).min(2)]
+    }
+    pub fn eject_button(&self) -> EjectButton {
+        [EjectButton::Always, EjectButton::Hover, EjectButton::Never][self.word(P::EjectButton).min(2)]
     }
     pub fn list_rows(&self) -> ListRows {
         [ListRows::Nothing, ListRows::Lines, ListRows::Stripes][self.word(P::ListRows).min(2)]

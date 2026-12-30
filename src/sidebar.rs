@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer, SystemParamet
 use crate::app::{can_pin, AppState};
 use crate::folder::Drive;
 use crate::icons::{self, IconId, Icons, LoadedIcon};
-use crate::parts::{DriveBars, Headings, P};
+use crate::parts::{DriveBars, EjectButton, Headings, P};
 use crate::recent;
 use crate::settings::{HomePage, SIDEBAR_WIDTHS};
 use crate::recycle;
@@ -92,6 +92,9 @@ const FULL_AT: f32 = 0.9;
 const CLASSIC_BAR_H: f32 = 9.0;
 /// How much of a drive row the name gets (the rest holds the bar).
 const DRIVE_TEXT_H: f32 = size::ROW_H - 8.0;
+/// The eject button at the end of a USB drive's or a disc's line: how wide it is, and its icon.
+const EJECT_W: f32 = 22.0;
+const EJECT_ICON: f32 = 14.0;
 /// The space between a drive's name and its 98 / 2000 progress bar.
 const CLASSIC_BAR_GAP: f32 = 1.0;
 /// `sidebar-style: panels`: the space around and between the panels, their header bars' height,
@@ -294,6 +297,11 @@ pub struct Sidebar {
     /// With panels: the drives' bar thickness (the skin's drive-bar-height, else PANEL_BAR_H).
     panel_bar_h: f32,
     drive_bars: DriveBars,
+    /// The skin's `eject-button`; whether the mouse was over one when we last looked, and the drive
+    /// whose button is held down (it ejects when the button comes up on it).
+    eject_button: EjectButton,
+    over_eject: bool,
+    eject_press: Option<String>,
     text: f32,
     /// The skin's `sidebar-scrollbar-show: using` (see `list::bar_in_use`).
     bars_while_used: bool,
@@ -361,6 +369,9 @@ impl Sidebar {
             drive_bar_h: BAR_H,
             panel_bar_h: PANEL_BAR_H,
             drive_bars: DriveBars::Always,
+            eject_button: EjectButton::Always,
+            over_eject: false,
+            eject_press: None,
             text: 0.0,
             bars_while_used: false,
             bars_hidden: false,
@@ -408,6 +419,7 @@ impl Sidebar {
         self.drive_bar_h = parts.num(P::DriveBarH);
         self.panel_bar_h = parts.get(P::DriveBarH).unwrap_or(PANEL_BAR_H);
         self.drive_bars = parts.drive_bars();
+        self.eject_button = parts.eject_button();
         self.text = parts.num(P::SidebarText);
         self.bars_while_used = parts.sidebar_scrollbar_while_used();
         self.bars_hidden = parts.sidebar_scrollbar_hidden();
@@ -850,9 +862,54 @@ impl Sidebar {
         (text_x, (right - text_x).max(0.0))
     }
 
+    /// Whether a drive's usage bar shows, and how full it is: the skin's drive-bars say always, only
+    /// when nearly full, or never.
+    fn bar_of(&self, drive: &Drive) -> Option<f32> {
+        usage(drive).filter(|&used| match self.drive_bars {
+            DriveBars::Always => true,
+            DriveBars::Full => used >= FULL_AT,
+            DriveBars::Never => false,
+        })
+    }
+
+    /// Where a drive's eject button is, or None when it has none: beside its name, above the usage
+    /// bar. `hovered`: the mouse is on the line.
+    fn eject_rect(&self, item: Item, row: Rect, hovered: bool, app: &AppState) -> Option<Rect> {
+        let Item::Drive(i) = item else { return None };
+        let drive = app.drives.get(i).filter(|d| d.ejectable)?;
+        let shown = match self.eject_button {
+            EjectButton::Always => true,
+            EjectButton::Hover => hovered,
+            EjectButton::Never => false,
+        };
+        if !shown {
+            return None;
+        }
+        let h = match self.bar_of(drive) {
+            Some(_) if self.panels => row.h - self.panel_bar_h.max(PANEL_BAR_H) - 8.0,
+            Some(_) => self.drive_text_h(),
+            None => row.h,
+        };
+        let (x, w) = self.name_span(row);
+        // Its icon ends where the usage bar does.
+        let right = x + w + (EJECT_W - EJECT_ICON) / 2.0;
+        Some(Rect::new(right - EJECT_W, row.y, EJECT_W, h))
+    }
+
+    /// The drive whose eject button is at `p`.
+    fn eject_at(&self, p: Point, app: &AppState) -> Option<String> {
+        let placed = self.items.get(self.item_at(p)?)?;
+        let row = self.line_rect(placed.item, self.top_of(placed), placed.h);
+        let at = self.eject_rect(placed.item, row, true, app)?;
+        if !at.contains(p) {
+            return None;
+        }
+        self.path_of(placed.item, app).map(str::to_string)
+    }
+
     /// Draws a place's line; returns its whole name and where it is when the name was cut short
     /// (for `paint_tip`).
-    fn paint_place(&self, r: &mut Renderer, theme: &Theme, app: &AppState, item: Item, row: Rect, state: RowState) -> Option<(String, Rect)> {
+    fn paint_place(&self, r: &mut Renderer, theme: &Theme, app: &AppState, item: Item, row: Rect, state: RowState, hovered: bool) -> Option<(String, Rect)> {
         // In a panel, rows have round ends (in a rounded skin).
         let radius = if self.panels { theme.corner(row.h) } else { 0.0 };
         let seven = theme.era == crate::theme::Era::Win7;
@@ -975,20 +1032,34 @@ impl Sidebar {
                     Some(id) => r.icon(&app.icons, id, icon),
                     None => draw_drive_glyph(r, icon, theme.muted, theme.text),
                 }
-                // The skin's drive-bars: always, only when nearly full, or never.
-                let shown = |used: f32| match self.drive_bars {
-                    DriveBars::Always => true,
-                    DriveBars::Full => used >= FULL_AT,
-                    DriveBars::Never => false,
-                };
-                match usage(drive).filter(|&used| shown(used)) {
+                // The eject button; the name keeps clear of it.
+                let eject = self.eject_rect(item, row, hovered, app);
+                let name_w = eject.map_or(text_w, |b| (b.x - 2.0 - text_x).max(0.0));
+                if let Some(b) = eject {
+                    let hot = hovered && self.mouse.is_some_and(|p| b.contains(p));
+                    let on_mark = selected && !label_only && !links;
+                    if hot {
+                        let h = (b.h - 2.0).min(EJECT_W);
+                        let back = Rect::new(b.x, r.snap(b.y + (b.h - h) / 2.0), b.w, h);
+                        r.fill_paint(back, theme.corner(back.h).min(4.0), &theme.hover_paint);
+                    }
+                    let ink = if on_mark {
+                        theme.sidebar_selection_text
+                    } else if hot {
+                        theme.sidebar_text
+                    } else {
+                        self.readable(theme.muted, false, theme)
+                    };
+                    crate::lucide::draw_at(r, crate::lucide::EJECT, Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0), EJECT_ICON, ink);
+                }
+                match self.bar_of(drive) {
                     Some(used) if theme.era.classic() && !self.panels => {
-                        cut = put(r, &drive.name, Rect::new(text_x, row.y, text_w, top_h));
+                        cut = put(r, &drive.name, Rect::new(text_x, row.y, name_w, top_h));
                         let bar = Rect::new(text_x, row.bottom() - bar_bottom - CLASSIC_BAR_H, text_w, CLASSIC_BAR_H);
                         classic_usage(r, theme, bar, used);
                     }
                     Some(used) => {
-                        cut = put(r, &drive.name, Rect::new(text_x, row.y, text_w, top_h));
+                        cut = put(r, &drive.name, Rect::new(text_x, row.y, name_w, top_h));
                         let bar = Rect::new(text_x, row.bottom() - bar_bottom - bar_h, text_w, bar_h);
                         // Round ends in a rounded skin, and the edge of the path box if it has one.
                         let radius = theme.corner(bar_h);
@@ -1003,7 +1074,7 @@ impl Sidebar {
                         }
                     }
                     None => {
-                        cut = put(r, &drive.name, Rect::new(text_x, row.y, text_w, row.h));
+                        cut = put(r, &drive.name, Rect::new(text_x, row.y, name_w, row.h));
                     }
                 }
             }
@@ -1431,8 +1502,12 @@ impl Component for Sidebar {
                     } else {
                         RowState::Normal
                     };
-                    if let Some((text, name)) = self.paint_place(r, theme, app, item, row, state).filter(|_| hovered) {
+                    if let Some((text, name)) = self.paint_place(r, theme, app, item, row, state, hovered).filter(|_| hovered) {
                         tip_here = Some((index, text, name));
+                    }
+                    // Over the eject button, the box says what it does.
+                    if let Some(b) = self.eject_rect(item, row, hovered, app).filter(|b| hovered && self.mouse.is_some_and(|p| b.contains(p))) {
+                        tip_here = Some((index, "Eject".to_string(), b));
                     }
                     if dropping && self.panels {
                         let radius = theme.corner(row.h);
@@ -1514,7 +1589,13 @@ impl Component for Sidebar {
             }
             return Effect::Redraw;
         }
-        let effect = self.update_hover();
+        let mut effect = self.update_hover();
+        let over_eject = self.eject_at(e.pos, app).is_some();
+        if over_eject != self.over_eject {
+            self.over_eject = over_eject;
+            self.wait_for_tip(self.hover.is_some());
+            effect = Effect::Redraw;
+        }
         if entered {
             Effect::Redraw
         } else {
@@ -1524,6 +1605,7 @@ impl Component for Sidebar {
 
     fn mouse_leave(&mut self, _ctx: &Ctx, _app: &mut AppState) -> Effect {
         self.mouse = None;
+        self.over_eject = false;
         let effect = self.update_hover();
         if self.bars_while_used {
             Effect::Redraw
@@ -1534,6 +1616,7 @@ impl Component for Sidebar {
 
     fn mouse_down(&mut self, ctx: &Ctx, e: &MouseEvent, app: &mut AppState) -> Effect {
         self.tip_shown = false;
+        self.eject_press = None;
         self.rebuild(app);
         // An older Windows' scroll bar arrow buttons: a line up or down.
         if self.track().is_some() && e.button == MouseButton::Left {
@@ -1564,6 +1647,13 @@ impl Component for Sidebar {
         let Some(at) = self.item_at(e.pos) else { return Effect::None };
         let item = self.items[at].item;
         let path = self.path_of(item, app).map(str::to_string);
+        // The eject button: ejects when the button comes up on it, so a slip can be moved away from.
+        if e.button == MouseButton::Left {
+            self.eject_press = self.eject_at(e.pos, app);
+            if self.eject_press.is_some() {
+                return Effect::Redraw;
+            }
+        }
         // A drive's usage bar (under its name): Disk space for that drive, when that's turned on (it's
         // easily hit by mistake; the right-click menu has Disk space too).
         if let (MouseButton::Left, Item::Drive(i), Some(root), true) = (e.button, item, path.as_ref(), app.settings.disk_bar_click) {
@@ -1607,7 +1697,11 @@ impl Component for Sidebar {
         }
     }
 
-    fn mouse_up(&mut self, _ctx: &Ctx, _e: &MouseEvent, app: &mut AppState) -> Effect {
+    fn mouse_up(&mut self, _ctx: &Ctx, e: &MouseEvent, app: &mut AppState) -> Effect {
+        if let Some(root) = self.eject_press.take() {
+            self.rebuild(app);
+            return if self.eject_at(e.pos, app).as_ref() == Some(&root) { Effect::Command(Command::Eject(root)) } else { Effect::Redraw };
+        }
         if let Some(p) = self.pin_press.take() {
             if !p.moving {
                 return Effect::Command(Command::Navigate(p.path));
@@ -1998,7 +2092,7 @@ mod tests {
     use crate::settings::Settings;
 
     fn drive(root: &str) -> Drive {
-        Drive { root: root.into(), name: format!("Local Disk ({})", &root[..2]), kind_name: "Local Disk", total: 100, free: 50, ready: true }
+        Drive { root: root.into(), name: format!("Local Disk ({})", &root[..2]), kind_name: "Local Disk", total: 100, free: 50, ready: true, ejectable: false }
     }
 
     /// A sidebar 210 x `h` at (0, 80) with three places, two pins and two drives, and its app.
@@ -2019,6 +2113,51 @@ mod tests {
     fn at(s: &Sidebar, item: Item, x: f32) -> MouseEvent {
         let row = s.row_of(item).unwrap_or_else(|| panic!("no {item:?}"));
         MouseEvent { pos: Point::new(x, row.y + row.h / 2.0), button: MouseButton::Left, mods: Default::default(), wheel: 0.0 }
+    }
+
+    /// The eject button: on a drive that can be taken out only, as the skin says, and it ejects only
+    /// when the mouse button also comes up on it. Beside it the line opens the drive.
+    #[test]
+    fn the_eject_button_ejects_its_drive() {
+        let (mut s, mut app, ctx) = sidebar(900.0);
+        app.drives[1].ejectable = true;
+        s.rebuild(&app);
+        let rect = |s: &Sidebar, app: &AppState, i: usize, hovered: bool| s.eject_rect(Item::Drive(i), s.row_of(Item::Drive(i)).unwrap(), hovered, app);
+        assert_eq!(rect(&s, &app, 0, true), None, "the PC's own disk");
+        let b = rect(&s, &app, 1, false).expect("shown without the mouse");
+        let row = s.row_of(Item::Drive(1)).unwrap();
+        assert!(b.x > row.x && b.right() <= row.right() && b.y >= row.y && b.bottom() <= row.bottom(), "inside its line");
+        let on = MouseEvent { pos: Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0), button: MouseButton::Left, mods: Default::default(), wheel: 0.0 };
+        let beside = MouseEvent { pos: Point::new(b.x - 30.0, on.pos.y), ..on };
+
+        assert!(matches!(s.mouse_down(&ctx, &on, &mut app), Effect::Redraw), "nothing happens yet");
+        assert!(matches!(s.mouse_up(&ctx, &on, &mut app), Effect::Command(Command::Eject(d)) if d == "D:\\"));
+        assert!(matches!(s.mouse_up(&ctx, &on, &mut app), Effect::None), "only once");
+        s.mouse_down(&ctx, &on, &mut app);
+        assert!(matches!(s.mouse_up(&ctx, &beside, &mut app), Effect::Redraw), "moved away: not ejected");
+        assert!(matches!(s.mouse_down(&ctx, &beside, &mut app), Effect::Command(Command::Navigate(d)) if d == "D:\\"));
+        let right = MouseEvent { button: MouseButton::Right, ..on };
+        assert!(matches!(s.mouse_down(&ctx, &right, &mut app), Effect::Menu(_)), "the line's own menu");
+
+        s.eject_button = EjectButton::Hover;
+        assert_eq!(rect(&s, &app, 1, false), None);
+        assert_eq!(rect(&s, &app, 1, true), Some(b));
+        s.eject_button = EjectButton::Never;
+        assert_eq!(rect(&s, &app, 1, true), None);
+        assert!(s.eject_at(on.pos, &app).is_none());
+    }
+
+    /// A skin's `eject-button` reaches the sidebar; without one the button always shows.
+    #[test]
+    fn the_skin_says_when_the_eject_button_shows() {
+        let (mut s, mut app, _) = sidebar(900.0);
+        assert_eq!(s.eject_button, EjectButton::Always);
+        for (word, want) in [("hover", EjectButton::Hover), ("never", EjectButton::Never), ("always", EjectButton::Always)] {
+            let own = [("eject-button".to_string(), (word.to_string(), 1))].into_iter().collect();
+            app.theme.parts = crate::parts::read(&own, &Default::default(), &mut Vec::new());
+            s.rebuild(&app);
+            assert_eq!(s.eject_button, want);
+        }
     }
 
     /// Settings is marked while its tab is on screen, not while a folder's tab is.

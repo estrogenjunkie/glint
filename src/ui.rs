@@ -222,6 +222,8 @@ pub enum Command {
     Navigate(String),
     /// Disk space (Ctrl+Shift+U) for this drive ("C:\\"), or the drive on screen.
     DiskSpace(Option<String>),
+    /// Eject this drive ("D:\\"): the button on its line in the sidebar.
+    Eject(String),
     /// Disk space's SCAN AGAIN: a new look at the drive.
     DiskLookAgain(String),
     Back,

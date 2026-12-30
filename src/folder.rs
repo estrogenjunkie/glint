@@ -236,6 +236,8 @@ pub struct Drive {
     pub free: u64,
     /// False for an empty card reader or DVD drive.
     pub ready: bool,
+    /// It can be taken out: the sidebar's eject button (eject.rs).
+    pub ejectable: bool,
 }
 
 /// Which column a list is sorted by.
@@ -466,7 +468,7 @@ pub fn read_drives() -> Vec<Drive> {
                 6 => "RAM Disk",
                 _ => "Local Disk",
             };
-            Drive { name: format!("{kind_name} ({letter}:)"), root, kind_name, total: 0, free: 0, ready: false }
+            Drive { name: format!("{kind_name} ({letter}:)"), root, kind_name, total: 0, free: 0, ready: false, ejectable: false }
         })
         .collect();
 
@@ -487,6 +489,9 @@ pub fn read_drives() -> Vec<Drive> {
             d.name = format!("{label} ({})", &d.root[..2]);
         }
         (d.total, d.free, d.ready) = (total, free, true);
+    }
+    for d in &mut drives {
+        d.ejectable = crate::eject::can_eject(&d.root, d.kind_name, d.ready);
     }
     // A drive that didn't answer in time keeps the name it had when it last did.
     let known = drives_known();

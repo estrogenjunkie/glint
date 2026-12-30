@@ -756,12 +756,24 @@ pub(crate) fn own_disk(letter: u8) -> bool {
 /// disk that comes out. An external USB disk calls itself a fixed disk, so its bus is asked.
 /// False when Windows won't say.
 fn plugged_in(letter: u8) -> bool {
+    bus_of(letter).is_some_and(|(comes_out, bus)| comes_out || matches!(bus, 4 | 7 | 0xC | 0xD)) // 1394, USB, SD, MMC
+}
+
+/// Whether a drive that calls itself a fixed disk hangs on a cable or in a card slot (1394, USB, SD).
+/// Not MMC: that's the soldered-in disk of small laptops and tablets.
+pub(crate) fn on_outside_bus(letter: u8) -> bool {
+    bus_of(letter).is_some_and(|(_, bus)| matches!(bus, 4 | 7 | 0xC))
+}
+
+/// Whether a drive's disk comes out, and what it's connected to (a STORAGE_BUS_TYPE). None when
+/// Windows won't say.
+fn bus_of(letter: u8) -> Option<(bool, u32)> {
     const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
     let volume = wide(&format!("\\\\.\\{}:", letter as char));
     // SAFETY: a NUL-terminated path that outlives the call. No access asked for: the question
     // needs none, and nothing is read from or written to the disk.
     let Ok(handle) = (unsafe { CreateFileW(PCWSTR(volume.as_ptr()), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }) else {
-        return false;
+        return None;
     };
     // STORAGE_PROPERTY_QUERY: StorageDeviceProperty, PropertyStandardQuery.
     let query = [0u32; 3];
@@ -775,10 +787,9 @@ fn plugged_in(letter: u8) -> bool {
         asked
     };
     if asked.is_err() || got < 32 {
-        return false;
+        return None;
     }
-    let bus = u32::from_le_bytes([out[28], out[29], out[30], out[31]]);
-    out[10] != 0 || matches!(bus, 4 | 7 | 0xC | 0xD) // 1394, USB, SD, MMC
+    Some((out[10] != 0, u32::from_le_bytes([out[28], out[29], out[30], out[31]])))
 }
 
 /// Whether nothing is at `path` any more (not just out of reach: no permission, say).

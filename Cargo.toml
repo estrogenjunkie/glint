@@ -46,6 +46,8 @@ regex-lite = "=0.1.9"
 [dependencies.windows]
 version = "=0.62.2"
 features = [
+    # Ejecting external hard disks (eject.rs).
+    "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D",
@@ -80,6 +82,8 @@ features = [
     "Win32_System_IO",
     # The new Glint.exe's version check has a time limit, which stops what it started too (update.rs).
     "Win32_System_JobObjects",
+    # Which disk a drive is on (eject.rs).
+    "Win32_System_Ioctl",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",

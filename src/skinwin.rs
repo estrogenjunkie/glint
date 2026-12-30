@@ -651,6 +651,7 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
                 part(P::SidebarHeadings, "Headings"),
                 part(P::DriveBars, "Drive bars"),
                 part(P::DriveBarH, "Drive bar thickness"),
+                part(P::EjectButton, "Eject button"),
                 (Ctl::SidebarEdge, "Sidebar line width", "Sidebar only. Side: Selection"),
                 col("sidebar", "Sidebar background"),
                 col("sidebar-text", "Sidebar text"),

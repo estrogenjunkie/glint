@@ -56,6 +56,7 @@ mod codebox;
 mod complete;
 mod ask;
 mod details;
+mod eject;
 mod eraicons;
 mod extraplaces;
 mod skinmenu;
