@@ -2264,7 +2264,7 @@ mod tests {
         let one = crate::settings::Workspace { name: "Work".into(), tabs: vec![crate::settings::SavedTab::from_path("C:\\")], ..Default::default() };
         app.settings.workspaces.push(one);
         app.settings.open_workspace = Some("Work".into());
-        assert_eq!(labels(s.mouse_down(&ctx, &left, &mut app)), ["Work\t1 tab", "Save tabs as a workspace\u{2026}"]);
+        assert_eq!(labels(s.mouse_down(&ctx, &left, &mut app)), ["Work\t1 tab", "Save tabs as a workspace\u{2026}", "Leave workspace"]);
         assert_eq!(labels(s.mouse_down(&ctx, &right, &mut app)), ["Rename", "Remove", "Hide from sidebar"]);
         assert_eq!(s.drop_target(left.pos, &app), None);
 

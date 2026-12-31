@@ -43,6 +43,8 @@ impl AppState {
         self.hidden = false;
         if self.settings.startup != Startup::Restore && (seen || open.is_some()) {
             let mut old = std::mem::take(&mut self.tabs);
+            // (Fresh tabs are no workspace's.)
+            (self.settings.open_workspace, self.settings.tabs_before, self.workspace_undo) = (None, None, None);
             // Pinned tabs stay as they are, first in the row.
             let mut i = 0;
             while i < old.len() {

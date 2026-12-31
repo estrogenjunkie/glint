@@ -89,7 +89,7 @@ All code is in `src/`.
 | `app/skins.rs` | Using a skin: picking one, light and dark versions, applying changes. |
 | `app/split.rs` | Split view: two folders side by side, and Open, Copy and Move to the other side. |
 | `app/forms.rs` | What the form box asks for: naming a workspace, and renaming many files at once. |
-| `app/workspaces.rs` | Workspaces: opening, saving, renaming and removing them, and undoing that. |
+| `app/workspaces.rs` | Workspaces: opening, leaving, saving, renaming and removing them, and undoing that. |
 | `folder.rs` | The disk: reading folders, drives, sorting, the filter's rules, formatting sizes and dates, path helpers. |
 | `lastseen.rs` | What a network folder held the last time it was read, for when the server is off or slow. |
 | `search.rs` | Searching subfolders for the filter text on a thread of its own. |

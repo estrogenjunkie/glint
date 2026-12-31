@@ -291,8 +291,9 @@ fn main() {
     let restored = same_tabs.as_ref().unwrap_or(&loaded);
     let reopen_split = (main && settings::split_at_start(restored)).then(|| loaded.split_folder.clone()).flatten();
     let workspace = main.then(|| settings::workspace_at_start(restored)).flatten();
+    let own_tabs = main.then(|| settings::tabs_before_at_start(restored)).flatten();
     let mut loaded = loaded;
-    loaded.open_workspace = workspace;
+    (loaded.open_workspace, loaded.tabs_before) = (workspace, own_tabs);
     let mut app = app::AppState::new(loaded, &tabs, active, dark);
     keymap::remember(&app.settings.shortcuts);
     if let Some(folder) = reopen_split {

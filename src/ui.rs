@@ -257,6 +257,8 @@ pub enum Command {
     SaveWorkspaceChanges,
     /// Open workspace `i`: its tabs in place of the ones open now (pinned tabs stay).
     OpenWorkspace(usize),
+    /// Leave the workspace that's open: the tabs from before it come back.
+    LeaveWorkspace,
     /// Open the tabs of workspace `i` after the ones open now.
     AddWorkspace(usize),
     /// Give workspace `i` another name (asked for).

@@ -15,7 +15,8 @@ const RENAME: u32 = 10_300;
 const REMOVE: u32 = 10_400;
 const SAVE_CHANGES: u32 = 10_500;
 const SAVE_AS: u32 = 10_501;
-const END: u32 = 10_502;
+const LEAVE: u32 = 10_502;
+const END: u32 = 10_503;
 
 /// The longest name a menu shows whole, in letters.
 const NAME_MAX: usize = 48;
@@ -34,10 +35,11 @@ pub fn list(app: &AppState) -> Vec<MenuItem> {
     app.settings.workspaces.iter().enumerate().map(item).collect()
 }
 
-/// "Save changes to ..." (when there are any) and "Save tabs as a workspace…".
+/// "Save changes to ..." (when there are any), "Save tabs as a workspace…" and "Leave workspace" (in one).
 pub fn saving(app: &AppState) -> Vec<MenuItem> {
     let changed = app.open_workspace_index().filter(|_| app.workspace_changed()).map(|i| MenuItem::new(SAVE_CHANGES, &format!("Save changes to {}", label(&app.settings.workspaces[i].name))));
-    changed.into_iter().chain([MenuItem::new(SAVE_AS, "Save tabs as a workspace\u{2026}")]).collect()
+    let leave = app.can_leave_workspace().then(|| MenuItem::new(LEAVE, "Leave workspace"));
+    changed.into_iter().chain([MenuItem::new(SAVE_AS, "Save tabs as a workspace\u{2026}")]).chain(leave).collect()
 }
 
 /// What can be done with workspace `n`.
@@ -63,7 +65,8 @@ pub fn pick(id: u32, tag: u32, mouse: Point) -> Option<Effect> {
         RENAME..REMOVE => Effect::Command(Command::RenameWorkspace(n(RENAME))),
         REMOVE..SAVE_CHANGES => Effect::Command(Command::RemoveWorkspace(n(REMOVE))),
         SAVE_CHANGES => Effect::Command(Command::SaveWorkspaceChanges),
-        SAVE_AS..END => Effect::Command(Command::SaveWorkspace),
+        SAVE_AS => Effect::Command(Command::SaveWorkspace),
+        LEAVE..END => Effect::Command(Command::LeaveWorkspace),
         _ => return None,
     })
 }
@@ -91,7 +94,7 @@ mod tests {
         a.settings.open_workspace = Some("R&D".into());
         let items = list(&a);
         assert_eq!(items.iter().map(|i| (i.label.as_str(), i.checked)).collect::<Vec<_>>(), [("Work\t2 tabs", false), ("R&&D\t1 tab", true)]);
-        assert_eq!(saving(&a).len(), 1, "nothing changed");
+        assert_eq!(saving(&a).iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Save tabs as a workspace\u{2026}", "Leave workspace"], "nothing changed");
         a.tabs[0].path = "C:\\elsewhere".into();
         assert_eq!(saving(&a)[0].label, "Save changes to R&&D");
     }
@@ -128,6 +131,7 @@ mod tests {
         assert_eq!(does, [Command::OpenWorkspace(last), Command::AddWorkspace(last), Command::RenameWorkspace(last), Command::RemoveWorkspace(last)]);
         assert_eq!(command(SAVE_CHANGES), Command::SaveWorkspaceChanges);
         assert_eq!(command(SAVE_AS), Command::SaveWorkspace);
+        assert_eq!(command(LEAVE), Command::LeaveWorkspace);
         assert!(pick(5, 1, at).is_none() && pick(END, 1, at).is_none());
     }
 }

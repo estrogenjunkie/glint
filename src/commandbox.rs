@@ -180,6 +180,9 @@ pub fn actions(app: &AppState) -> Vec<Item> {
     if let Some(i) = app.open_workspace_index().filter(|_| app.workspace_changed()) {
         v.push(Item::new(&format!("Save changes to workspace: {}", s.workspaces[i].name), "", Run(Command::SaveWorkspaceChanges)));
     }
+    if app.can_leave_workspace() {
+        v.push(Item::new("Leave workspace", "", Run(Command::LeaveWorkspace)));
+    }
     for (n, w) in s.workspaces.iter().enumerate() {
         v.push(Item::new(&format!("Open workspace: {}", w.name), "", Run(Command::OpenWorkspace(n))));
     }
@@ -1009,10 +1012,11 @@ mod tests {
         let app = AppState::for_tests(Settings { workspaces: vec![one("Office"), one("Photos & 2024 \u{2014} trip")], open_workspace: Some("Office".into()), ..Default::default() });
         let all = actions(&app);
         let rows = rows_for(&all, "workspace");
-        for want in [Command::SaveWorkspace, Command::SaveWorkspaceChanges, Command::OpenWorkspace(0), Command::OpenWorkspace(1), Command::RemoveWorkspace(0), Command::RemoveWorkspace(1)] {
+        for want in [Command::SaveWorkspace, Command::SaveWorkspaceChanges, Command::LeaveWorkspace, Command::OpenWorkspace(0), Command::OpenWorkspace(1), Command::RemoveWorkspace(0), Command::RemoveWorkspace(1)] {
             assert!(rows.iter().any(|r| r.action == Action::Run(want.clone())), "{want:?}: {:?}", names(&rows));
         }
         assert_eq!(rows_for(&all, "open trip")[0].action, Action::Run(Command::OpenWorkspace(1)));
+        assert_eq!(rows_for(&all, "leave")[0].action, Action::Run(Command::LeaveWorkspace));
         assert_eq!(rows_for(&all, "remove office")[0].action, Action::Run(Command::RemoveWorkspace(0)));
         // Settings still come first for what starts their name.
         assert_eq!(rows_for(&all, "settings")[0].name, "Settings");

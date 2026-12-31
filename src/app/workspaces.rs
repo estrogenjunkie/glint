@@ -6,6 +6,9 @@
 //! Pinned tabs always stay, so they aren't saved in a workspace. (Older versions saved them too: such
 //! a tab opens as an ordinary one, unless a pinned tab already shows its folder.)
 //!
+//! The tabs from before the first one are kept ("TabsBefore" in settings.json), also while going from one
+//! to another and after a restart that brings the tabs back: "Leave workspace" puts them back.
+//!
 //! The open workspace isn't saved by itself: when its tabs, their sorting or view, or split view
 //! aren't as saved, the row shows a dot and the list has "Save changes to ...".
 
@@ -15,7 +18,9 @@ use crate::settings::{self, sort_key, SavedTab, Workspace, MAX_WORKSPACES};
 /// How it was before a workspace was opened, added or removed, for the note's Undo.
 pub(super) enum Before {
     /// Other tabs were open (the pinned ones are still there).
-    Tabs { tabs: Vec<ClosedTab>, closed: Vec<ClosedTab>, active: usize, split: Option<usize>, open: Option<String> },
+    Tabs { tabs: Vec<ClosedTab>, closed: Vec<ClosedTab>, active: usize, split: Option<usize>, open: Option<String>, own: Option<Workspace> },
+    /// This one was left, and its tabs stayed.
+    Left { open: Option<String> },
     /// The tabs with these ids weren't open; tab `active` was in use.
     Added { ids: Vec<u64>, active: u64, open: Option<String> },
     /// This workspace was at `at`.
@@ -54,7 +59,14 @@ impl AppState {
         }
         let mut all = self.snapshot().tabs;
         let tabs: Vec<SavedTab> = mine.iter().map(|&i| std::mem::replace(&mut all[i], SavedTab::from_path(""))).collect();
-        (!tabs.is_empty()).then(|| Workspace { name: name.to_string(), tabs, active: place(active).unwrap_or(0), split: split.map(|i| self.tabs[i].path.clone()) })
+        (!tabs.is_empty()).then(|| Workspace { name: name.to_string(), tabs, active: place(active).unwrap_or(0), split: split.map(|i| self.tabs[i].path.clone()), pinned_in_use: None })
+    }
+
+    /// The open tabs as the ones to go back to from a workspace, also when they're all pinned.
+    fn own_tabs(&self) -> Workspace {
+        let pinned = Some(self.tab()).filter(|t| t.pinned).map(|t| t.path.clone());
+        let split = self.split_index().map(|i| self.tabs[i].path.clone());
+        Workspace { pinned_in_use: pinned, ..self.as_workspace("").unwrap_or(Workspace { split, ..Default::default() }) }
     }
 
     /// The name offered for a new workspace: "Workspace 1", "Workspace 2"…
@@ -110,14 +122,21 @@ impl AppState {
     pub fn take_workspaces(&mut self, found: &settings::FoundWorkspaces) -> bool {
         let Some(new) = settings::with_found(&self.settings.workspaces, found) else { return false };
         let old = std::mem::replace(&mut self.settings.workspaces, new);
-        // The one open here got another name there: it's still the open one.
-        if let Some(was) = old.iter().find(|w| Some(&w.name) == self.settings.open_workspace.as_ref()) {
-            let new = &self.settings.workspaces;
+        // The one open here got another name there: it's still the open one. The same for the one Undo
+        // goes back to.
+        let new = &self.settings.workspaces;
+        let renamed = |name: &str| {
+            let was = old.iter().find(|w| w.name == name).filter(|_| !new.iter().any(|w| w.name == name))?;
             let known = |name: &str| old.iter().any(|w| w.name == name);
-            if !new.iter().any(|w| w.name == was.name) {
-                if let Some(w) = new.iter().find(|w| !known(&w.name) && (&w.tabs, w.active, &w.split) == (&was.tabs, was.active, &was.split)) {
-                    self.settings.open_workspace = Some(w.name.clone());
-                }
+            new.iter().find(|w| !known(&w.name) && (&w.tabs, w.active, &w.split) == (&was.tabs, was.active, &was.split)).map(|w| w.name.clone())
+        };
+        let undone = match &mut self.workspace_undo {
+            Some(Before::Tabs { open, .. } | Before::Left { open } | Before::Added { open, .. }) => Some(open),
+            _ => None,
+        };
+        for open in [Some(&mut self.settings.open_workspace), undone].into_iter().flatten() {
+            if let Some(name) = open.as_deref().and_then(renamed) {
+                *open = Some(name);
             }
         }
         true
@@ -129,27 +148,86 @@ impl AppState {
         if self.open_workspace_index() == Some(i) && !self.workspace_changed() {
             return self.say(format!("\u{201c}{}\u{201d} is already open.", w.name));
         }
-        let new: Vec<(usize, SavedTab)> = self.tabs_to_open(&w).into_iter().map(|(n, s)| (n, s.clone())).collect();
-        if new.is_empty() && !self.tabs.iter().any(|t| t.pinned) {
+        if self.tabs_to_open(&w).is_empty() && !self.tabs.iter().any(|t| t.pinned) {
             return;
         }
+        // From one workspace to another, the tabs from before the first stay the ones to go back to.
+        // (Also when that one was removed since, or another's tabs were added: they still wait.)
+        let own = self.settings.tabs_before.clone().or_else(|| Some(self.own_tabs()));
+        let any_closed = self.tabs.iter().any(|t| !t.pinned);
+        let before = self.swap_tabs(&w);
+        self.settings.open_workspace = Some(w.name.clone());
+        self.settings.tabs_before = own;
+        self.say_workspace(format!("Opened \u{201c}{}\u{201d}.{}", w.name, if any_closed { " Your other tabs were closed." } else { "" }), before);
+    }
+
+    /// Whether there's a workspace to leave: one is open, or tabs from before one still wait (it was
+    /// removed, or its tabs were mixed with another's).
+    pub fn can_leave_workspace(&self) -> bool {
+        self.open_workspace_index().is_some() || self.settings.tabs_before.is_some()
+    }
+
+    /// "Leave workspace": the tabs from before it are back. One made from the tabs that were open anyway
+    /// only stops being the open one.
+    pub(super) fn leave_workspace(&mut self) {
+        if !self.can_leave_workspace() {
+            return;
+        }
+        let name = self.open_workspace_index().map(|i| self.settings.workspaces[i].name.clone());
+        let left = name.map_or_else(String::new, |n| format!("Left \u{201c}{n}\u{201d}. "));
+        match self.settings.tabs_before.clone() {
+            Some(own) => {
+                let before = self.swap_tabs(&own);
+                self.settings.tabs_before = None;
+                if let Some(folder) = &own.pinned_in_use {
+                    self.use_pinned(folder);
+                }
+                self.say_workspace(format!("{left}Your own tabs are back."), before);
+            }
+            None => {
+                let open = self.settings.open_workspace.take();
+                self.say_workspace(format!("{left}Your tabs stay open."), Before::Left { open });
+            }
+        }
+    }
+
+    /// Back in the pinned tab at `folder`, if there still is one; split view keeps its two sides.
+    fn use_pinned(&mut self, folder: &str) {
+        let Some(i) = self.tabs.iter().position(|t| t.pinned && same_folder(&t.path, folder)) else { return };
+        if self.split_index() == Some(i) {
+            self.split = Some(self.tab().id);
+        }
+        self.active = i;
+        if self.split.is_some() {
+            self.split_last = self.tab().id;
+        }
+        self.read_shown();
+    }
+
+    /// Puts the tabs of `w` in place of the ones open now (pinned tabs stay), with no workspace open;
+    /// returns how it was.
+    fn swap_tabs(&mut self, w: &Workspace) -> Before {
+        let new: Vec<(usize, SavedTab)> = self.tabs_to_open(w).into_iter().map(|(n, s)| (n, s.clone())).collect();
         let tabs: Vec<ClosedTab> = self.tabs.iter().enumerate().filter(|(_, t)| !t.pinned).map(|(n, t)| ClosedTab::of(n, t)).collect();
-        let before = Before::Tabs { tabs: tabs.clone(), closed: self.closed.clone(), active: self.active, split: self.split_index(), open: self.settings.open_workspace.take() };
+        let before = Before::Tabs { tabs: tabs.clone(), closed: self.closed.clone(), active: self.active, split: self.split_index(), open: self.settings.open_workspace.take(), own: self.settings.tabs_before.clone() };
         // Closed from the right, as "Close other tabs" does, so Ctrl+Shift+T brings them back in place.
-        let any_closed = !tabs.is_empty();
         self.closed.extend(tabs.into_iter().rev());
         self.closed.drain(..self.closed.len().saturating_sub(CLOSED_TABS_KEPT));
         self.tabs.retain(|t| t.pinned);
         self.split = None;
         let ids = self.add_saved(&new);
+        if self.tabs.is_empty() {
+            // (Only pinned tabs were open before, and none is pinned any more.)
+            let tab = self.make_tab(self.settings.home_place());
+            self.tabs.push(tab);
+        }
         let first = new.iter().position(|(n, _)| *n == w.active).unwrap_or(0);
         self.active = ids.get(first).and_then(|id| self.tabs.iter().position(|t| t.id == *id)).unwrap_or(0);
         if let Some(folder) = &w.split {
             self.show_in_split(folder);
         }
         self.read_shown();
-        self.settings.open_workspace = Some(w.name.clone());
-        self.say_workspace(format!("Opened \u{201c}{}\u{201d}.{}", w.name, if any_closed { " Your other tabs were closed." } else { "" }), before);
+        before
     }
 
     /// Opens the tabs of workspace `i` after the ones open now, and shows the one it was saved in.
@@ -185,7 +263,7 @@ impl AppState {
     pub(super) fn undo_workspace(&mut self) {
         let Some(before) = self.workspace_undo.take() else { return };
         match before {
-            Before::Tabs { tabs, closed, active, split, open } => {
+            Before::Tabs { tabs, closed, active, split, open, own } => {
                 self.tabs.retain(|t| t.pinned);
                 for t in tabs {
                     self.put_back(t);
@@ -199,8 +277,16 @@ impl AppState {
                 self.split = split.filter(|&i| i != self.active).and_then(|i| self.tabs.get(i)).map(|t| t.id);
                 self.split_last = self.tab().id;
                 self.settings.open_workspace = open;
+                self.settings.tabs_before = own;
                 self.read_shown();
                 self.say("Your tabs are back.");
+            }
+            Before::Left { open } => {
+                self.settings.open_workspace = open;
+                self.say(match self.open_workspace_index() {
+                    Some(i) => format!("\u{201c}{}\u{201d} is open again.", self.settings.workspaces[i].name),
+                    None => "That workspace is gone.".to_string(),
+                });
             }
             Before::Added { ids, active, open } => {
                 let mine = |t: &Tab| ids.contains(&t.id);

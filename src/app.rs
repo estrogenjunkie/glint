@@ -1412,6 +1412,7 @@ impl AppState {
             Command::SaveWorkspace => self.ask_workspace_name(),
             Command::SaveWorkspaceChanges => self.save_workspace_changes(),
             Command::OpenWorkspace(i) => self.open_workspace(i),
+            Command::LeaveWorkspace => self.leave_workspace(),
             Command::AddWorkspace(i) => self.add_workspace(i),
             Command::RenameWorkspace(i) => self.ask_workspace_rename(i),
             Command::RemoveWorkspace(i) => self.remove_workspace(i),
@@ -4606,6 +4607,143 @@ mod tests {
         // Pinned since: the Undo that counted on the pinned tabs is gone.
         app.run(Command::TogglePinTab(2));
         assert!(!app.note_offers_undo());
+    }
+
+    /// Leaving a workspace brings back the tabs from before the first one, whatever was opened since.
+    #[test]
+    fn leaving_a_workspace_brings_your_own_tabs_back() {
+        let mut app = with_tabs(&["C:\\b"]);
+        app.settings.workspaces = ["Work", "Photos"].map(|n| settings::Workspace { name: n.into(), tabs: vec![SavedTab::from_path(&format!("C:\\{n}"))], ..Default::default() }).to_vec();
+        assert!(!app.can_leave_workspace());
+        app.run(Command::LeaveWorkspace);
+        assert_eq!(paths(&app), ["C:\\", "C:\\b"], "nothing to leave");
+        app.active = 1;
+        app.tabs[1].sort = SortKey::Size;
+        app.run(Command::ToggleSplit);
+        app.run(Command::OpenWorkspace(0));
+        app.run(Command::NewTabAt("C:\\more".into()));
+        app.run(Command::OpenWorkspace(1));
+        assert_eq!(paths(&app), ["C:\\Photos"]);
+        // Glint starts again: they still wait.
+        let saved: Settings = serde_json::from_str(&app.snapshot().to_json()).unwrap();
+        assert_eq!(saved.tabs_before, app.settings.tabs_before);
+        app.run(Command::LeaveWorkspace);
+        assert_eq!((paths(&app), app.active, app.split_index()), (vec!["C:\\".to_string(), "C:\\b".into()], 1, Some(0)));
+        assert!(app.tabs[1].sort == SortKey::Size && app.settings.open_workspace.is_none() && !app.can_leave_workspace());
+        // Undo goes back in, and leaving works again.
+        app.run(Command::Undo);
+        assert_eq!((paths(&app), app.settings.open_workspace.as_deref()), (vec!["C:\\Photos".to_string()], Some("Photos")));
+        app.run(Command::LeaveWorkspace);
+        assert_eq!(paths(&app), ["C:\\", "C:\\b"]);
+        // Undo of opening one: not in it, so there's nothing to leave.
+        app.run(Command::OpenWorkspace(0));
+        app.run(Command::Undo);
+        assert!(paths(&app) == ["C:\\", "C:\\b"] && !app.can_leave_workspace());
+        // Removed while it's open: the way back stays.
+        app.run(Command::OpenWorkspace(0));
+        app.run(Command::RemoveWorkspace(0));
+        assert!(app.can_leave_workspace());
+        app.run(Command::LeaveWorkspace);
+        assert_eq!(paths(&app), ["C:\\", "C:\\b"]);
+    }
+
+    /// A workspace made from the open tabs: they are your own, so leaving it closes nothing. And with
+    /// only pinned tabs from before, those stay.
+    #[test]
+    fn leaving_keeps_the_tabs_a_workspace_was_made_from() {
+        let mut app = with_tabs(&["C:\\b"]);
+        save_as(&mut app, "Work");
+        app.run(Command::LeaveWorkspace);
+        assert_eq!((paths(&app).len(), app.settings.open_workspace.as_deref(), app.can_leave_workspace()), (2, None, false));
+        app.run(Command::Undo);
+        assert_eq!(app.settings.open_workspace.as_deref(), Some("Work"));
+        app.run(Command::LeaveWorkspace);
+        for t in &mut app.tabs {
+            t.pinned = true;
+        }
+        app.settings.workspaces[0].tabs = vec![SavedTab::from_path("C:\\work")];
+        app.run(Command::OpenWorkspace(0));
+        assert_eq!(app.tabs.len(), 3);
+        app.run(Command::LeaveWorkspace);
+        assert_eq!(paths(&app), ["C:\\", "C:\\b"]);
+        // None of them pinned any more: one tab at Home, never a window without tabs.
+        app.run(Command::OpenWorkspace(0));
+        for t in &mut app.tabs {
+            t.pinned = false;
+        }
+        app.run(Command::LeaveWorkspace);
+        assert_eq!((app.tabs.len(), app.active), (1, 0));
+    }
+
+    /// Glint comes back from the background with fresh tabs: no workspace is open then, so "Save changes"
+    /// can't put those in it.
+    #[test]
+    fn fresh_tabs_from_the_background_are_no_workspace() {
+        for (startup, kept) in [(settings::Startup::Home, false), (settings::Startup::Restore, true)] {
+            let mut app = with_tabs(&["C:\\b"]);
+            app.settings.startup = startup;
+            app.settings.workspaces = vec![settings::Workspace { name: "Work".into(), tabs: vec![SavedTab::from_path("C:\\work")], ..Default::default() }];
+            app.run(Command::OpenWorkspace(0));
+            app.back_from_background(None, true);
+            assert_eq!((app.open_workspace_index().is_some(), app.can_leave_workspace()), (kept, kept));
+        }
+    }
+
+    /// The way back to your own tabs outlives the workspace: another one opened after it was removed, or
+    /// after another's tabs were added, still leads back to them.
+    #[test]
+    fn your_own_tabs_wait_until_you_leave() {
+        for add in [false, true] {
+            let mut app = with_tabs(&["C:\\b"]);
+            app.settings.workspaces = ["Work", "Photos"].map(|n| settings::Workspace { name: n.into(), tabs: vec![SavedTab::from_path(&format!("C:\\{n}"))], ..Default::default() }).to_vec();
+            app.run(Command::OpenWorkspace(0));
+            app.run(if add { Command::AddWorkspace(1) } else { Command::RemoveWorkspace(0) });
+            let photos = app.settings.workspaces.iter().position(|w| w.name == "Photos").unwrap();
+            app.run(Command::OpenWorkspace(photos));
+            assert_eq!(paths(&app), ["C:\\Photos"]);
+            app.run(Command::LeaveWorkspace);
+            assert_eq!(paths(&app), ["C:\\", "C:\\b"], "added: {add}");
+        }
+    }
+
+    /// The tab in use before was a pinned one: it's the one in use again, with split view as it was.
+    #[test]
+    fn leaving_goes_back_to_the_pinned_tab_in_use() {
+        for (pinned, active, split) in [(1, 0, None), (1, 0, Some(1)), (1, 0, Some(2)), (1, 1, Some(0)), (2, 0, Some(1)), (2, 1, Some(0)), (3, 1, None), (3, 1, Some(0)), (3, 0, Some(2))] {
+            let mut app = with_tabs(&["C:\\b", "C:\\c"]);
+            for t in &mut app.tabs[..pinned] {
+                t.pinned = true;
+            }
+            app.settings.workspaces = vec![settings::Workspace { name: "Work".into(), tabs: vec![SavedTab::from_path("C:\\work")], ..Default::default() }];
+            app.active = active;
+            app.split = split.map(|i: usize| app.tabs[i].id);
+            app.run(Command::OpenWorkspace(0));
+            app.settings = serde_json::from_str(&app.settings.to_json()).unwrap();
+            app.run(Command::LeaveWorkspace);
+            assert_eq!((paths(&app).len(), app.active, app.split_index()), (3, active, split), "{pinned} pinned");
+        }
+    }
+
+    /// Left here, then renamed in another window: Undo goes back into it under its new name.
+    #[test]
+    fn undo_of_leaving_finds_a_renamed_workspace() {
+        for own in [true, false] {
+            let mut app = with_tabs(&["C:\\b"]);
+            save_as(&mut app, "Work");
+            if own {
+                app.run(Command::LeaveWorkspace);
+                app.settings.workspaces[0].tabs.truncate(1);
+                app.run(Command::OpenWorkspace(0));
+            }
+            let work = app.settings.workspaces.clone();
+            let mut job = work.clone();
+            job[0].name = "Job".into();
+            app.run(Command::LeaveWorkspace);
+            assert!(app.take_workspaces(&settings::found_for_tests(&work, &job)));
+            assert_eq!(app.settings.open_workspace, None);
+            app.run(Command::Undo);
+            assert_eq!((app.settings.open_workspace.as_deref(), app.open_workspace_index()), (Some("Job"), Some(0)));
+        }
     }
 
     /// Another window renamed, removed and brought back the workspace that's open here.

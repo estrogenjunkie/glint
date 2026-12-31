@@ -1105,6 +1105,10 @@ pub struct Workspace {
     /// The folder split view's other side showed; None when split view was off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub split: Option<String>,
+    /// The pinned tab that was in use instead, by its folder: only for the tabs from before a workspace
+    /// (`Settings::tabs_before`), whose pinned tabs aren't in `tabs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned_in_use: Option<String>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -1361,6 +1365,8 @@ pub struct Settings {
     pub split_folder: Option<String>,
     /// The name of the workspace that's open; None when none is.
     pub open_workspace: Option<String>,
+    /// The tabs from before a workspace was opened, for "Leave workspace" (it has no name).
+    pub tabs_before: Option<Workspace>,
     /// How much of the files' width split view's left side takes (0.2 to 0.8).
     pub split_ratio: f32,
     /// The window's position and size when not maximised: left, top, width, height in screen
@@ -1471,6 +1477,7 @@ impl Default for Settings {
             disk_view: DiskView::Ring,
             split_folder: None,
             open_workspace: None,
+            tabs_before: None,
             split_ratio: 0.5,
             sort_recipe: None,
             size: ListSize::Small,
@@ -1693,6 +1700,7 @@ impl Settings {
         self.active_tab = d.active_tab;
         self.split_folder = d.split_folder;
         self.open_workspace = d.open_workspace;
+        self.tabs_before = d.tabs_before;
         self.split_ratio = d.split_ratio;
         self.bounds = d.bounds;
         self.bounds_dpi = d.bounds_dpi;
@@ -1725,6 +1733,9 @@ impl Settings {
     /// Puts values that make no sense back in range (hand edits, a file from another computer).
     fn tidy(&mut self) {
         self.tabs.truncate(MAX_TABS);
+        if let Some(w) = &mut self.tabs_before {
+            w.tabs.truncate(MAX_TABS);
+        }
         for t in &mut self.tabs {
             t.path = t.path.trim().to_string();
             if !known_sort_number(t.sort_column) {
@@ -1906,6 +1917,11 @@ pub fn dark_for(mode: ThemeMode) -> bool {
 pub fn workspace_at_start(s: &Settings) -> Option<String> {
     let name = s.open_workspace.clone().filter(|_| s.startup == Startup::Restore)?;
     s.workspaces.iter().any(|w| w.name == name).then_some(name)
+}
+
+/// The tabs from before a workspace, still to go back to at start.
+pub fn tabs_before_at_start(s: &Settings) -> Option<Workspace> {
+    s.tabs_before.clone().filter(|_| s.startup == Startup::Restore)
 }
 
 /// Whether split view comes back at start: "Reopen split view" says so, or the workspace still open
