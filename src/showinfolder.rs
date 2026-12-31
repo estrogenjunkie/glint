@@ -20,6 +20,7 @@
 
 use std::ffi::c_void;
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -60,7 +61,7 @@ const WAIT: Duration = Duration::from_secs(5);
 const READY_WAIT: Duration = Duration::from_millis(1000);
 /// How long to look for the main Glint's door with the file to select (it may be starting).
 const SEND_WAIT: Duration = Duration::from_secs(10);
-/// The stand-in window's "Windows asked for a file" message (the files are in `ASKED`).
+/// The stand-in window's "Windows asked for a file" message (the files are in `Asked`).
 const WM_ASKED: u32 = WM_APP + 1;
 const TIMER: usize = 1;
 /// After a question, the stand-in waits this long for more (a program that selects several files
@@ -68,9 +69,9 @@ const TIMER: usize = 1;
 const MORE_WAIT: Duration = Duration::from_millis(300);
 const MORE_TIMER: usize = 2;
 
-/// The files Windows asked the stand-in to select, in order. (Windows may call from a thread of
+/// The files Windows asked one stand-in to select, in order. (Windows may call from a thread of
 /// its own.)
-static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+type Asked = Arc<std::sync::Mutex<Vec<String>>>;
 
 /// The stand-in, while it waits on its thread.
 pub struct StandIn {
@@ -166,11 +167,12 @@ fn run(dir: &str, ready: &mpsc::Sender<Option<isize>>, deliver: impl FnOnce(Targ
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
     let started = Instant::now();
     let window = make_window();
-    let listed = window.and_then(|w| List::enter(dir, w));
+    let asked = Asked::default();
+    let listed = window.and_then(|w| List::enter(dir, w, asked.clone()));
     let _ = ready.send(listed.as_ref().map(|_| window.map_or(0, |w| w.0 as isize)));
     if let (Some(w), Some(list)) = (window, listed) {
         pump(w);
-        if let Some(names) = ASKED.lock().ok().and_then(|mut a| selection(std::mem::take(&mut *a))) {
+        if let Some(names) = asked.lock().ok().and_then(|mut a| selection(std::mem::take(&mut *a))) {
             log::line(&format!("show in folder: Windows asked for {names:?} in {dir:?} after {} ms", started.elapsed().as_millis()));
             deliver(Target { folder: dir.to_string(), select: Some(names) });
         }
@@ -279,13 +281,13 @@ struct List {
 
 impl List {
     /// Enters the stand-in for `dir` with window `hwnd`. None if Windows wouldn't have it.
-    fn enter(dir: &str, hwnd: HWND) -> Option<List> {
+    fn enter(dir: &str, hwnd: HWND, asked: Asked) -> Option<List> {
         let pidl = Pidl::of(dir)?;
         // SAFETY: COM is set up on this thread; the VARIANT holds a copy of the folder's item id
         // list and is cleared after the calls that read it.
         unsafe {
             let mut at = InitVariantFromBuffer(pidl.0 as *const c_void, ILGetSize(Some(pidl.0))).ok()?;
-            let stand_in: IWebBrowserApp = StandInView { hwnd, folder: pidl }.into();
+            let stand_in: IWebBrowserApp = StandInView { hwnd, folder: pidl, asked }.into();
             let Ok(stand_in) = stand_in.cast::<IDispatch>() else {
                 let _ = VariantClear(&mut at);
                 return None;
@@ -378,6 +380,7 @@ struct StandInView {
     hwnd: HWND,
     /// The folder's item id list.
     folder: Pidl,
+    asked: Asked,
 }
 
 impl IShellView_Impl for StandInView_Impl {
@@ -416,7 +419,7 @@ impl IShellView_Impl for StandInView_Impl {
             return Ok(());
         }
         if let Some(name) = child_name(self.folder.0, item) {
-            if let Ok(mut a) = ASKED.lock() {
+            if let Ok(mut a) = self.asked.lock() {
                 a.push(name);
             }
             // The main Glint is told from the message loop, not from inside Windows' call (the
