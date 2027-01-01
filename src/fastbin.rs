@@ -13,7 +13,8 @@
 //! Only where nothing can go wrong in a way Windows would handle differently: a fixed NTFS drive
 //! of this PC, whose bin folder is already there, that isn't set to delete at once and has room
 //! for the items (its "Maximum size"). Anything else - USB sticks, network drives, paths too long
-//! for the bin, an item another program holds open - goes through Windows as before.
+//! for the bin, an item another program holds open, files that are only online - goes through
+//! Windows as before.
 //!
 //! Also here: deleting for good, on the drives of this PC ([`delete`]). Windows' engine again does one
 //! item after another; here several threads delete at once on a solid-state drive. What can't be
@@ -46,9 +47,9 @@ use crate::{copyqueue, fastcopy, log, peek};
 
 /// Fewer files than this (and no folder): Windows' way, which is quick enough then.
 const FEW: usize = 20;
-/// How long working out folders' sizes (for their `$I…` files) may take before the rest is left
-/// uncounted.
-const SIZE_TIME: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long working out folders' sizes (for the room in the bin and their `$I…` files) may take
+/// before the rest is left for Windows' way, which takes longer than this for a folder that big.
+const SIZE_TIME: Duration = Duration::from_secs(10);
 
 /// What the fast way did: the items now in the bin, and the ones left for Windows' way.
 pub struct Done {
@@ -64,13 +65,14 @@ pub fn recycle(paths: &[String]) -> Option<Done> {
         return None;
     }
     let sid = user_sid()?;
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let mut binned = Vec::new();
     let mut left = Vec::new();
     // By drive: each has its own bin folder, setting and room.
     let mut drives: Vec<(String, Vec<&String>)> = Vec::new();
+    let mut asked = Vec::new();
     for p in paths {
-        match drive_of(p) {
+        match drive_of(p, &mut asked) {
             Some(d) => match drives.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(&d)) {
                 Some((_, list)) => list.push(p),
                 None => drives.push((d, vec![p])),
@@ -84,14 +86,26 @@ pub fn recycle(paths: &[String]) -> Option<Done> {
             left.extend(items.into_iter().cloned());
             continue;
         }
-        let deadline = std::time::Instant::now() + SIZE_TIME;
-        let sizes: Vec<u64> = items.iter().map(|p| size_of(p, deadline)).collect();
-        if !has_room(&root, sizes.iter().sum()) {
-            left.extend(items.into_iter().cloned());
+        let deadline = Instant::now() + SIZE_TIME;
+        let mut sized = Vec::new();
+        for p in items {
+            match size_of(p, deadline) {
+                Some(size) => sized.push((p, size)),
+                None => {
+                    log::line(&format!("fast bin: {p} goes Windows' way (its size can't be told, or some of it is only online)"));
+                    left.push(p.clone());
+                }
+            }
+        }
+        if sized.is_empty() {
+            continue;
+        }
+        if !has_room(&root, sized.iter().fold(0, |sum, (_, size)| sum.saturating_add(*size))) {
+            left.extend(sized.into_iter().map(|(p, _)| p.clone()));
             continue;
         }
         let deleted = crate::recycle::now_filetime();
-        for (p, size) in items.into_iter().zip(sizes) {
+        for (p, size) in sized {
             match bin_one(p, &bin, size, deleted) {
                 Ok(()) => binned.push(p.clone()),
                 Err(why) => {
@@ -111,8 +125,9 @@ pub fn recycle(paths: &[String]) -> Option<Done> {
     Some(Done { binned, left })
 }
 
-/// "C:\" for a path on a fixed drive of this PC that the bin can take; None otherwise.
-fn drive_of(path: &str) -> Option<String> {
+/// "C:\" for a path on a fixed drive of this PC that the bin can take; None otherwise. `asked`: what
+/// the drives before were found to be, so that each is asked once.
+fn drive_of(path: &str, asked: &mut Vec<(char, Option<String>)>) -> Option<String> {
     let b = path.as_bytes();
     if b.len() < 4 || b[1] != b':' || b[2] != b'\\' || !b[0].is_ascii_alphabetic() || !fileops::can_recycle(path) {
         return None;
@@ -121,7 +136,13 @@ fn drive_of(path: &str) -> Option<String> {
     if path.to_ascii_lowercase().contains("\\$recycle.bin") || !fileops::is_full_item_path(path) {
         return None;
     }
-    ntfs_drive_of(path)
+    let letter = drive_letter(path)?;
+    if let Some((_, drive)) = asked.iter().find(|(l, _)| *l == letter) {
+        return drive.clone();
+    }
+    let drive = ntfs_drive_of(path);
+    asked.push((letter, drive.clone()));
+    drive
 }
 
 /// The drive letter of a full path on a drive of this PC (a capital).
@@ -263,33 +284,41 @@ fn drive_size(root: &str) -> Option<u64> {
     Some(total)
 }
 
-/// The bytes in `path` (a file's size, or everything in a folder), counted until `deadline`.
-fn size_of(path: &str, deadline: std::time::Instant) -> u64 {
-    let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
+/// The bytes in `path` (a file's size, or everything in a folder). None when that can't be told
+/// before `deadline` or for something in it, or when some of it is only online: a move out of the
+/// folder a cloud app looks after would fetch all of that first.
+fn size_of(path: &str, deadline: Instant) -> Option<u64> {
+    let meta = std::fs::symlink_metadata(fileops::std_path(path)).ok()?;
+    if meta.file_attributes() & peek::NOT_HERE != 0 {
+        return None;
+    }
     if !meta.is_dir() {
-        return meta.len();
+        return Some(meta.len());
     }
     // (A link to a folder is moved as the link: what it points at stays.)
-    if meta.file_type().is_symlink() || std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
-        return 0;
+    if meta.file_type().is_symlink() || meta.file_attributes() & 0x400 != 0 {
+        return Some(0);
     }
-    let mut total = 0;
-    let mut stack = vec![std::path::PathBuf::from(path)];
+    let mut total = 0u64;
+    let mut stack = vec![path.to_string()];
     while let Some(dir) = stack.pop() {
-        if std::time::Instant::now() > deadline {
-            break;
-        }
-        let Ok(list) = std::fs::read_dir(&dir) else { continue };
-        for e in list.flatten() {
-            let Ok(m) = e.metadata() else { continue };
+        for (i, e) in std::fs::read_dir(fileops::std_path(&dir)).ok()?.enumerate() {
+            if i % 256 == 0 && Instant::now() > deadline {
+                return None;
+            }
+            let e = e.ok()?;
+            let m = e.metadata().ok()?;
+            if m.file_attributes() & peek::NOT_HERE != 0 {
+                return None;
+            }
             if m.is_dir() && !m.file_type().is_symlink() {
-                stack.push(e.path());
+                stack.push(join(&dir, &e.file_name().into_string().ok()?));
             } else {
-                total += m.len();
+                total = total.saturating_add(m.len());
             }
         }
     }
-    total
+    Some(total)
 }
 
 /// Moves one item into `bin` (its `$I…` file first, so the bin never holds an item it can't
@@ -860,8 +889,38 @@ mod tests {
 
     #[test]
     fn only_this_pcs_full_item_paths() {
-        assert!(drive_of("\\\\nas\\x\\a").is_none());
-        assert!(drive_of("C:\\").is_none());
-        assert!(drive_of("C:\\$Recycle.Bin\\S-1\\$RABC.txt").is_none());
+        let mut asked = Vec::new();
+        assert!(drive_of("\\\\nas\\x\\a", &mut asked).is_none());
+        assert!(drive_of("C:\\", &mut asked).is_none());
+        assert!(drive_of("C:\\$Recycle.Bin\\S-1\\$RABC.txt", &mut asked).is_none());
+        // Asked once for each drive, and the answer is kept.
+        let mut known = vec![('C', Some("C:\\".to_string())), ('Q', None)];
+        assert_eq!(drive_of("c:\\a\\b.txt", &mut known).as_deref(), Some("C:\\"));
+        assert_eq!(known.len(), 2);
+    }
+
+    #[test]
+    fn what_is_only_online_or_cant_be_counted_goes_windows_way() {
+        let s = Scratch::new("bin-size");
+        let top = filled(&s, 60);
+        let later = Instant::now() + Duration::from_secs(60);
+        let bytes: usize = all(top.as_ref()).iter().map(|(_, text, _)| text.len()).sum();
+        assert_eq!(size_of(&top, later), Some(bytes as u64));
+        assert_eq!(size_of(&join(&top, "nothing.txt"), later), Some(0));
+        assert_eq!(size_of(&join(&top, "empty"), later), Some(0));
+        assert_eq!(size_of(&join(&top, "not there"), later), None);
+        // Not counted in time is not the same as small.
+        assert_eq!(size_of(&top, Instant::now() - Duration::from_millis(1)), None);
+        // A link is only a link, however much is behind it.
+        junction(&s.at("link"), &top);
+        assert_eq!(size_of(&s.at("link"), later), Some(0));
+        std::fs::remove_dir(s.at("link")).unwrap();
+        let online = join(&top, "3\\inner\\file 3 \u{1f600}.txt");
+        let w = wide_path(&online);
+        // SAFETY: a NUL-terminated path that outlives the call. (FILE_ATTRIBUTE_OFFLINE)
+        unsafe { SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(0x1000)) }.unwrap();
+        assert_eq!(size_of(&online, later), None);
+        assert_eq!(size_of(&top, later), None, "a folder with such a file in it");
+        assert!(size_of(&join(&top, "4"), later).is_some(), "another one can go");
     }
 }
