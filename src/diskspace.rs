@@ -1047,4 +1047,24 @@ mod tests {
         assert_eq!(drive_of("c:\\users"), Some("C:\\".into()));
         assert_eq!(drive_of("\\\\server\\share"), None);
     }
+
+    /// How long looking at a whole drive takes. Only when asked for: GLINT_DISK_ROOT is the drive
+    /// ("C:\\"), only read. The totals and the number of items should be the same every time (as far
+    /// as nothing on the drive changes meanwhile).
+    #[test]
+    #[ignore]
+    fn speed_check() {
+        let root = std::env::var("GLINT_DISK_ROOT").expect("GLINT_DISK_ROOT isn't set");
+        fn items(n: &Node) -> usize {
+            1 + n.kids.iter().map(items).sum::<usize>()
+        }
+        for round in 1..=3 {
+            let start = std::time::Instant::now();
+            let (counted, used) = (AtomicU64::new(0), AtomicU64::new(0));
+            let look = look(&root, &AtomicBool::new(false), &counted, &used, &mut || {}).expect("a drive that is there");
+            eprintln!("round {round}: {:>7.0} ms: {} bytes in {} items", start.elapsed().as_secs_f64() * 1000.0, look.tree.size, items(&look.tree));
+            eprintln!("  by kind: {:?}", look.kinds);
+            eprintln!("  the first items: {:?}", look.tree.kids.iter().take(6).map(|k| (k.name.as_str(), k.size)).collect::<Vec<_>>());
+        }
+    }
 }

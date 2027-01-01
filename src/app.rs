@@ -3351,6 +3351,102 @@ mod tests {
         assert_eq!(t.focus.map(|i| t.folder.entries[i].name.to_string()).as_deref(), Some("d.txt"));
     }
 
+    /// How long a big folder takes to read, sort, sort again by a click on each column and merge
+    /// again after a change, and the memory its list takes. Only when asked for: GLINT_OPEN_DIR is a
+    /// folder for the made-up files (they go in a new folder in it, which is taken away again),
+    /// GLINT_OPEN_FILES how many (100,000 if not set).
+    #[test]
+    #[ignore]
+    fn opening_speed_check() {
+        let place = std::env::var("GLINT_OPEN_DIR").expect("GLINT_OPEN_DIR isn't set");
+        let many: usize = std::env::var("GLINT_OPEN_FILES").map_or(100_000, |n| n.trim().parse().unwrap());
+        let dir = std::path::Path::new(&place).join(format!("glint-opening-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("a new folder in GLINT_OPEN_DIR");
+        // Taken away whatever happens below.
+        struct Gone(std::path::PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _gone = Gone(dir.clone());
+        let name = |i: usize| match i % 5 {
+            0 => format!("IMG_{i:06}.JPG"),
+            1 => format!("invoice {} ({}).pdf", i.wrapping_mul(7919) % many, i % 7),
+            2 => format!("Report {} final.docx", i.wrapping_mul(104_729) % many),
+            3 => format!("\u{e5}rsm\u{f8}te {i}.txt"),
+            _ => format!("track{:03} - song {i}.mp3", i % 400),
+        };
+        for i in 0..many {
+            std::fs::write(dir.join(name(i)), &b"0123456789"[..i % 10]).unwrap();
+        }
+        let path = dir.to_string_lossy().into_owned();
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        // What the program's heap holds now, in bytes.
+        let heap = || {
+            use windows::Win32::System::Memory::{GetProcessHeap, HeapSummary, HEAP_SUMMARY};
+            let mut s = HEAP_SUMMARY { cb: std::mem::size_of::<HEAP_SUMMARY>() as u32, ..Default::default() };
+            // SAFETY: this process's own heap; `s` is a valid out-value that says its size.
+            unsafe {
+                let _ = HeapSummary(GetProcessHeap().unwrap(), 0, &mut s);
+            }
+            s.cbAllocated
+        };
+        let by = |key: SortKey| folder::Sorting { key, descending: false, folders_first: true };
+        eprintln!("{many} files, {} bytes for each entry itself", std::mem::size_of::<Entry>());
+        for round in 1..=3 {
+            let before = heap();
+            let t = Instant::now();
+            let read = folder::read(&path);
+            let took = ms(t);
+            assert_eq!(read.entries.len(), many);
+            eprintln!("round {round}: read {took:.1} ms, {} heap bytes for each entry", heap().saturating_sub(before) / many);
+            for key in [SortKey::Name, SortKey::Date] {
+                // (On a thread of its own, as the thread that reads a folder does.)
+                let took = std::thread::scope(|s| s.spawn(|| {
+                    let t = Instant::now();
+                    assert_eq!(folder::Order::new(&read.entries, by(key)).unwrap().rows.len(), many);
+                    ms(t)
+                }).join().unwrap());
+                eprintln!("round {round}: sorted by {key:?} while reading {took:.1} ms");
+            }
+        }
+        // As a tab has it.
+        let mut t = Tab::new(1, path.clone());
+        let start = Instant::now();
+        let read = std::thread::scope(|s| s.spawn(|| folder::read_sorted(&path, Some(by(SortKey::Name)), None)).join().unwrap());
+        let ready = ms(start);
+        let start = Instant::now();
+        apply_listing(&mut t, read);
+        eprintln!("opened: read and sorted {ready:.1} ms, put in the tab {:.1} ms", ms(start));
+        let before = heap();
+        for round in 1..=3 {
+            for key in [SortKey::Size, SortKey::Date, SortKey::Type, SortKey::Created, SortKey::Name] {
+                for descending in [false, true] {
+                    let start = Instant::now();
+                    t.set_sort(key, descending);
+                    eprintln!("click {round}: {key:?}{} {:.1} ms", if descending { " the other way" } else { "" }, ms(start));
+                }
+            }
+        }
+        eprintln!("kept after those clicks: {} KB more", heap().saturating_sub(before) / 1024);
+        t.set_sort(SortKey::Name, false);
+        // One file more each time, with nothing selected, then with a row selected and the list scrolled.
+        for round in 0..6 {
+            std::fs::write(dir.join(format!("new file {round}.txt")), b"new").unwrap();
+            let read = std::thread::scope(|s| s.spawn(|| folder::read_sorted(&path, Some(by(SortKey::Name)), None)).join().unwrap());
+            let what = if round < 3 { "nothing selected" } else { "one selected, scrolled" };
+            if round == 3 {
+                t.select_only_row(many / 2);
+                t.scroll = 5000.0;
+            }
+            let start = Instant::now();
+            assert!(merge_listing(&mut t, read, &[], 20.0));
+            eprintln!("a changed folder merged in, {what}: {:.1} ms", ms(start));
+            assert_eq!((t.view.len(), t.selected_entries().len()), (many + round + 1, usize::from(round >= 3)));
+        }
+    }
+
     fn file(name: &str) -> Entry {
         Entry {
             name: name.into(),

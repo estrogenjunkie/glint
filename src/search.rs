@@ -1155,10 +1155,13 @@ mod tests {
     #[ignore]
     fn timing_of_a_big_tree() {
         let Ok(root) = std::env::var("GLINT_SEARCH_BENCH") else { return };
-        for query in ["*.txt", "zzz-nothing"] {
-            let t = Instant::now();
-            let (found, capped) = search(&root, query);
-            eprintln!("search {query:?}: {} found (capped {capped}) in {:?}", found.len(), t.elapsed());
+        // (The first round may have to read the disk; the later ones find the folders in memory.)
+        for round in 1..=4 {
+            for query in ["*.txt", "zzz-nothing"] {
+                let t = Instant::now();
+                let (found, capped) = search(&root, query);
+                eprintln!("round {round}: search {query:?}: {} found (capped {capped}) in {:?}", found.len(), t.elapsed());
+            }
         }
     }
 

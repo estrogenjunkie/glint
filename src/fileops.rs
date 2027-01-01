@@ -3183,4 +3183,130 @@ mod tests {
         assert!(out.note.as_deref().is_some_and(|n| n.contains("gone.txt") && n.contains("isn't there any more")), "{:?}", out.note);
         assert_eq!(out.undo, Some(Step::Made { paths: vec![join(&dest, "kept.txt")], what: "copy" }));
     }
+
+    /// `n` files of `size` bytes in `folders` folders inside `top` (made here), with something in
+    /// them that no disk can pack smaller.
+    fn many_files(top: &str, folders: usize, n: usize, size: usize) {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64 ^ n as u64;
+        let mut bytes = vec![0u8; size];
+        for b in &mut bytes {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            *b = seed as u8;
+        }
+        for i in 0..n {
+            let dir = join(top, &format!("folder {:03}", i % folders));
+            if i < folders {
+                std::fs::create_dir_all(&dir).unwrap();
+            }
+            std::fs::write(join(&dir, &format!("file {i:05}.bin")), &bytes).unwrap();
+        }
+    }
+
+    fn files_below(top: &str) -> usize {
+        let mut todo = vec![std::path::PathBuf::from(top)];
+        let mut n = 0;
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    todo.push(e.path());
+                } else {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// How long copies, moves and deletes take, as Glint runs them. Only when asked for:
+    /// GLINT_COPY_DIR is a folder on a solid-state drive (made-up files are put in a folder of
+    /// their own there, and taken away again), GLINT_COPY_DIR2 one on a second drive (without it the
+    /// move between drives is left out), GLINT_COPY_BIG_MB the size of the big file (2048 when not
+    /// set) and GLINT_COPY_ROUNDS how many times each is timed (3 when not set).
+    #[test]
+    #[ignore]
+    fn speed_check() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _com = ComGuard::init();
+        let number = |name: &str, or: usize| std::env::var(name).map_or(or, |v| v.trim().parse().unwrap_or_else(|_| panic!("{name} isn't a number")));
+        let own = |dir: &str| {
+            let dir = join(dir, &format!("glint-speed-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        };
+        let here = own(&std::env::var("GLINT_COPY_DIR").expect("GLINT_COPY_DIR isn't set"));
+        let there = std::env::var("GLINT_COPY_DIR2").ok().map(|d| own(&d));
+        let (big, rounds) = (number("GLINT_COPY_BIG_MB", 2048), number("GLINT_COPY_ROUNDS", 3));
+        let settle = || std::thread::sleep(Duration::from_secs(2));
+        let say = |what: &str, start: Instant, out: &Outcome, arrived: usize| {
+            eprintln!("{what}: {:>6} ms ({arrived} files, all done: {}, {:?})", start.elapsed().as_millis(), out.ok, out.note);
+        };
+        let to = here.at("to");
+
+        // Copies: many small files and a big one, the same with a file held open, medium files.
+        let mixed = here.at("mixed");
+        many_files(&mixed, 50, 5_000, 4096);
+        {
+            let mut f = std::fs::File::create(join(&mixed, "big.bin")).unwrap();
+            let bytes: Vec<u8> = (0..1024 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+            for _ in 0..big {
+                std::io::Write::write_all(&mut f, &bytes).unwrap();
+            }
+        }
+        let medium = here.at("medium");
+        many_files(&medium, 1, 150, 22 * 1024 * 1024);
+        settle();
+        for _ in 0..rounds {
+            for (what, from, held) in [("copy 5,000 x 4 KB and a big file", &mixed, None), ("copy the same, one held open", &mixed, Some("folder 007\\file 00107.bin")), ("copy 150 x 22 MB", &medium, None)] {
+                std::fs::create_dir(&to).unwrap();
+                let held = held.map(|name| std::fs::OpenOptions::new().read(true).share_mode(0).open(join(from, name)).unwrap());
+                let start = Instant::now();
+                let out = transfer(std::slice::from_ref(from), &to, false, false);
+                say(what, start, &out, files_below(&to));
+                drop(held);
+                std::fs::remove_dir_all(&to).unwrap();
+                settle();
+            }
+        }
+        std::fs::remove_dir_all(&mixed).unwrap();
+        std::fs::remove_dir_all(&medium).unwrap();
+
+        for _ in 0..rounds {
+            if let Some(there) = &there {
+                let from = here.at("moved");
+                many_files(&from, 100, 10_000, 4096);
+                settle();
+                let start = Instant::now();
+                let out = transfer(std::slice::from_ref(&from), &there.0, true, false);
+                say("move 10,000 x 4 KB to the second drive", start, &out, files_below(&there.at("moved")));
+                assert_eq!(files_below(&from) + files_below(&there.at("moved")), 10_000, "none lost, none twice");
+                let _ = std::fs::remove_dir_all(&from);
+                std::fs::remove_dir_all(there.at("moved")).unwrap();
+                settle();
+            }
+
+            let gone = here.at("gone");
+            many_files(&gone, 20, 20_000, 4096);
+            settle();
+            let start = Instant::now();
+            let out = delete(std::slice::from_ref(&gone), false);
+            say("delete 20,000 files in 20 folders for good", start, &out, files_below(&gone));
+            let _ = std::fs::remove_dir_all(&gone);
+
+            let from = here.at("near");
+            many_files(&from, 1, 2_000, 4096);
+            std::fs::create_dir(&to).unwrap();
+            let dir = join(&from, "folder 000");
+            let mut items: Vec<String> = names_in(&dir).unwrap().iter().map(|n| join(&dir, n)).collect();
+            items.sort();
+            settle();
+            let start = Instant::now();
+            let out = transfer(&items, &to, true, false);
+            say("move 2,000 files on the same drive", start, &out, files_below(&to));
+            std::fs::remove_dir_all(&from).unwrap();
+            std::fs::remove_dir_all(&to).unwrap();
+            settle();
+        }
+    }
 }

@@ -462,4 +462,56 @@ mod tests {
             assert!(bytes <= 3_000, "{bytes}");
         }
     }
+
+    /// How long folder sizes take: one folder added up in one go, and a [`Sizer`] asked for all the
+    /// folders in it (when the first and the last total come). Only when asked for:
+    /// GLINT_SIZES_FOLDER is a folder with folders in it, only read; or GLINT_SIZES_MAKE_IN is a
+    /// folder a made-up tree is made in (and taken away again).
+    #[test]
+    #[ignore]
+    fn speed_check() {
+        struct Made(std::path::PathBuf);
+        impl Drop for Made {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let mut made = None;
+        let root = std::env::var("GLINT_SIZES_FOLDER").unwrap_or_else(|_| {
+            let within = std::env::var("GLINT_SIZES_MAKE_IN").expect("GLINT_SIZES_FOLDER or GLINT_SIZES_MAKE_IN isn't set");
+            let top = std::path::Path::new(&within).join(format!("glint-speed-check-{}", std::process::id()));
+            std::fs::create_dir(&top).expect("a new folder");
+            made = Some(Made(top.clone()));
+            // One big folder first, and fifty small ones.
+            for (name, folders, files) in std::iter::once(("0 big".to_string(), 1_500, 12)).chain((0..50).map(|i| (format!("small {i}"), 4, 10))) {
+                for d in 0..folders {
+                    let dir = top.join(&name).join(format!("{}", d % 30)).join(format!("{d}"));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    for f in 0..files {
+                        std::fs::write(dir.join(format!("file {f}.txt")), [b'x'; 100]).unwrap();
+                    }
+                }
+            }
+            top.to_string_lossy().into_owned()
+        });
+        let dirs: Vec<String> = std::fs::read_dir(&root).unwrap().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| folder::join(&root, &e.file_name().to_string_lossy())).collect();
+        assert!(!dirs.is_empty(), "no folders in {root}");
+        for round in 1..=4 {
+            let start = Instant::now();
+            let total = size_of(&root, &AtomicBool::new(false)).unwrap();
+            eprintln!("round {round}: one folder in one go {:>7.1} ms ({total} bytes)", start.elapsed().as_secs_f64() * 1000.0);
+            let mut sizer = Sizer::default();
+            let (tx, rx) = channel();
+            let start = Instant::now();
+            sizer.ask(1, dirs.clone(), move |_, _, bytes| tx.send((Instant::now(), bytes)).is_ok());
+            let came: Vec<(Instant, u64)> = dirs.iter().map(|_| rx.recv_timeout(Duration::from_secs(3_600)).expect("a total for each")).collect();
+            let after = |i: usize| (came[i].0 - start).as_secs_f64() * 1000.0;
+            let sum: u64 = came.iter().map(|c| c.1).sum();
+            eprintln!("round {round}: {} folders: first {:>7.1} ms, half {:>7.1} ms, last {:>7.1} ms ({sum} bytes)", dirs.len(), after(0), after(came.len() / 2), after(came.len() - 1));
+            // Going into one of them: how many of the folders inside it show their size at once.
+            let inside: Vec<String> = dirs.iter().flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| folder::join(d, &e.file_name().to_string_lossy())).collect::<Vec<_>>()).collect();
+            eprintln!("round {round}: known at once inside them: {} of {}", inside.iter().filter(|d| sizer.known(d).is_some()).count(), inside.len());
+        }
+        drop(made);
+    }
 }

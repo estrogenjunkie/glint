@@ -2717,3 +2717,89 @@ fn zstandard_zip_and_7z_unpack_to_the_same_files() {
         assert_eq!(tree(&back.join("In")), tree(&top));
     }
 }
+
+/// How long unpacking takes, and clicking through the folders of an archive. Only when asked for:
+/// `GLINT_SPEED_DIR=<empty test folder> cargo test --release unpack_speed_check -- --ignored
+/// --nocapture`. It makes three sets of made-up files there (10,000 files of 4 KB in one folder,
+/// the same in 100 folders, and 500 files of 1 MB), packs each as a zip and a 7z (a rar too, where
+/// WinRAR is), and unpacks each three times. The quickest of the three is the one to compare. Everything it made
+/// is deleted again.
+#[test]
+#[ignore]
+fn unpack_speed_check() {
+    let Ok(dir) = std::env::var("GLINT_SPEED_DIR") else { return };
+    let root = Path::new(&dir).join("unpack-speed-check");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("make the test folder");
+    let mut seed: u32 = 0x1234_5678;
+    // Words and numbers with some random bytes between them: it packs to about half.
+    let mut made_up = |size: usize| {
+        let mut v = Vec::with_capacity(size + 64);
+        while v.len() < size {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            v.extend_from_slice(format!("item {} of the list\t", seed % 1000).as_bytes());
+            v.extend((0..12).map(|i| (seed.rotate_left(i * 5) ^ (i * 77)) as u8));
+        }
+        v.truncate(size);
+        v
+    };
+    let never = AtomicBool::new(false);
+    set_pack_all_cores(true);
+    for (what, files, size, folders) in [("10,000 x 4 KB, one folder", 10_000, 4096, 1), ("10,000 x 4 KB, 100 folders", 10_000, 4096, 100), ("500 x 1 MB", 500, 1 << 20, 5)] {
+        let data = root.join("data");
+        for f in 0..folders {
+            std::fs::create_dir_all(data.join(format!("folder {f}"))).expect("make");
+        }
+        for i in 0..files {
+            std::fs::write(data.join(format!("folder {}", i % folders)).join(format!("file {i}.dat")), made_up(size)).expect("write");
+        }
+        let plan = plan_pack(&[s(&data)], &never).expect("plan").expect("not stopped");
+        let mut formats = vec![Format::Zip, Format::SevenZ];
+        if winrar().is_some() {
+            formats.push(Format::Rar);
+        }
+        let packed: Vec<(PathBuf, &str)> = formats
+            .into_iter()
+            .map(|format| {
+                let out = root.join(format!("packed{}", format.ext()));
+                pack(&plan, &s(&out), format).expect("pack");
+                (out, format.ext())
+            })
+            .collect();
+        std::fs::remove_dir_all(&data).expect("clean up");
+        for (archive, ext) in &packed {
+            let mut times = Vec::new();
+            for _ in 0..3 {
+                let to = root.join("out");
+                std::fs::create_dir(&to).expect("make");
+                let began = Instant::now();
+                extract_all(&s(archive), &s(&to), &mut Vec::new()).expect("unpack");
+                times.push(began.elapsed().as_millis());
+                assert_eq!(files_in(&to), files, "every file came out");
+                std::fs::remove_dir_all(&to).expect("clean up");
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            eprintln!("unpack {what:<27} {ext:<4} {:>6} ms   (all three: {times:?})", times.iter().min().expect("three"));
+            // Ten clicks from folder to folder inside it: the folder shown goes once the next one is there.
+            let mut shown = read(&s(archive), "data", &format!("{}\\data", s(archive)));
+            let began = Instant::now();
+            for i in 0..10 {
+                let inner = format!("data\\folder {}", i % folders);
+                shown = read(&s(archive), &inner, &format!("{}\\{inner}", s(archive)));
+                assert_eq!(shown.entries.len(), files / folders, "{:?}", shown.error);
+            }
+            eprintln!("browse {what:<27} {ext:<4} {:>6.1} ms a folder", began.elapsed().as_secs_f64() * 100.0);
+            drop(shown);
+            std::fs::remove_file(archive).expect("clean up");
+        }
+    }
+    set_pack_all_cores(false);
+    std::fs::remove_dir_all(&root).expect("clean up");
+}
+
+/// How many files there are under `dir`.
+fn files_in(dir: &Path) -> usize {
+    std::fs::read_dir(dir).expect("list").flatten().map(|e| if e.file_type().is_ok_and(|t| t.is_dir()) { files_in(&e.path()) } else { 1 }).sum()
+}
