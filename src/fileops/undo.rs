@@ -25,7 +25,9 @@ pub enum Step {
     /// These items were made: copies, shortcuts, a new folder or file, a new archive or what was
     /// extracted from one (`what` says which, for the status bar: "copy", "new folder", "extract").
     Made { paths: Vec<String>, what: &'static str },
-    /// Items moved, as (where it was, where it is now).
+    /// Items moved, as (where it was, where it is now). Of a folder that only went partly (a file in
+    /// it was in use), each item in it that did go is a pair of its own, and so are the folders that
+    /// are in both places now ([`outer`]).
     Moved { pairs: Vec<(String, String)> },
     /// These items went to the Recycle Bin.
     Recycled { paths: Vec<String> },
@@ -79,7 +81,10 @@ impl Step {
     pub fn moves(&self) -> Vec<(String, String)> {
         match self {
             Step::Renamed { dir, from, to } => vec![(crate::folder::join(dir, from), crate::folder::join(dir, to))],
-            Step::Moved { pairs } => pairs.clone(),
+            Step::Moved { pairs } => {
+                let outer = outer(pairs);
+                pairs.iter().filter(|(a, _)| !outer.contains(&crate::fileops::path_key(a))).cloned().collect()
+            }
             Step::Made { .. } | Step::Recycled { .. } | Step::ArchiveChanged { .. } => Vec::new(),
         }
     }
@@ -99,6 +104,28 @@ impl Step {
             Step::ArchiveChanged { what, .. } => what.clone(),
         }
     }
+}
+
+/// The folders among `pairs` (where they were, as path keys) that have another of `pairs` inside:
+/// those of a move that only went partly.
+pub fn outer(pairs: &[(String, String)]) -> std::collections::HashSet<String> {
+    use crate::fileops::path_key;
+    let all: std::collections::HashSet<String> = pairs.iter().map(|(a, _)| path_key(a)).collect();
+    let mut outer = std::collections::HashSet::new();
+    for (a, _) in pairs {
+        let mut up = crate::folder::parent(a);
+        while let Some(p) = up.filter(|p| !p.is_empty()) {
+            let key = path_key(&p);
+            if outer.contains(&key) {
+                break;
+            }
+            if all.contains(&key) {
+                outer.insert(key);
+            }
+            up = crate::folder::parent(&p);
+        }
+    }
+    outer
 }
 
 /// Ctrl+Z (`redo` false) or Ctrl+Y of `step` went only partly (one of three items couldn't go

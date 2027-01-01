@@ -438,7 +438,7 @@ fn transfer_with(sources: &[String], dest: &str, moving: bool, same_folder: bool
     // Many files on this PC's own drives: several at once (fastcopy.rs). What it couldn't do is
     // Windows' engine's; when nothing goes the fast way, that does the copy as always.
     let fast = match queue && !same_folder && there.is_empty() {
-        true if moving => fastcopy::move_over(&sources, dest),
+        true if moving => fastcopy::move_over(&sources, dest).or_else(|| fastcopy::move_within(&sources, dest)),
         true => fastcopy::copy(&sources, dest),
         false => None,
     };
@@ -530,13 +530,20 @@ fn transfer_with(sources: &[String], dest: &str, moving: bool, same_folder: bool
     // the copies made - never an item that was in `dest` before (a folder merged into; a file only
     // when the engine said this one replaced it).
     let undo = if moving {
-        let pairs: Vec<(String, String)> = sources
+        let mut pairs: Vec<(String, String)> = sources
             .iter()
             .filter_map(|s| {
                 let (to, sure) = went(s);
                 (!exists(s) && exists(&to) && (!was_there(&to) || (sure && !is_folder(&to)))).then(|| (s.clone(), to))
             })
             .collect();
+        // A folder that stayed because something in it couldn't go: what did go is moved back.
+        for s in sources.iter().filter(|s| exists(s)) {
+            let (to, _) = went(s);
+            if !was_there(&to) && !same_path(s, &to) {
+                partly_moved(s, &to, &mut pairs);
+            }
+        }
         (!pairs.is_empty()).then_some(undo::Step::Moved { pairs })
     } else {
         // Only what the copy really made (not the items' own names: those may be what was skipped).
@@ -546,6 +553,33 @@ fn transfer_with(sources: &[String], dest: &str, moving: bool, same_folder: bool
     let mut out = Outcome { ok: done.ok() && gone.is_empty(), changed, created: Some((dest.to_string(), names)), moved_folders, undo, ..Default::default() };
     out.note = done.problem(&format!("Failed to {verb} everything")).or(gone_note);
     out
+}
+
+/// The folder `from` is there still, and so is `to`, new, with a part of what was in it: adds to
+/// `pairs` each item that went, and each folder that is in both places. Nothing when nothing went.
+fn partly_moved(from: &str, to: &str, pairs: &mut Vec<(String, String)>) {
+    let link = |p: &str| attributes(p).is_none_or(|a| a & 0x400 != 0);
+    let first = pairs.len();
+    let mut went = false;
+    let mut folders = vec![(from.to_string(), to.to_string())];
+    while let Some((from, to)) = folders.pop() {
+        if !is_folder(&from) || !is_folder(&to) || link(&from) || link(&to) {
+            continue;
+        }
+        for name in names_in(&to).into_iter().flatten() {
+            let (a, b) = (join(&from, &name), join(&to, &name));
+            if exists(&a) {
+                folders.push((a, b));
+            } else {
+                pairs.push((a, b));
+                went = true;
+            }
+        }
+        pairs.push((from, to));
+    }
+    if !went {
+        pairs.truncate(first);
+    }
 }
 
 /// What the fast way ([`crate::fileops::fastcopy`]) did, with Windows' engine for what it left: each of those
@@ -1198,7 +1232,37 @@ fn put_back(tmp: &str, was: &str, rename: &mut impl FnMut(&str, &str) -> bool) -
 /// is replaced.
 fn move_each(pairs: &[(String, String)]) -> Outcome {
     let changed = distinct_parents(pairs.iter().flat_map(|(a, b)| [a, b]));
-    let (todo, taken): (Vec<&(String, String)>, Vec<&(String, String)>) = pairs.iter().filter(|(from, _)| exists(from)).partition(|(_, to)| !exists(to));
+    // A move that only went partly has folders among its pairs with other pairs inside (undo.rs). One
+    // whose place is free goes whole, with those; one that is in both places is only taken away
+    // once it's empty.
+    let outer = undo::outer(pairs);
+    let mut inside: HashSet<String> = HashSet::new();
+    let mut with_folder: HashSet<String> = HashSet::new();
+    if !outer.is_empty() {
+        let whole: HashSet<String> = pairs.iter().filter(|(a, b)| outer.contains(&path_key(a)) && is_folder(a) && !exists(b)).map(|(a, _)| path_key(a)).collect();
+        for (from, _) in pairs {
+            let mut up = parent(from);
+            while let Some(p) = up.filter(|p| !p.is_empty()) {
+                let key = path_key(&p);
+                if outer.contains(&key) {
+                    inside.insert(path_key(from));
+                }
+                if whole.contains(&key) {
+                    with_folder.insert(path_key(from));
+                }
+                up = parent(&p);
+            }
+        }
+    }
+    let in_both = |(from, to): &(String, String)| {
+        let key = path_key(from);
+        (outer.contains(&key) || inside.contains(&key)) && !with_folder.contains(&key) && is_folder(from) && is_folder(to)
+    };
+    let mut both: Vec<&(String, String)> = pairs.iter().filter(|p| in_both(p)).collect();
+    both.sort_by_key(|(from, _)| std::cmp::Reverse(from.len())); // (the inner ones first)
+    let there: Vec<&(String, String)> = pairs.iter().filter(|p| exists(&p.0) && !in_both(p)).collect();
+    let (todo, taken): (Vec<&(String, String)>, Vec<&(String, String)>) =
+        there.iter().copied().filter(|(from, _)| !with_folder.contains(&path_key(from))).partition(|(_, to)| !exists(to));
     if todo.is_empty() {
         let note = match taken.first() {
             Some((_, to)) => format!("Failed to move it back: something called \u{201c}{}\u{201d} is there now.", file_name(to)),
@@ -1215,9 +1279,13 @@ fn move_each(pairs: &[(String, String)]) -> Outcome {
         }
     }
     let flags = FOF_ALLOWUNDO | FOFX_ADDUNDORECORD | FOF_NOCONFIRMMKDIR;
+    // Many on one drive: only new names (fastcopy.rs). What couldn't go so is Windows' engine's.
+    let all: Vec<(String, String)> = todo.iter().map(|&p| p.clone()).collect();
+    let rest = fastcopy::rename_all(&all).unwrap_or(all);
     let done = match Engine::new(flags) {
+        _ if rest.is_empty() => Done::default(),
         Some(engine) => {
-            for (from, to) in &todo {
+            for (from, to) in &rest {
                 let (Some(item), Some(dir)) = (shell_item(from), parent(to).and_then(|d| shell_item(&d))) else { continue };
                 let name = wide(file_name(to));
                 // SAFETY: COM call on live objects of this thread; `name` outlives it.
@@ -1226,21 +1294,30 @@ fn move_each(pairs: &[(String, String)]) -> Outcome {
             engine.run()
         }
         None => {
-            let from: Vec<String> = todo.iter().map(|(a, _)| a.clone()).collect();
-            let to: Vec<String> = todo.iter().map(|(_, b)| b.clone()).collect();
+            let from: Vec<String> = rest.iter().map(|(a, _)| a.clone()).collect();
+            let to: Vec<String> = rest.iter().map(|(_, b)| b.clone()).collect();
             legacy(FO_MOVE, &from, &to, FILEOPERATION_FLAGS(flags.0 | FOF_MULTIDESTFILES.0))
         }
     };
-    let moved: Vec<(String, String)> = todo.iter().filter(|(from, to)| !exists(from) && exists(to)).map(|&p| p.clone()).collect();
+    let moved: Vec<(String, String)> = there.iter().filter(|(from, to)| !exists(from) && exists(to)).map(|&p| p.clone()).collect();
     let moved_folders = moved.iter().filter(|(_, to)| is_folder(to)).cloned().collect();
     // Selected where they went, when that's one folder.
-    let created = match moved.first().and_then(|(_, to)| parent(to)) {
-        Some(d) if moved.iter().all(|(_, to)| parent(to).is_some_and(|p| same_path(&p, &d))) => {
-            let names = moved.iter().map(|(_, to)| file_name(to).to_string()).collect();
+    let tops: Vec<&(String, String)> = moved.iter().filter(|(from, _)| !inside.contains(&path_key(from))).collect();
+    let created = match tops.first().and_then(|(_, to)| parent(to)) {
+        Some(d) if tops.iter().all(|(_, to)| parent(to).is_some_and(|p| same_path(&p, &d))) => {
+            let names = tops.iter().map(|(_, to)| file_name(to).to_string()).collect();
             Some((d, names))
         }
         _ => None,
     };
+    // (One with something in it that wasn't part of the move stays, and is no failure.)
+    let mut moved = moved;
+    if !moved.is_empty() {
+        for p in both {
+            fastcopy::remove_empty(&p.0);
+            moved.push(p.clone());
+        }
+    }
     let ok = done.ok() && moved.len() == pairs.len();
     let moved_from: HashSet<&str> = moved.iter().map(|(m, _)| m.as_str()).collect();
     let left: Vec<String> = pairs.iter().filter(|(a, _)| !moved_from.contains(a.as_str())).map(|(a, _)| a.clone()).collect();
@@ -3320,6 +3397,89 @@ mod tests {
         assert!(run(step.undo_job()).ok);
         assert_eq!(files_below(&from), 61);
         assert!(!exists(&to));
+    }
+
+    #[test]
+    fn a_folder_that_went_partly_goes_back_and_forth() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use undo::Step;
+        let _com = ComGuard::init();
+        let s = Scratch::new("partly");
+        let from = small_files(&s, "from", 60);
+        let alone = join(&from, "alone");
+        std::fs::create_dir(&alone).unwrap();
+        put(&alone, "held.txt", "held");
+        let dest = s.at("dest");
+        std::fs::create_dir(&dest).unwrap();
+        let to = join(&dest, "from");
+        let held: Vec<_> = ["2\\12.txt", "alone\\held.txt"].iter().map(|n| std::fs::OpenOptions::new().read(true).share_mode(1).open(join(&from, n)).unwrap()).collect();
+        let fast = fastcopy::anywhere(std::slice::from_ref(&from), &dest, true).expect("the rest goes");
+        assert_eq!(fast.left.len(), 2);
+        fastcopy::finish_move(&fast);
+        let mut pairs = Vec::new();
+        partly_moved(&from, &to, &mut pairs);
+        assert_eq!((files_below(&from), files_below(&to)), (2, 60));
+        let step = Step::Moved { pairs };
+        assert!(step.moves().iter().all(|(a, _)| !same_path(a, &from)), "the folder's own tag stays where it is");
+        // Back, while those two are still in use: everything is where it was, and nothing is left over.
+        let out = run(step.undo_job());
+        assert!(out.ok, "{:?}", out.note);
+        assert_eq!(files_below(&from), 62);
+        assert!(!exists(&to), "the half folder went");
+        // And again, when they're free: the folder goes whole.
+        drop(held);
+        let out = run(step.redo_job());
+        assert!(out.ok, "{:?}", out.note);
+        assert!(!exists(&from));
+        assert_eq!(files_below(&to), 62);
+        let out = run(step.undo_job());
+        assert!(out.ok && !exists(&to), "{:?}", out.note);
+        assert_eq!(files_below(&from), 62);
+        let mut none = Vec::new();
+        partly_moved(&from, &s.at("nowhere"), &mut none);
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn many_items_on_one_drive_get_new_names_and_nothing_is_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use undo::Step;
+        let _com = ComGuard::init();
+        let s = Scratch::new("new-names");
+        let here = s.at("here");
+        let dest = s.at("dest");
+        std::fs::create_dir(&here).unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        let mut sources: Vec<String> = (0..40).map(|i| put(&here, &format!("{i}.txt"), &format!("text {i}"))).collect();
+        sources.push(small_files(&s, "here\\folder", 10));
+        // Taken since it was looked at, and one in use: both stay, whole.
+        put(&dest, "7.txt", "mine");
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&sources[3]).unwrap();
+        let Some(fast) = fastcopy::move_within(&sources, &dest) else {
+            println!("not an NTFS drive: Windows' engine does it here");
+            return;
+        };
+        let mut left = fast.left.clone();
+        left.sort();
+        assert_eq!(left, [(sources[3].clone(), dest.clone()), (sources[7].clone(), dest.clone())]);
+        assert_eq!((read(&join(&dest, "7.txt")), read(&sources[7]), read(&sources[3])), ("mine".into(), "text 7".into(), "text 3".into()));
+        assert_eq!(fast.made.len(), 39);
+        assert_eq!(files_below(&join(&dest, "folder")), 11);
+        drop(held);
+        // The whole job, and back.
+        let more = s.at("more");
+        std::fs::create_dir(&more).unwrap();
+        let went: Vec<String> = fast.made.clone();
+        let out = transfer(&went, &more, true, false);
+        assert!(out.ok, "{:?}", out.note);
+        assert_eq!(out.moved_folders, [(join(&dest, "folder"), join(&more, "folder"))]);
+        let Some(Step::Moved { pairs }) = &out.undo else { panic!("{:?}", out.undo) };
+        assert_eq!(pairs.len(), 39);
+        let back = run(out.undo.as_ref().unwrap().undo_job());
+        assert!(back.ok, "{:?}", back.note);
+        assert!(went.iter().all(|p| exists(p)) && names_in(&more).unwrap().is_empty());
+        // Too few to be worth it.
+        assert!(fastcopy::move_within(&went[..5], &more).is_none());
     }
 
     #[test]

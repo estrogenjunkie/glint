@@ -6,7 +6,8 @@
 //! among them go along: a few threads start with those, so none is left for the end on its own.
 //!
 //! A move to another drive goes the same way: a copy first, then each file is taken away where it
-//! was once its copy is checked ([`move_over`]).
+//! was once its copy is checked ([`move_over`]). A move on the same drive only gives each item its new name
+//! ([`move_within`]).
 //!
 //! That is for fixed drives with NTFS, exFAT or ReFS (a move: NTFS only). What a drive can't hold
 //! (extra streams, on exFAT) isn't dropped without a word: such files are left for Windows' engine.
@@ -31,11 +32,11 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     CopyFileExW, CreateDirectoryExW, CreateFileW, DeleteFileW, FindClose, FindFirstStreamW, FindNextStreamW, FileDispositionInfoEx,
-    FindStreamInfoStandard, GetDiskFreeSpaceExW, RemoveDirectoryW, SetFileAttributesW, SetFileInformationByHandle, COPYPROGRESSROUTINE_PROGRESS,
+    FindStreamInfoStandard, GetDiskFreeSpaceExW, MoveFileExW, RemoveDirectoryW, SetFileAttributesW, SetFileInformationByHandle, COPYPROGRESSROUTINE_PROGRESS,
     COPY_FILE_FAIL_IF_EXISTS, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAGS_AND_ATTRIBUTES,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_ATTRIBUTES, LPPROGRESS_ROUTINE_CALLBACK_REASON, OPEN_EXISTING, PROGRESS_CANCEL, PROGRESS_CONTINUE, WIN32_FIND_STREAM_DATA,
+    FILE_WRITE_ATTRIBUTES, LPPROGRESS_ROUTINE_CALLBACK_REASON, OPEN_EXISTING, PROGRESS_CANCEL, PROGRESS_CONTINUE, MOVE_FILE_FLAGS, WIN32_FIND_STREAM_DATA,
 };
 use windows::Win32::System::IO::DeviceIoControl;
 
@@ -58,7 +59,10 @@ const THREADS: usize = 16;
 const BIG_AT_ONCE: usize = 4;
 /// Taking a moved file away is about as much work as copying this many bytes (for the progress).
 const TAKING: u64 = 16 * 1024;
+/// Fewer items than this to move on the same drive: Windows' engine, which is quick enough then.
+const FEW_NAMES: usize = 20;
 const DIRECTORY: u32 = 0x10;
+const SYSTEM: u32 = 4;
 /// Attributes of items that Windows' engine treats in a way of its own: encrypted, links and other
 /// reparse points, offline.
 const SPECIAL: u32 = 0x4000 | 0x400 | peek::NOT_HERE;
@@ -181,6 +185,55 @@ pub fn move_over(sources: &[String], dest: &str) -> Option<Copied> {
         return None;
     }
     run_move(sources, dest, plan, threads())
+}
+
+/// Moves `sources` into the folder `dest` on the same drive: each is only a new name on the disk, and
+/// Windows' engine takes far longer over that than the drive does. None: that engine should do it;
+/// nothing has changed.
+pub fn move_within(sources: &[String], dest: &str) -> Option<Copied> {
+    let mut names = HashSet::new();
+    // (Two of the same name, from two folders: Windows asks what to do.)
+    if sources.iter().any(|s| is_same_or_inside(dest, s) || !names.insert(file_name(s).to_lowercase())) {
+        return None;
+    }
+    let pairs: Vec<(String, String)> = sources.iter().map(|s| (s.clone(), join(dest, file_name(s)))).collect();
+    let left = rename_all(&pairs)?;
+    let stayed: HashSet<&str> = left.iter().map(|(from, _)| from.as_str()).collect();
+    let made = pairs.iter().filter(|(from, _)| !stayed.contains(from.as_str())).map(|(_, to)| to.clone()).collect();
+    Some(Copied { made, left: left.iter().map(|(from, _)| (from.clone(), dest.to_string())).collect(), ..Default::default() })
+}
+
+/// Moves each item to the path beside it by giving it a new name on the disk, when there are many, all
+/// on one fixed drive with NTFS, and nothing among them that Windows' engine treats in a way of its
+/// own. Never writes over anything. Returns those that couldn't go (one is in use, say): they are
+/// where they were.
+pub fn rename_all(pairs: &[(String, String)]) -> Option<Vec<(String, String)>> {
+    let first = &pairs.first()?.0;
+    if pairs.len() < FEW_NAMES || fastbin::fixed_drive_of(first).is_none_or(|d| d.system != "NTFS") {
+        return None;
+    }
+    let mut folders = distinct_parents(pairs.iter().flat_map(|(a, b)| [a, b]));
+    let volume = volume_of(folders.first()?);
+    // (OneDrive has questions of its own about what leaves its folder.)
+    let cloud: Vec<String> = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"].iter().filter_map(|v| std::env::var(v).ok()).filter(|d| !d.is_empty()).collect();
+    folders.dedup();
+    if volume.len() != 2 || folders.iter().any(|d| volume_of(d) != volume || cloud.iter().any(|c| is_same_or_inside(d, c))) {
+        return None;
+    }
+    let own = fastbin::own_folders();
+    for (from, to) in pairs {
+        let attrs = attributes(from)?;
+        if attrs & (SPECIAL | SYSTEM) != 0 || !plain_name(file_name(from)) || !plain_name(file_name(to)) || (attrs & DIRECTORY != 0 && fastbin::is_own_folder(from, &own)) {
+            return None;
+        }
+    }
+    let renamed = |(from, to): &&(String, String)| {
+        let (from, to) = (wide_path(from), wide_path(to));
+        // SAFETY: NUL-terminated paths that outlive the call. Without flags it neither replaces
+        // anything nor copies to another drive.
+        unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), MOVE_FILE_FLAGS(0)) }.is_ok()
+    };
+    Some(pairs.iter().filter(|p| !renamed(p)).cloned().collect())
 }
 
 /// [`copy`] or [`move_over`] on whatever drive the tests run on, however few files there are.
