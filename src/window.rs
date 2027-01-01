@@ -681,6 +681,32 @@ fn backslash_key(typed_by: i16) -> Option<(u16, bool)> {
     Some((vk, shifts & 1 != 0))
 }
 
+/// Asked to close while Windows' own small menu is open (a text box's, or the title bar's): that menu
+/// closes first, and then the window is asked again in the same way (WM_CLOSE, or the taskbar's).
+/// The menu reads the messages itself until then, and would take the "stop" the window's end sends:
+/// Glint would go on running with no window. (Glint's own menus see to this themselves: `run_deferred`.)
+fn close_menu_first(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{EndMenu, GetGUIThreadInfo, PostMessageW, GUITHREADINFO, GUI_INMENUMODE};
+    /// Asked this often, the window closes all the same.
+    const MOST: u32 = 100;
+    thread_local! {
+        static ASKED: Cell<u32> = const { Cell::new(0) };
+    }
+    let mut now = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    // SAFETY: a struct of the size it's told, about this thread.
+    let open = !popup::is_open() && unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &mut now) }.is_ok() && now.flags.contains(GUI_INMENUMODE);
+    if !open || ASKED.with(|a| a.replace(a.get() + 1)) >= MOST {
+        ASKED.with(|a| a.set(0));
+        return false;
+    }
+    // SAFETY: closes this thread's menu, and posts to our own window.
+    unsafe {
+        let _ = EndMenu();
+        PostMessageW(Some(hwnd), msg, wparam, lparam).is_ok()
+    }
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // While a menu with Windows' items is open, the messages those items need go to their maker
     // (popup.rs). They come from inside the menu's own loop, so no state is touched here.
@@ -690,6 +716,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
     if let Some(r) = popup::forward(msg, wparam, lparam) {
         return r;
+    }
+    let asked_to_close = msg == WM_CLOSE || (msg == WM_SYSCOMMAND && (wparam.0 & 0xFFF0) == SC_CLOSE as usize);
+    if asked_to_close && close_menu_first(hwnd, msg, wparam, lparam) {
+        return LRESULT(0);
     }
     // Messages that need no state (some arrive before the state exists).
     match msg {
@@ -719,7 +749,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return LRESULT(0);
     }
     if ptr.is_null() || busy() {
-        if !ptr.is_null() && (msg == WM_CLOSE || msg == WM_APP_LIFE || msg == settings::WM_APP_WORKSPACES || msg == settings::workspaces_message() || msg == settings::WM_APP_DRAW_WITH || msg == settings::draw_with_message() || (msg == WM_SYSCOMMAND && (wparam.0 & 0xFFF0) == SC_CLOSE as usize)) {
+        if !ptr.is_null() && (asked_to_close || msg == WM_APP_LIFE || msg == settings::WM_APP_WORKSPACES || msg == settings::workspaces_message() || msg == settings::WM_APP_DRAW_WITH || msg == settings::draw_with_message()) {
             // Closing (which may only hide the window) and requests from the door are decided by
             // the state: posted again once the message being handled is done (see below).
             MISSED.with(|m| m.borrow_mut().push((msg, wparam.0, lparam.0)));
