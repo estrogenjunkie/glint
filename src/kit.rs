@@ -36,6 +36,7 @@
 pub mod ask;
 pub mod droplist;
 pub mod form;
+pub mod options;
 pub mod textbox;
 
 use windows::core::BOOL;

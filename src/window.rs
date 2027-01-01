@@ -322,6 +322,8 @@ pub struct Window {
     settings_win: Option<SettingsWindow>,
     /// Where Settings goes as a tab: all the room right of the sidebar (see `sync_settings_tab`).
     settings_area: Rect,
+    /// Where the skin's wallpaper goes (None: just behind the list; `layout`), for Settings' tab too.
+    picture_area: Option<Rect>,
     /// The Skins window, while it's open (skinwin.rs).
     skin_win: Option<SkinWindow>,
     /// The custom sort order's editor, while it's open (sortwin.rs, window/sorting.rs).
@@ -477,6 +479,7 @@ pub fn create(app: AppState, options: Options) -> Result<HWND> {
             quitting: false,
             settings_win: None,
             settings_area: Rect::default(),
+            picture_area: None,
             skin_win: None,
             sort_win: None,
             theme_generation: 0,
@@ -1013,20 +1016,8 @@ fn open_settings(hwnd: HWND, ptr: *mut Window, page: Option<usize>) {
             return;
         }
         let theme = (*ptr).app.theme.clone();
-        let (opens, place) = ((*ptr).app.settings.settings_opens, (*ptr).app.settings.settings_place);
-        // Opened without a page: the last one it showed, when it should reopen there.
-        let page = page.unwrap_or(if (*ptr).app.settings.settings_last_page { (*ptr).app.settings.settings_page } else { 0 });
-        // Glued to the side, Settings takes the sort editor's and the Skins window's place.
-        if opens == settings::SettingsOpens::Side {
-            if let Some(s) = (*ptr).sort_win.as_ref() {
-                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(s.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-            if let Some(s) = (*ptr).skin_win.as_ref() {
-                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(s.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-        }
-        let list = (*ptr).app.settings.settings_pages == settings::SettingsPages::List;
-        let Some(win) = settingswin::create(hwnd, &theme, place, opens, list, page) else {
+        let (tab, place) = ((*ptr).app.settings.settings_opens == settings::SettingsOpens::Tab, (*ptr).app.settings.settings_place);
+        let Some(win) = settingswin::create(hwnd, &theme, place, tab, page.unwrap_or(0)) else {
             BUSY.with(|b| b.set(true));
             (*ptr).app.say("Failed to open Settings. Try again.");
             (*ptr).invalidate();
@@ -1398,7 +1389,6 @@ impl Window {
         let status_h = if self.app.settings.show_status_bar { self.app.theme.status_h() } else { gap };
         let status = Rect::new(b, b + h - status_h, w, if self.app.settings.show_status_bar { status_h } else { 0.0 });
         let body_h = (b + h - status_h - body_y).max(0.0);
-        crate::settingswin::main_bars(title_h + toolbar_h, if self.app.settings.show_status_bar { status_h } else { 0.0 });
         // Ctrl+B hides the sidebar ("ShowSidebar"): the list then takes its room.
         let sidebar_w = if self.app.settings.show_sidebar { crate::sidebar::width(&self.app, w - 2.0 * gap) } else { 0.0 };
         // The details panel or the Space preview takes its width from the list's room, with the
@@ -1468,6 +1458,7 @@ impl Window {
             WallpaperArea::Shrinks => None,
             WallpaperArea::WindowSized | WallpaperArea::Window => Some(Rect::new(b, b, w, h)),
         };
+        self.picture_area = picture;
         self.list.set_picture_area(picture);
         self.list2.set_picture_area(picture);
     }
@@ -1542,7 +1533,8 @@ impl Window {
         let show = self.app.on_settings() && self.app.question.is_none() && self.app.form.is_none() && !self.palette.is_open();
         let (a, scale) = (self.settings_area, self.dpi as f32 / 96.0);
         let px = |v: f32| (v * scale).round() as i32;
-        s.fit([px(a.x), px(a.y), px(a.right()) - px(a.x), px(a.bottom()) - px(a.y)], self.dpi, show);
+        let behind = settingswin::Behind { window: self.size, picture: self.picture_area };
+        s.fit([px(a.x), px(a.y), px(a.right()) - px(a.x), px(a.bottom()) - px(a.y)], self.dpi, show, behind);
         // SAFETY: focus and capture queries, and a focus change, on our own windows.
         unsafe {
             if show && GetFocus() == self.hwnd && windows::Win32::UI::Input::KeyboardAndMouse::GetCapture().is_invalid() {
@@ -1818,7 +1810,7 @@ impl Window {
         }
         if self.app.on_settings() {
             if matches!(cmd, Command::Back | Command::Up) {
-                // Up from an inner page; from a page, back to the folder as it was left.
+                // From what a search found to the page; from a page, back to the folder as it was left.
                 if !self.settings_win.as_mut().is_some_and(SettingsWindow::back) {
                     self.app.settings_shown = false;
                 }
@@ -2716,6 +2708,10 @@ impl Window {
             ));
         }
         ANIMATING.with(|a| a.set(more));
+        // Settings has the same wallpaper and waves behind it: it follows them.
+        if let Some(s) = self.settings_win.as_mut() {
+            s.behind_changed(self.renderer.wallpaper_drawn(), if self.app.theme.waves.mode == crate::theme::WaveMode::None { 0.0 } else { crate::skin::waves::drift() });
+        }
         if let Some(left) = self.app.note_time_left() {
             // Paint once more when the note runs out (a one-off timer: no CPU while waiting).
             // SAFETY: a timer on our own window; setting it again just moves it.
@@ -3315,9 +3311,6 @@ impl Window {
                 // (Minimised keeps `maximized` as it was: that's how the window comes back.)
                 self.maximized = wparam.0 == SIZE_MAXIMIZED as usize;
                 self.remember_normal_rect();
-                if let Some(s) = self.settings_win.as_mut() {
-                    s.follow_owner();
-                }
                 if let Some(s) = self.skin_win.as_mut() {
                     s.follow_owner();
                 }
@@ -3539,10 +3532,7 @@ impl Window {
             WM_MOVE => {
                 self.ring.close();
                 self.remember_normal_rect();
-                // Settings stays in the middle of the main window; the sort editor beside it.
-                if let Some(s) = self.settings_win.as_mut() {
-                    s.follow_owner();
-                }
+                // The Skins window and the sort editor stay beside the main window.
                 if let Some(s) = self.skin_win.as_mut() {
                     s.follow_owner();
                 }

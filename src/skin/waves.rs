@@ -107,6 +107,11 @@ pub fn moving(w: &Waves, in_front: bool) -> bool {
     w.mode == WaveMode::Moving && in_front && crate::kit::animations_on()
 }
 
+/// How far the waves have drifted, as the main window last drew them (Settings draws them the same).
+pub fn drift() -> f32 {
+    DRIFT.with(|d| d.get().0 as f32)
+}
+
 /// One ribbon: where it lies (as a part of the height), how far it swings, its start, how many
 /// lines, how strong, how far its lines spread apart, and how fast it drifts.
 struct Ribbon {

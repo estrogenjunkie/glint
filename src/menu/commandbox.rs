@@ -981,7 +981,7 @@ mod tests {
         let all = actions(&app);
         let rows = rows_for(&all, "hidden");
         let found = rows.iter().find(|r| r.name == "Setting: Hidden files").expect("found by a word");
-        assert_eq!(found.keys, "Files");
+        assert_eq!(found.keys, "File list");
         assert_eq!(found.action, Action::Run(Command::OpenSetting(2, "Hidden files".into())));
         // Any setting on any page, once each; the shortcut list isn't one.
         let settings: Vec<&Item> = all.iter().filter(|i| matches!(i.action, Action::Run(Command::OpenSetting(..)))).collect();

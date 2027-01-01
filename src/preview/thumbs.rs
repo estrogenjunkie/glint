@@ -134,6 +134,8 @@ pub struct Picture {
     /// A frame's pixel buffer the renderer is done with, kept to be filled again (no new memory
     /// for every frame).
     spare: Mutex<Option<Vec<u8>>>,
+    /// See `share`.
+    shared: AtomicBool,
 }
 
 impl Picture {
@@ -157,6 +159,7 @@ impl Picture {
             frame,
             fresh: AtomicBool::new(false),
             spare: Mutex::new(None),
+            shared: AtomicBool::new(false),
         }
     }
 
@@ -255,6 +258,22 @@ impl Picture {
     /// go, so a picture doesn't take its memory twice.
     pub fn take_pixels(&self) -> Option<Vec<u8>> {
         self.pixels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+
+    /// A copy of the pixels, while they're here.
+    pub fn copy_pixels(&self) -> Option<Vec<u8>> {
+        self.pixels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// One window has its copy: the pixels stay for the second one (once).
+    pub fn share(&self, pixels: Vec<u8>) {
+        self.shared.store(true, Ordering::SeqCst);
+        self.give_back(pixels);
+    }
+
+    /// Whether the pixels were kept for a second window already.
+    pub fn was_shared(&self) -> bool {
+        self.shared.load(Ordering::SeqCst)
     }
 
     /// The renderer couldn't make its copy after all: the pixels go back (`take_pixels`).

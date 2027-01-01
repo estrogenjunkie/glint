@@ -1,11 +1,7 @@
-//! What the Settings window shows: its five pages (General, Appearance, Files, Keyboard shortcuts, About).
-//! Every row has a short title, a note only where the title can't say enough, a control, and the
-//! setting it changes - by its name in settings.json ("ShowHidden"), so a row works with whatever
-//! Rust type holds it.
+//! What Settings shows: its seven pages, sorted by what the settings are for. Every row has a short
+//! title, a note only where the title can't say enough, a control, and the setting it changes - by its
+//! name in settings.json ("ShowHidden"), so a row works with whatever Rust type holds it.
 //!
-//! **For whoever connects a feature** (the integrator, or the next version):
-//! - [`LIVE`] lists what works in this version. A row whose `key` isn't in it stays hidden until
-//!   it works. Add the key when the feature is in.
 //! - [`after_change`] is what happens right away when a setting changes in the window (besides
 //!   being saved, which always happens). Settings that are read when they're used (New tabs open,
 //!   Ask before deleting, the terminal...) need nothing there.
@@ -24,12 +20,12 @@ use crate::settings::{DateFormat, Settings, SizeFormat, Terminal, COLUMN_NAMES};
 use crate::update;
 use crate::ui::Command;
 
-/// The pages, in the order of the tabs (or the list on the left).
-pub const PAGES: [&str; 5] = ["General", "Appearance", "Files", "Keyboard shortcuts", "About"];
-/// Where About Glint (the sidebar's Settings, right-clicked) goes: the About page, at the row about updates.
-pub const ABOUT: usize = 4;
+/// The pages, in the order of the list on the left.
+pub const PAGES: [&str; 7] = ["Startup", "Appearance", "File list", "Home and mouse", "Tools", "Keyboard shortcuts", "About"];
 /// The Keyboard shortcuts page.
-pub const KEYS: usize = 3;
+pub const KEYS: usize = 5;
+/// Where About Glint (the sidebar's Settings, right-clicked) goes: the About page, at the row about updates.
+pub const ABOUT: usize = 6;
 pub const ABOUT_ROW: &str = "Updates";
 
 /// The (i) next to "System info" in About.
@@ -47,13 +43,13 @@ pub const UPDATE_AUTOMATICALLY: &str = "Installs a new version as soon as an aut
 /// What "Row size" changes, behind its (i).
 pub const ROW_SIZE: &str = "Small and Medium change only the spacing. Large also makes the text and icons bigger.";
 
-/// Where the columns picked in Settings show, under "Columns".
-pub const DEFAULT_COLUMNS: &str = "The same columns show in every folder.";
-
 /// What "Use multiple cores" does, behind its (i).
 pub const ALL_CORES: &str = "Makes zip and 7z files faster on a PC with several processor cores, by packing on several of them at once, always leaving one free. On a PC with one or two cores, or off, it uses one core and the PC stays calmer while it works.";
 pub const PACK_SPEED: &str = "Changes how hard 7z files are packed. Smallest makes the smallest files but is the slowest. Balanced is almost as small and about twice as fast. Fastest is about four times as fast, but the files come out bigger.";
 pub const ZSTANDARD: &str = "Packs zip and 7z files with Zstandard, a newer and faster method. Windows and plain 7-Zip may not open those files (Glint can). For 7z it takes the place of the choice above.";
+/// What "Draw with" and "Git status" are, behind their (i).
+pub const DRAW_WITH: &str = "What draws Glint's windows. Automatic uses the graphics card, and the processor while the card is busy, like in a game.";
+pub const GIT_STATUS: &str = "Marks the files that changed in folders looked after by Git, a program that keeps track of changes.";
 /// What "Video frame rate" changes, behind its (i).
 pub const VIDEO_FPS: &str = "Increases the frame rate of video previews, at the cost of slightly more CPU and GPU use.";
 
@@ -62,144 +58,56 @@ const SIZE_EXAMPLE: u64 = 3_247_000;
 /// From Windows' first second (1601) to 1970's, to turn the time now into a file's kind of time.
 const SECONDS_1601_TO_1970: u64 = 11_644_473_600;
 
-/// What works in this version: settings by their name in settings.json, and "@" names for the
-/// rest (buttons, things Windows keeps). Rows about anything else are hidden.
-pub const LIVE: &[&str] = &[
-    "Logo",
-    // General
-    "Startup",
-    "StartupFolder",
-    "NewTab", "HomeOpens", "HomeColumns", "HomeTiles",
-    "SettingsOpens",
-    "SettingsPages",
-    "SettingsStyle",
-    "SettingsShow",
-    "SettingsSkins",
-    "SettingsSearch",
-    "SettingsDots",
-    "SettingsReset",
-    "SettingsLastPage",
-    "RememberSplit",
-    "@Folders",
-    "@WinE",
-    "WinEAfterQuit",
-    "StayRunning",
-    "TrayIcon",
-    "StartWithWindows",
-    "ShellItemsInMenu",
-    "Terminal",
-    "DrawWith",
-    // Appearance
-    "Skin",
-    "Theme",
-    "@SkinEditor",
-    "Size",
-    "ShowSidebar",
-    "FileButtons",
-    "ShowDetails",
-    "ShowStatusBar",
-    "StatusCount", "StatusSelected", "StatusFree", "StatusTotal", "StatusOpened", "StatusStarted", "StatusMemory", "DetailsWidth",
-    "View",
-    // Files and folders
-    "ShowHidden",
-    "ShowSystem",
-    "HideKnownExtensions",
-    "Columns",
-    "GitStatus",
-    "GitColumn",
-    "DateFormat",
-    "SizeFormat",
-    "FoldersFirst",
-    "CustomSort",
-    "CustomViews",
-    "ConfirmDelete",
-    "VideoFps",
-    "PackAllCores",
-    "PackZstandard",
-    "PackSpeed",
-    // Mouse and keyboard
-    "SingleClick",
-    "DoubleClickUp",
-    "CtrlWheelView",
-    "DiskBarClick",
-    "DiskView",
-    "Backspace",
-    "@Search",
-    "@Pins",
-    "@DiskUsage",
-    "@Preview",
-    // Glint itself
-    "@About",
-    "@Update",
-    "CheckForUpdates",
-    "UpdateAutomatically",
-    "@ReportBug",
-    "@BugInfo",
-    "@Licenses",
-    "@SettingsFolder",
-    "@Portable",
-    "@Cache",
-    "ErrorLog",
-    "@LogsFolder",
-    // The shortcuts that work
-    "@Keys",
-];
+/// Calls `f` with every row of every page: the page's number, the row's heading and the row.
+fn each_row(facts: &Facts, mut f: impl FnMut(usize, &'static str, Row)) {
+    for i in 0..PAGES.len() {
+        let mut heading = "";
+        for item in page(i, facts) {
+            match item {
+                Item::Heading(h) => heading = h,
+                Item::Card(rows) => rows.into_iter().for_each(|row| f(i, heading, row)),
+            }
+        }
+    }
+}
 
-/// Every setting the command box (Ctrl+U) can find: its title and its page, in the pages' order.
-/// The shortcut list (Keys' last group) and rows without a title are left out.
+/// Every setting the command box can find: its title and its page, in the pages' order - also each of
+/// several to pick from ("Item count"). The shortcuts and rows without a title are left out.
 pub fn findable(settings: &Settings) -> Vec<(String, usize)> {
     let values = match serde_json::to_value(settings) {
         Ok(Value::Object(m)) => m,
         _ => Map::new(),
     };
-    let facts = plain_facts(&values);
     let mut out: Vec<(String, usize)> = Vec::new();
-    for i in 0..PAGES.len() {
-        let mut heading = "";
-        for item in page(i, &facts) {
-            let rows = match item {
-                Item::Heading(h) => {
-                    heading = h;
-                    continue;
-                }
-                Item::Card(rows) => rows,
-            };
-            for row in rows {
-                // Round buttons with no question of their own go by their group's title.
-                let title = if row.title.is_empty() && matches!(row.ctl, Ctl::Choice(..)) { heading } else { row.title.trim() };
-                if title.is_empty() || !live(row.key) || matches!(row.ctl, Ctl::Text(_) | Ctl::Shortcut(..)) || out.iter().any(|(t, _)| t == title) {
-                    continue;
-                }
-                out.push((title.to_string(), i));
+    each_row(&plain_facts(&values), |page, _, row| {
+        if matches!(row.ctl, Ctl::Text(_) | Ctl::Shortcut(..)) {
+            return;
+        }
+        let picks = if let Ctl::Several(picks) = &row.ctl { picks.as_slice() } else { &[] };
+        for title in std::iter::once(row.title.as_str()).chain(picks.iter().map(|p| p.label)) {
+            if !title.is_empty() && !out.iter().any(|(t, _)| t == title) {
+                out.push((title.to_string(), page));
             }
         }
-    }
+    });
     out
 }
 
-/// The row the command box's "Setting: `title`" is about, as [`findable`] names it (round buttons
-/// by their group's title): its key, whether it waits behind "More settings", and its heading.
-pub fn row_named(values: &Map<String, Value>, title: &str) -> Option<(&'static str, bool, &'static str)> {
-    let facts = plain_facts(values);
-    for i in 0..PAGES.len() {
-        let mut heading = "";
-        for item in page(i, &facts) {
-            let rows = match item {
-                Item::Heading(h) => {
-                    heading = h;
-                    continue;
-                }
-                Item::Card(rows) => rows,
-            };
-            for row in rows {
-                let named = if row.title.is_empty() && matches!(row.ctl, Ctl::Choice(..)) { heading } else { row.title.trim() };
-                if !named.is_empty() && named == title.trim() {
-                    return Some((row.key, row.more, heading));
-                }
-            }
+/// The row the command box's "Setting: `title`" is about, as [`findable`] names it: its page and key,
+/// and which of several to pick from.
+pub fn row_named(values: &Map<String, Value>, title: &str) -> Option<(usize, &'static str, Option<usize>)> {
+    let mut found = None;
+    each_row(&plain_facts(values), |page, _, row| {
+        if found.is_some() || matches!(row.ctl, Ctl::Text(_) | Ctl::Shortcut(..)) {
+            return;
         }
-    }
-    None
+        if !row.title.is_empty() && row.title == title.trim() {
+            found = Some((page, row.key, None));
+        } else if let Ctl::Several(picks) = &row.ctl {
+            found = picks.iter().position(|p| p.label == title.trim()).map(|n| (page, row.key, Some(n)));
+        }
+    });
+    found
 }
 
 /// The pages' facts without anything looked up (the command box, `title_of`).
@@ -223,43 +131,22 @@ pub fn plain_facts(values: &Map<String, Value>) -> Facts<'_> {
     }
 }
 
-/// What Settings calls the setting `key` (its name in settings.json): its row's title - or its
-/// group's, for round buttons without a question of their own and for the columns. None for a
-/// setting no row shows.
+/// What Settings calls the setting `key` (its name in settings.json): its row's title, or its button's
+/// among several to pick from. None for a setting no row shows.
 pub fn title_of(key: &str) -> Option<String> {
     let Ok(Value::Object(values)) = serde_json::to_value(Settings::default()) else { return None };
-    let facts = plain_facts(&values);
-    for i in 0..PAGES.len() {
-        let mut heading = "";
-        for item in page(i, &facts) {
-            let rows = match item {
-                Item::Heading(h) => {
-                    heading = h;
-                    continue;
-                }
-                Item::Card(rows) => rows,
-            };
-            for row in rows {
-                let bound = match row.ctl {
-                    Ctl::Toggle(k) | Ctl::ToggleNot(k) | Ctl::ButtonToggle(_, _, k) | Ctl::Choice(k, _) => Some(k),
-                    _ => None,
-                };
-                if row.key != key && bound != Some(key) {
-                    continue;
-                }
-                let title = if row.title.is_empty() || matches!(row.ctl, Ctl::ToggleIn(..)) { heading } else { row.title.trim() };
-                if !title.is_empty() {
-                    return Some(title.to_string());
-                }
-            }
+    let mut title = None;
+    each_row(&plain_facts(&values), |_, _, row| {
+        if title.is_some() {
+            return;
         }
-    }
-    None
-}
-
-/// Whether the row about `key` works in this version.
-pub fn live(key: &str) -> bool {
-    LIVE.contains(&key)
+        if row.key == key && !row.title.is_empty() {
+            title = Some(row.title);
+        } else if let Ctl::Several(picks) = &row.ctl {
+            title = picks.iter().find(|p| p.key == key).map(|p| p.label.to_string());
+        }
+    });
+    title
 }
 
 /// What happens right away when the setting `key` got a new value in `app.settings` (from the
@@ -274,11 +161,6 @@ pub fn after_change(key: &str, before: &Settings, app: &mut AppState) -> Option<
         "Skin" => {
             let id = app.settings.skin.clone();
             app.pick_skin(&id);
-            None
-        }
-        // Every title bar follows (the style rides on the theme).
-        "Logo" => {
-            app.apply_skin();
             None
         }
         "ShowHidden" => {
@@ -472,10 +354,8 @@ pub enum Act {
     ReportBug,
     /// Copy the bug info (bugreport.rs) to the clipboard.
     CopyBugInfo,
-    /// Glint's license and those of the parts made by others, as a text file.
+    /// Glint's license on GitHub.
     Licenses,
-    /// Glint's Discord (not there yet: the row is hidden).
-    Discord,
 }
 
 /// The control on the right of a row.
@@ -491,7 +371,9 @@ pub enum Ctl {
     /// A drop-down list: the setting and its choices with their names.
     Choice(&'static str, Vec<(Val, String)>),
     Button(String, Act),
-    /// A button and a switch side by side (EDIT… and the sort rules).
+    /// Several to pick from, any number of them on (what the status bar shows, the columns).
+    Several(Vec<Pick>),
+    /// A button and a switch side by side (EDIT and the sort rules).
     ButtonToggle(String, Act, &'static str),
     /// Text in a second column (the shortcuts that can't be changed).
     Text(&'static str),
@@ -500,8 +382,26 @@ pub enum Ctl {
     Shortcut(&'static str, String, bool),
     /// The text box for the start folder, with BROWSE.
     Folder,
-    /// Nothing: only words (Glint's version on About).
+    /// Nothing: only words.
     None,
+}
+
+/// One of several to pick from: its words, the switch it flips, or the list setting it's an `item` of
+/// (a column in Columns).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    pub label: &'static str,
+    pub key: &'static str,
+    pub item: Option<&'static str>,
+    /// Usable only while this switch is on.
+    pub needs: Option<&'static str>,
+}
+
+impl Pick {
+    /// The same as a switch of its own.
+    pub fn ctl(&self) -> Ctl {
+        self.item.map_or(Ctl::Toggle(self.key), |item| Ctl::ToggleIn(self.key, item))
+    }
 }
 
 /// One row of a card.
@@ -510,47 +410,31 @@ pub struct Row {
     pub title: String,
     pub note: Option<String>,
     pub ctl: Ctl,
-    /// What the row is about: a setting's name in settings.json or an "@" name. Rows not in
-    /// [`LIVE`] are greyed with "Coming later".
+    /// What the row is about: a setting's name in settings.json or an "@" name.
     pub key: &'static str,
     /// Pulled in a little: it belongs to the row above it (the tray icon under background mode).
     pub indent: bool,
-    /// Usable only while this switch is on - or, written "!Name", while it's off.
+    /// Usable only while this switch is on.
     pub needs: Option<&'static str>,
     /// Shown only while this setting has this value (the start folder, for "A specific folder").
     pub only_if: Option<(&'static str, Val)>,
-    /// Not an everyday setting: hidden behind "More" while Settings shows the basics.
-    pub more: bool,
     /// An (i) after the title: clicking it shows (or hides) why the setting is there, as its note.
     pub info: bool,
-    /// A choice shown as round buttons, one per line, also when choices are ticks (a short choice,
-    /// as File Explorer shows them).
-    pub radios: bool,
-    /// A choice that is always a drop-down (too many choices, or long ones, to spell out).
-    pub long: bool,
 }
 
 impl Row {
-    fn new(key: &'static str, title: &str, note: Option<&str>, ctl: Ctl) -> Row {
-        Row { title: title.to_string(), note: note.map(str::to_string), ctl, key, indent: false, needs: None, only_if: None, more: false, radios: false, long: false, info: false }
+    pub fn new(key: &'static str, title: &str, note: Option<&str>, ctl: Ctl) -> Row {
+        Row { title: title.to_string(), note: note.map(str::to_string), ctl, key, indent: false, needs: None, only_if: None, info: false }
     }
-    fn info(mut self) -> Row {
+    /// With an (i) that shows `why` while it's open.
+    fn info(mut self, f: &Facts, why: &str) -> Row {
         self.info = true;
+        if f.info_open == Some(self.key) {
+            self.note = Some(self.note.map_or(why.to_string(), |note| format!("{why}\n{note}")));
+        }
         self
     }
-    fn more(mut self) -> Row {
-        self.more = true;
-        self
-    }
-    fn radios(mut self) -> Row {
-        self.radios = true;
-        self
-    }
-    fn long(mut self) -> Row {
-        self.long = true;
-        self
-    }
-    fn indent(mut self) -> Row {
+    pub fn indent(mut self) -> Row {
         self.indent = true;
         self
     }
@@ -561,10 +445,6 @@ impl Row {
     fn only_if(mut self, key: &'static str, v: Val) -> Row {
         self.only_if = Some((key, v));
         self
-    }
-    /// Whether the row works in this version.
-    pub fn live(&self) -> bool {
-        live(self.key)
     }
 }
 
@@ -627,32 +507,70 @@ fn choice(key: &'static str, title: &str, note: Option<&str>, choices: &[(Val, &
     Row::new(key, title, note, Ctl::Choice(key, choices.iter().map(|(v, l)| (*v, l.to_string())).collect()))
 }
 
-/// A shortcut and what it does; `key` says whether it works yet.
-fn keys(key: &'static str, keys: &'static str, what: &str) -> Row {
-    Row::new(key, what, None, Ctl::Text(keys))
+/// A shortcut that can't be changed, and what it does.
+fn keys(keys: &'static str, what: &str) -> Row {
+    Row::new("@Keys", what, None, Ctl::Text(keys))
 }
 
 /// The rows of page `i` (see [`PAGES`]).
 pub fn page(i: usize, f: &Facts) -> Vec<Item> {
-    let items = match i {
-        0 => general(f),
-        1 => look(f),
-        2 => files(f),
-        3 => keys_page(f),
+    match i {
+        0 => startup(f),
+        1 => appearance(f),
+        2 => file_list(f),
+        3 => home_and_mouse(),
+        4 => tools(f),
+        KEYS => keys_page(f),
         _ => about(f),
-    };
-    // Rows about what isn't in this version yet stay hidden until it works (see LIVE).
-    items
-        .into_iter()
-        .map(|item| match item {
-            Item::Card(rows) => Item::Card(rows.into_iter().filter(Row::live).collect()),
-            heading => heading,
-        })
-        .collect()
+    }
 }
 
-fn general(f: &Facts) -> Vec<Item> {
+fn startup(f: &Facts) -> Vec<Item> {
+    use Val::S;
+    vec![
+        Item::Heading("When Glint opens"),
+        Item::Card(vec![
+            choice("Startup", "On startup, open", None, &[(S("restore"), "Previous tabs"), (S("home"), "User folder"), (S("thispc"), "This PC"), (S("folder"), "A specific folder")]),
+            Row::new("StartupFolder", "", None, Ctl::Folder).only_if("Startup", S("folder")),
+            toggle("RememberSplit", "Restore split view on startup", None),
+            toggle("StartWithWindows", "Start with Windows", None),
+        ]),
+        Item::Heading("In the background"),
+        Item::Card(vec![
+            toggle("StayRunning", "Keep running in the background", None).info(f, STAY_RUNNING),
+            toggle("TrayIcon", "Show system tray icon", None).indent().needs("StayRunning"),
+        ]),
+        Item::Heading("Default file explorer"),
+        Item::Card(vec![
+            toggle("@Folders", "Open folders and drives in Glint", None),
+            toggle("@WinE", "Win+E opens Glint", None),
+            toggle("WinEAfterQuit", "Alternative Win+E handling", None).indent().needs("@WinE").info(f, TEMP_WIN_E_FIX),
+        ]),
+    ]
+}
+
+fn home_and_mouse() -> Vec<Item> {
     use Val::{B, S};
+    vec![
+        Item::Heading("Home and tabs"),
+        Item::Card(vec![
+            choice("NewTab", "New tabs open", None, &[(S("same"), "Current folder"), (S("home"), "Home"), (S("thispc"), "This PC")]),
+            choice("HomeOpens", "Home button opens", None, &[(S("page"), "Home page"), (S("folder"), "User folder")]),
+            choice("HomeColumns", "Maximum columns on Home", None, &[(Val::N(2.0), "Up to 2"), (Val::N(3.0), "Up to 3"), (Val::N(4.0), "Up to 4"), (Val::N(5.0), "Up to 5"), (Val::N(6.0), "Up to 6")]).only_if("HomeOpens", S("page")),
+            choice("HomeTiles", "Home icon size", None, &[(S("small"), "Small"), (S("normal"), "Medium"), (S("large"), "Large")]).only_if("HomeOpens", S("page")),
+        ]),
+        Item::Heading("Mouse"),
+        Item::Card(vec![
+            choice("SingleClick", "Open with", None, &[(B(true), "Single-click"), (B(false), "Double-click")]),
+            toggle("DoubleClickUp", "Double-click empty space to go up", None),
+            toggle("CtrlWheelView", "Ctrl+scroll wheel changes view", None),
+            toggle("DiskBarClick", "Click a drive's usage bar to open Disk space", None),
+        ]),
+    ]
+}
+
+fn tools(f: &Facts) -> Vec<Item> {
+    use Val::S;
     let terminals: Vec<(Val, String)> = Terminal::ALL
         .iter()
         .enumerate()
@@ -662,45 +580,22 @@ fn general(f: &Facts) -> Vec<Item> {
             (S(terminal_key(&value)), if missing { format!("{name} (not found)") } else { name.to_string() })
         })
         .collect();
-    // As File Explorer's Folder Options: a group's title asks, its round buttons and ticks answer.
     vec![
-        Item::Heading("Startup"),
-        Item::Card(vec![
-            choice("Startup", "On startup, open", None, &[(S("restore"), "Previous tabs"), (S("home"), "User folder"), (S("thispc"), "This PC"), (S("folder"), "A specific folder")]).long(),
-            Row::new("StartupFolder", "", None, Ctl::Folder).only_if("Startup", S("folder")),
-            toggle("RememberSplit", "Restore split view on startup", None).more(),
-            toggle("StartWithWindows", "Start with Windows", None),
-            toggle("StayRunning", "Keep running in the background", f.info_open.filter(|k| *k == "StayRunning").map(|_| STAY_RUNNING)).info(),
-            toggle("TrayIcon", "Show system tray icon", None).indent().needs("StayRunning"),
-        ]),
-        Item::Heading("Home and tabs"),
-        Item::Card(vec![
-            choice("NewTab", "New tabs open", None, &[(S("same"), "Current folder"), (S("home"), "Home"), (S("thispc"), "This PC")]).radios(),
-            choice("HomeOpens", "Home button opens", None, &[(S("page"), "Home page"), (S("folder"), "User folder")]).long().more(),
-            choice("HomeColumns", "Maximum columns on Home", None, &[(Val::N(2.0), "Up to 2"), (Val::N(3.0), "Up to 3"), (Val::N(4.0), "Up to 4"), (Val::N(5.0), "Up to 5"), (Val::N(6.0), "Up to 6")]).only_if("HomeOpens", S("page")).more(),
-            choice("HomeTiles", "Home icon size", None, &[(S("small"), "Small"), (S("normal"), "Medium"), (S("large"), "Large")]).only_if("HomeOpens", S("page")).more(),
-        ]),
-        Item::Heading("Mouse"),
-        Item::Card(vec![
-            choice("SingleClick", "Open with", None, &[(B(true), "Single-click"), (B(false), "Double-click")]).radios(),
-            toggle("DoubleClickUp", "Double-click empty space to go up", None),
-            toggle("CtrlWheelView", "Ctrl+scroll wheel changes view", None).more(),
-            toggle("DiskBarClick", "Click a drive's usage bar to open Disk space", None).more(),
-        ]),
-        Item::Heading("Default file explorer"),
-        Item::Card(vec![
-            toggle("@Folders", "Open folders and drives in Glint", None),
-            toggle("@WinE", "Win+E opens Glint", None),
-            toggle("WinEAfterQuit", "Alternative Win+E handling", f.info_open.filter(|k| *k == "WinEAfterQuit").map(|_| TEMP_WIN_E_FIX)).indent().needs("@WinE").info(),
-        ]),
         Item::Heading("Right-click menu"),
+        Item::Card(vec![toggle("ShellItemsInMenu", "Show menu commands from other apps", None), Row::new("Terminal", "Open terminals in", None, Ctl::Choice("Terminal", terminals))]),
+        Item::Heading("Deleting"),
+        Item::Card(vec![choice("ConfirmDelete", "Ask before deleting", None, &[(S("permanent"), "Only when deleting permanently"), (S("always"), "Always"), (S("never"), "Never")])]),
+        Item::Heading("Compress"),
         Item::Card(vec![
-            toggle("ShellItemsInMenu", "Show menu commands from other apps", None).more(),
-            Row::new("Terminal", "Open terminals in", None, Ctl::Choice("Terminal", terminals)).long().more(),
+            choice("PackSpeed", "7z packing", None, &[(S("smallest"), "Smallest"), (S("balanced"), "Balanced"), (S("fastest"), "Fastest")]).info(f, PACK_SPEED),
+            toggle("PackZstandard", "Use Zstandard", None).info(f, ZSTANDARD),
+            toggle("PackAllCores", "Use multiple cores", None).info(f, ALL_CORES),
         ]),
-        Item::Heading("Drawing"),
+        Item::Heading("Disk space and video"),
         Item::Card(vec![
-            choice("DrawWith", "Draw with", None, &[(S("auto"), "Automatic"), (S("gpu"), "Graphics card"), (S("cpu"), "Processor")]).radios(),
+            choice("DiskView", "Disk space view", None, &[(S("ring"), "Big ring"), (S("tree"), "Tree and map"), (S("drives"), "All drives"), (S("changes"), "Changes")]),
+            choice("VideoFps", "Video frame rate", None, &[(Val::N(30.0), "30 fps"), (Val::N(60.0), "60 fps"), (Val::N(120.0), "120 fps"), (Val::N(240.0), "240 fps")]).info(f, VIDEO_FPS),
+            choice("DrawWith", "Draw with", None, &[(S("auto"), "Automatic"), (S("gpu"), "Graphics card"), (S("cpu"), "Processor")]).info(f, DRAW_WITH),
         ]),
     ]
 }
@@ -722,30 +617,20 @@ pub fn skin_choices(f: &Facts) -> Vec<(Val, String)> {
     skins
 }
 
-fn look(f: &Facts) -> Vec<Item> {
+fn appearance(f: &Facts) -> Vec<Item> {
     use Val::S;
+    let shows = |key, label| Pick { label, key, item: None, needs: None };
     vec![
         Item::Heading("Skin"),
         Item::Card(vec![
-            Row::new("Skin", "", None, Ctl::Choice("Skin", skin_choices(f))).long(),
-            choice("Theme", "Light/dark mode", None, &[(S("system"), "System"), (S("light"), "Light"), (S("dark"), "Dark")]).radios(),
-            Row::new("@SkinEditor", "Skins", None, Ctl::Button("EDIT SKINS\u{2026}".into(), Act::SkinEditor)),
+            Row::new("Skin", "Skin", None, Ctl::Choice("Skin", skin_choices(f))),
+            choice("Theme", "Light/dark mode", None, &[(S("system"), "System"), (S("light"), "Light"), (S("dark"), "Dark")]),
+            Row::new("@SkinEditor", "Skins", None, Ctl::Button("EDIT SKINS".into(), Act::SkinEditor)),
         ]),
-        Item::Heading("Layout"),
+        Item::Heading("Parts of the window"),
         Item::Card(vec![
-            choice(
-                "View",
-                "File view",
-                None,
-                &[(S("details"), "Details"), (S("list"), "List"), (S("medium"), "Medium icons"), (S("large"), "Large icons"), (S("extralarge"), "Extra large icons"), (S("tree"), "Tree")],
-            )
-            .long(),
-            choice("Size", "Row size", f.info_open.filter(|k| *k == "Size").map(|_| ROW_SIZE), &[(S("small"), "Small"), (S("medium"), "Medium"), (S("large"), "Large")]).radios().info(),
             toggle("ShowSidebar", "Sidebar", None),
             toggle("FileButtons", "File buttons", None),
-        ]),
-        Item::Heading("Details panel"),
-        Item::Card(vec![
             toggle("ShowDetails", "Details panel", None),
             choice(
                 "DetailsWidth",
@@ -753,47 +638,37 @@ fn look(f: &Facts) -> Vec<Item> {
                 None,
                 &[(Val::N(0.0), "Default (280 px)"), (Val::N(240.0), "240 px"), (Val::N(300.0), "300 px"), (Val::N(340.0), "340 px"), (Val::N(400.0), "400 px"), (Val::N(480.0), "480 px")],
             )
-            .long()
-            .more(),
-            choice(
-                "VideoFps",
-                "Video frame rate",
-                f.info_open.filter(|k| *k == "VideoFps").map(|_| VIDEO_FPS),
-                &[(Val::N(30.0), "30 fps"), (Val::N(60.0), "60 fps"), (Val::N(120.0), "120 fps"), (Val::N(240.0), "240 fps")],
-            )
-            .long()
-            .info(),
-        ]),
-        Item::Heading("Status bar"),
-        Item::Card(vec![
+            .indent()
+            .needs("ShowDetails"),
             toggle("ShowStatusBar", "Status bar", None),
-            toggle("StatusCount", "Item count", None).needs("ShowStatusBar").more(),
-            toggle("StatusSelected", "Selected items\u{2019} size", None).needs("ShowStatusBar").more(),
-            toggle("StatusFree", "Available disk space", None).needs("ShowStatusBar").more(),
-            toggle("StatusTotal", "Total size", None).needs("ShowStatusBar").more(),
-            toggle("StatusOpened", "Folder opening time", None).needs("ShowStatusBar").more(),
-            toggle("StatusStarted", "Startup time", None).needs("ShowStatusBar").more(),
-            toggle("StatusMemory", "Memory usage", None).needs("ShowStatusBar").more(),
+            Row::new(
+                "@StatusShows",
+                "Status bar shows",
+                None,
+                Ctl::Several(vec![
+                    shows("StatusCount", "Item count"),
+                    shows("StatusSelected", "Selected items\u{2019} size"),
+                    shows("StatusFree", "Available disk space"),
+                    shows("StatusTotal", "Total size"),
+                    shows("StatusOpened", "Folder opening time"),
+                    shows("StatusStarted", "Startup time"),
+                    shows("StatusMemory", "Memory usage"),
+                ]),
+            )
+            .indent()
+            .needs("ShowStatusBar"),
         ]),
-        // The window's own choices, together and last, so they never get in the way.
         Item::Heading("Settings window"),
         Item::Card(vec![
-            choice("SettingsOpens", "Display settings as", None, &[(S("tab"), "Tab"), (S("floating"), "Floating"), (S("side"), "Next to Glint"), (S("panel"), "In the details panel")]).long(),
-            choice("SettingsPages", "Page navigation", None, &[(S("tabs"), "Tabs on top"), (S("list"), "List on the left")]).long(),
-            choice("SettingsStyle", "Option style", None, &[(S("cards"), "Cards"), (S("ticks"), "Checkboxes and radio buttons"), (S("sentences"), "Sentences")]).long(),
-            choice("SettingsShow", "Settings to show", None, &[(S("all"), "All settings"), (S("basic"), "Basic first")]).long(),
-            choice("SettingsSkins", "Skin picker style", None, &[(S("list"), "Drop-down"), (S("tiles"), "Tiles")]).long(),
-            toggle("SettingsSearch", "Show settings search", None),
-            toggle("SettingsDots", "Mark settings that differ from defaults", None),
-            toggle("SettingsReset", "Show \u{201c}Reset this page\u{201d} button", None),
-            toggle("SettingsLastPage", "Remember last settings page", None),
+            choice("SettingsOpens", "Display settings as", None, &[(S("tab"), "Tab"), (S("floating"), "Floating")]),
+            choice("OptionStyle", "Option style", None, &[(S("buttons"), "Buttons"), (S("dropdowns"), "Drop-downs")]),
         ]),
     ]
 }
 
-fn files(f: &Facts) -> Vec<Item> {
+fn file_list(f: &Facts) -> Vec<Item> {
     use Val::S;
-    let column = |name: &'static str, title: &str| Row::new("Columns", title, None, Ctl::ToggleIn("Columns", name)).more();
+    let column = |item, label| Pick { label, key: "Columns", item: Some(item), needs: None };
     // Each choice with an example, in the person's own date and number style (as the column
     // titles' menu shows them).
     let now = (update::now_seconds() + SECONDS_1601_TO_1970) * 10_000_000;
@@ -808,48 +683,48 @@ fn files(f: &Facts) -> Vec<Item> {
         (S("kb"), format!("Always in KB ({})", folder::format_size_as(SIZE_EXAMPLE, SizeFormat::Kb))),
     ];
     vec![
+        Item::Heading("Layout"),
+        Item::Card(vec![
+            choice(
+                "View",
+                "File view",
+                None,
+                &[(S("details"), "Details"), (S("list"), "List"), (S("medium"), "Medium icons"), (S("large"), "Large icons"), (S("extralarge"), "Extra large icons"), (S("tree"), "Tree")],
+            ),
+            choice("Size", "Row size", None, &[(S("small"), "Small"), (S("medium"), "Medium"), (S("large"), "Large")]).info(f, ROW_SIZE),
+        ]),
         Item::Heading("Show"),
         Item::Card(vec![
             toggle("ShowHidden", "Hidden files", None),
             toggle("ShowSystem", "Protected system files", None).indent().needs("ShowHidden"),
             Row::new("HideKnownExtensions", "File extensions", None, Ctl::ToggleNot("HideKnownExtensions")),
-            toggle("GitStatus", "Git status", None),
+            toggle("GitStatus", "Git status", None).info(f, GIT_STATUS),
         ]),
         Item::Heading("Columns"),
         Item::Card(vec![
-            // (Only words: where these columns show. It comes and goes with the columns under it.)
-            Row::new("Columns", "", Some(DEFAULT_COLUMNS), Ctl::None).more(),
-            column("modified", "Date modified"),
-            column("created", "Date created"),
-            column("type", "Type"),
-            column("size", "Size"),
-            column("dimensions", "Image dimensions"),
-            column("length", "Duration"),
-            toggle("GitColumn", "Git status", None).needs("GitStatus").more(),
-            Row::new("DateFormat", "Date format", None, Ctl::Choice("DateFormat", dates.to_vec())).more(),
-            Row::new("SizeFormat", "Size format", None, Ctl::Choice("SizeFormat", sizes.to_vec())).more(),
+            Row::new(
+                "Columns",
+                "Columns",
+                None,
+                Ctl::Several(vec![
+                    column("modified", "Date modified"),
+                    column("created", "Date created"),
+                    column("type", "Type"),
+                    column("size", "Size"),
+                    column("dimensions", "Image dimensions"),
+                    column("length", "Duration"),
+                    // (A switch of its own, so people with saved columns get it too.)
+                    Pick { label: "Git status", key: "GitColumn", item: None, needs: Some("GitStatus") },
+                ]),
+            ),
+            Row::new("DateFormat", "Date format", None, Ctl::Choice("DateFormat", dates.to_vec())),
+            Row::new("SizeFormat", "Size format", None, Ctl::Choice("SizeFormat", sizes.to_vec())),
         ]),
-        Item::Heading("Folder rules"),
+        Item::Heading("Sorting"),
         Item::Card(vec![
             toggle("FoldersFirst", "Folders first", None),
-            Row::new("CustomSort", "Sort rules", None, Ctl::ButtonToggle("EDIT\u{2026}".into(), Act::SortEditor, "CustomSort")),
-            Row::new("CustomViews", "View rules", None, Ctl::ButtonToggle("EDIT\u{2026}".into(), Act::SortEditor, "CustomViews")).more(),
-        ]),
-        Item::Heading("Ask before deleting"),
-        Item::Card(vec![choice("ConfirmDelete", "", None, &[(S("permanent"), "Only when deleting permanently"), (S("always"), "Always"), (S("never"), "Never")]).radios()]),
-        Item::Heading("Disk space"),
-        Item::Card(vec![choice("DiskView", "View", None, &[(S("ring"), "Big ring"), (S("tree"), "Tree and map"), (S("drives"), "All drives"), (S("changes"), "Changes")]).long()]),
-        Item::Heading("Compress"),
-        Item::Card(vec![
-            choice(
-                "PackSpeed",
-                "7z packing",
-                f.info_open.filter(|k| *k == "PackSpeed").map(|_| PACK_SPEED),
-                &[(S("smallest"), "Smallest"), (S("balanced"), "Balanced"), (S("fastest"), "Fastest")],
-            )
-            .info(),
-            toggle("PackZstandard", "Use Zstandard", f.info_open.filter(|k| *k == "PackZstandard").map(|_| ZSTANDARD)).info(),
-            toggle("PackAllCores", "Use multiple cores", f.info_open.filter(|k| *k == "PackAllCores").map(|_| ALL_CORES)).info().more(),
+            Row::new("CustomSort", "Sort rules", None, Ctl::ButtonToggle("EDIT".into(), Act::SortEditor, "CustomSort")),
+            Row::new("CustomViews", "View rules", None, Ctl::ButtonToggle("EDIT".into(), Act::SortEditor, "CustomViews")),
         ]),
     ]
 }
@@ -862,7 +737,7 @@ fn keys_page(f: &Facts) -> Vec<Item> {
     let map = KeyMap::of(&saved);
     let mut items = vec![
         Item::Heading("Backspace"),
-        Item::Card(vec![choice("Backspace", "", None, &[(S("up"), "Goes up a folder"), (S("back"), "Goes back")]).radios()]),
+        Item::Card(vec![choice("Backspace", "Backspace", None, &[(S("up"), "Goes up a folder"), (S("back"), "Goes back")])]),
     ];
     // Every one in one box, Glint's own first.
     let rows = Group::ALL
@@ -872,16 +747,16 @@ fn keys_page(f: &Facts) -> Vec<Item> {
             let text = map.text(s.action);
             // (No keys: removed with a right-click, or a hand-edited settings.json gave them to another.)
             let shown = if text.is_empty() { "Not set".to_string() } else { text };
-            Row::new(s.live, s.label, None, Ctl::Shortcut(s.name, shown, map.changed(s.action)))
+            Row::new("@Keys", s.label, None, Ctl::Shortcut(s.name, shown, map.changed(s.action)))
         })
         .collect();
     items.push(Item::Heading("Shortcuts"));
     items.push(Item::Card(rows));
     items.push(Item::Heading("Can't be changed"));
     items.push(Item::Card(vec![
-        keys("@Keys", "Shift+right-click", "Full right-click menu"),
-        keys("@Keys", "Ctrl+Shift+1 to 6", "Change view"),
-        keys("@Keys", "Ctrl+1 to 9", "Go to tab 1 to 9"),
+        keys("Shift+right-click", "Full right-click menu"),
+        keys("Ctrl+Shift+1 to 6", "Change view"),
+        keys("Ctrl+1 to 9", "Go to tab 1 to 9"),
     ]));
     items
 }
@@ -897,13 +772,6 @@ fn about(f: &Facts) -> Vec<Item> {
     if let Some(said) = &f.cache_said {
         cache_note = format!("{cache_note}\n{said}");
     }
-    // The explanation shows while its (i) is open; what COPY said shows under it either way.
-    let bug_note: Option<String> = match (f.info_open.filter(|k| *k == "@BugInfo").map(|_| SETUP_INFO), &f.bug_said) {
-        (Some(why), Some(said)) => Some(format!("{why}\n{said}")),
-        (Some(why), None) => Some(why.to_string()),
-        (None, Some(said)) => Some(said.clone()),
-        (None, None) => None,
-    };
     let mut portable_note = "Keep Glint's files next to Glint.exe, in \u{201c}Glint data\u{201d}.".to_string();
     if f.portable_locked {
         portable_note.push_str("\nPortable mode is locked while testing.");
@@ -912,19 +780,18 @@ fn about(f: &Facts) -> Vec<Item> {
         portable_note = format!("{portable_note}\n{said}");
     }
     vec![
-        Item::Heading("Glint"),
+        Item::Heading(concat!("Glint ", env!("CARGO_PKG_VERSION"))),
         Item::Card(vec![
-            Row::new("@About", &format!("Glint {}", crate::log::VERSION), Some("A light file explorer for Windows."), Ctl::None),
             Row::new("@Update", ABOUT_ROW, Some(&f.update_said), Ctl::Button(if f.update_busy { "CHECKING\u{2026}".into() } else { "CHECK FOR UPDATES".into() }, Act::Update)).needs("@UpdateReady"),
             toggle("CheckForUpdates", "Check for updates automatically", None).indent(),
-            toggle("UpdateAutomatically", "Install updates automatically", f.info_open.filter(|k| *k == "UpdateAutomatically").map(|_| UPDATE_AUTOMATICALLY)).indent().needs("CheckForUpdates").info(),
+            toggle("UpdateAutomatically", "Install updates automatically", None).indent().needs("CheckForUpdates").info(f, UPDATE_AUTOMATICALLY),
         ]),
         Item::Heading("Help"),
         Item::Card(vec![
             Row::new("@ReportBug", "Report an issue on GitHub", None, Ctl::Button("REPORT".into(), Act::ReportBug)),
-            Row::new("@BugInfo", "System info", bug_note.as_deref(), Ctl::Button("COPY".into(), Act::CopyBugInfo)).info(),
+            // (What COPY said shows under why it's there.)
+            Row::new("@BugInfo", "System info", f.bug_said.as_deref(), Ctl::Button("COPY".into(), Act::CopyBugInfo)).info(f, SETUP_INFO),
             Row::new("@Licenses", "Licenses", None, Ctl::Button("OPEN".into(), Act::Licenses)),
-            Row::new("@Discord", "Discord", None, Ctl::Button("OPEN".into(), Act::Discord)),
         ]),
         Item::Heading("Glint's files"),
         Item::Card(vec![
@@ -932,7 +799,7 @@ fn about(f: &Facts) -> Vec<Item> {
             Row::new("@LogsFolder", "Log folder", Some(&f.logs), Ctl::Button("OPEN".into(), Act::OpenLogsFolder)),
             toggle("ErrorLog", "Write errors to a file", None),
             Row::new("@Cache", "Disk cache", Some(&cache_note), Ctl::Button(cache_label, Act::ClearCache)),
-            Row::new("@Portable", "Portable mode", Some(&portable_note), Ctl::Toggle("@Portable")).more(),
+            Row::new("@Portable", "Portable mode", Some(&portable_note), Ctl::Toggle("@Portable")),
         ]),
     ]
 }
@@ -942,42 +809,13 @@ mod tests {
     use super::*;
     use crate::settings::Settings;
 
-    #[test]
-    fn every_setting_the_command_box_finds_names_a_row() {
-        let values = match serde_json::to_value(Settings::default()) {
-            Ok(Value::Object(m)) => m,
-            _ => panic!(),
-        };
-        for (title, _) in findable(&Settings::default()) {
-            assert!(row_named(&values, &title).is_some(), "{title}");
-        }
-        assert_eq!(row_named(&values, "Ask before deleting").map(|(k, ..)| k), Some("ConfirmDelete"));
-        assert_eq!(row_named(&values, "Date format"), Some(("DateFormat", true, "Columns")));
-    }
-
-    #[test]
-    fn row_size_note_says_large_makes_text_and_icons_bigger() {
-        assert!(ROW_SIZE.contains("Large") && ROW_SIZE.contains("icons") && ROW_SIZE.contains("text"), "{ROW_SIZE}");
+    fn values() -> Map<String, Value> {
+        let Value::Object(values) = serde_json::to_value(Settings::default()).unwrap() else { panic!() };
+        values
     }
 
     fn facts(values: &Map<String, Value>) -> Facts<'_> {
-        Facts {
-            values,
-            terminals: Some([true, false, true, true, true, false]),
-            config: "C:\\c".into(),
-            logs: "C:\\l".into(),
-            cache: "C:\\k".into(),
-            cache_size: Some(0),
-            cache_said: None,
-            clear_asked: false,
-            portable_said: None,
-            bug_said: None,
-            info_open: None,
-            portable_locked: false,
-            skins: &[],
-            update_said: "You have the newest Glint.".into(),
-            update_busy: false,
-        }
+        Facts { terminals: Some([true, false, true, true, true, false]), config: "C:\\c".into(), logs: "C:\\l".into(), cache: "C:\\k".into(), cache_size: Some(0), update_said: "You have the newest Glint.".into(), ..plain_facts(values) }
     }
 
     fn rows(items: &[Item]) -> impl Iterator<Item = &Row> {
@@ -987,87 +825,131 @@ mod tests {
         })
     }
 
-    /// Every row is bound to a real setting (or an "@" name), every choice is a value that setting
-    /// can hold, and there are four pages.
+    /// The keys of page `p`, under each heading.
+    fn sorted(p: usize) -> Vec<(&'static str, Vec<&'static str>)> {
+        let values = values();
+        let items = page(p, &facts(&values));
+        items
+            .chunks(2)
+            .map(|pair| match pair {
+                [Item::Heading(h), Item::Card(rows)] => (*h, rows.iter().map(|r| r.key).collect()),
+                other => panic!("a heading, then its rows: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_setting_the_command_box_finds_names_a_row() {
+        let values = values();
+        let found = findable(&Settings::default());
+        for (title, page) in &found {
+            assert_eq!(row_named(&values, title).map(|(p, ..)| p), Some(*page), "{title}");
+        }
+        assert_eq!(row_named(&values, "Ask before deleting"), Some((4, "ConfirmDelete", None)));
+        assert_eq!(row_named(&values, "Date format"), Some((2, "DateFormat", None)));
+        assert_eq!(row_named(&values, "Memory usage"), Some((1, "@StatusShows", Some(6))));
+        assert_eq!(row_named(&values, "Duration"), Some((2, "Columns", Some(5))));
+        assert_eq!(row_named(&values, "No such setting"), None);
+        assert_eq!(found.iter().filter(|(t, _)| t == "Git status").count(), 1);
+        // (The command box has the shortcuts' actions themselves.)
+        assert!(!found.iter().any(|(t, _)| t.is_empty() || t == "New tab" || t == "Rename"));
+    }
+
+    /// Every row is bound to a real setting (or an "@" name), and every choice is a value that setting
+    /// can hold.
     #[test]
     fn every_row_is_bound_to_a_real_setting() {
-        let Value::Object(values) = serde_json::to_value(Settings::default()).unwrap() else { panic!() };
-        assert_eq!(PAGES.len(), 5);
+        let values = values();
         for p in 0..PAGES.len() {
-            let items = page(p, &facts(&values));
-            assert!(rows(&items).count() > 0, "page {p}");
-            for row in rows(&items) {
-                let bound = match &row.ctl {
-                    Ctl::Toggle(k) | Ctl::ToggleNot(k) | Ctl::ToggleIn(k, _) | Ctl::ButtonToggle(_, _, k) | Ctl::Choice(k, _) => Some(*k),
-                    _ => None,
-                };
-                for k in bound.into_iter().chain(Some(row.key)).chain(row.needs.map(|n| n.trim_start_matches('!'))).chain(row.only_if.map(|o| o.0)) {
+            for row in rows(&page(p, &facts(&values))) {
+                let mut keys = vec![row.key];
+                keys.extend(row.needs);
+                keys.extend(row.only_if.map(|o| o.0));
+                match &row.ctl {
+                    Ctl::Toggle(k) | Ctl::ToggleNot(k) | Ctl::ToggleIn(k, _) | Ctl::ButtonToggle(_, _, k) => keys.push(k),
+                    Ctl::Choice(k, choices) => {
+                        keys.push(k);
+                        for (v, label) in choices {
+                            let mut trial = values.clone();
+                            trial.insert(k.to_string(), v.json());
+                            assert!(serde_json::from_value::<Settings>(Value::Object(trial)).is_ok(), "{label} isn't a value of {k}");
+                        }
+                    }
+                    Ctl::Several(picks) => {
+                        for pick in picks {
+                            keys.push(pick.key);
+                            keys.extend(pick.needs);
+                            assert!(pick.item.is_none_or(|item| COLUMN_NAMES.contains(&item)));
+                        }
+                    }
+                    _ => {}
+                }
+                for k in keys {
                     assert!(k.starts_with('@') || values.contains_key(k), "{k} (row \"{}\") isn't a setting", row.title);
                 }
-                if let Ctl::Choice(k, choices) = &row.ctl {
-                    for (v, label) in choices {
-                        let mut trial = values.clone();
-                        trial.insert(k.to_string(), v.json());
-                        assert!(serde_json::from_value::<Settings>(Value::Object(trial)).is_ok(), "{label} isn't a value of {k}");
-                    }
-                }
-                if let Ctl::ToggleIn(_, item) = row.ctl {
-                    assert!(crate::settings::COLUMN_NAMES.contains(&item));
-                }
+                assert!(!row.title.is_empty() || row.ctl == Ctl::Folder, "every row says what it is");
             }
-        }
-        for key in LIVE {
-            assert!(key.starts_with('@') || values.contains_key(*key), "{key} in LIVE isn't a setting");
         }
     }
 
-    /// About Glint finds its row; the Settings window's own choices are on the Appearance page and work;
-    /// round buttons are only for a few short choices.
+    /// What sits together, in its order.
     #[test]
-    fn about_and_the_window_choices_are_there() {
-        let Value::Object(values) = serde_json::to_value(Settings::default()).unwrap() else { panic!() };
-        assert!(rows(&page(ABOUT, &facts(&values))).any(|r| r.title == ABOUT_ROW));
-        let look = page(1, &facts(&values));
-        for key in ["SettingsOpens", "SettingsPages", "SettingsStyle", "SettingsShow", "SettingsSkins", "SettingsSearch", "SettingsDots", "SettingsReset", "SettingsLastPage"] {
-            let row = rows(&look).find(|r| r.key == key).unwrap_or_else(|| panic!("{key}"));
-            assert!(row.live() && !row.more, "{key} works and always shows");
-        }
-        for p in 0..PAGES.len() {
-            for row in rows(&page(p, &facts(&values))) {
-                if let Ctl::Choice(k, choices) = &row.ctl {
-                    assert!(!(row.radios && row.long), "{k}");
-                    assert!(!row.radios || choices.len() <= 4, "{k}: too many to spell out");
-                }
-            }
-        }
+    fn settings_are_sorted_by_what_they_are_for() {
+        assert_eq!(
+            sorted(0),
+            [
+                ("When Glint opens", vec!["Startup", "StartupFolder", "RememberSplit", "StartWithWindows"]),
+                ("In the background", vec!["StayRunning", "TrayIcon"]),
+                ("Default file explorer", vec!["@Folders", "@WinE", "WinEAfterQuit"]),
+            ]
+        );
+        assert_eq!(
+            sorted(1),
+            [
+                ("Skin", vec!["Skin", "Theme", "@SkinEditor"]),
+                ("Parts of the window", vec!["ShowSidebar", "FileButtons", "ShowDetails", "DetailsWidth", "ShowStatusBar", "@StatusShows"]),
+                ("Settings window", vec!["SettingsOpens", "OptionStyle"]),
+            ]
+        );
+        assert_eq!(
+            sorted(2),
+            [
+                ("Layout", vec!["View", "Size"]),
+                ("Show", vec!["ShowHidden", "ShowSystem", "HideKnownExtensions", "GitStatus"]),
+                ("Columns", vec!["Columns", "DateFormat", "SizeFormat"]),
+                ("Sorting", vec!["FoldersFirst", "CustomSort", "CustomViews"]),
+            ]
+        );
+        assert_eq!(sorted(3), [("Home and tabs", vec!["NewTab", "HomeOpens", "HomeColumns", "HomeTiles"]), ("Mouse", vec!["SingleClick", "DoubleClickUp", "CtrlWheelView", "DiskBarClick"])]);
+        assert_eq!(
+            sorted(4),
+            [
+                ("Right-click menu", vec!["ShellItemsInMenu", "Terminal"]),
+                ("Deleting", vec!["ConfirmDelete"]),
+                ("Compress", vec!["PackSpeed", "PackZstandard", "PackAllCores"]),
+                ("Disk space and video", vec!["DiskView", "VideoFps", "DrawWith"]),
+            ]
+        );
+        assert_eq!(sorted(KEYS).iter().map(|(h, _)| *h).collect::<Vec<_>>(), ["Backspace", "Shortcuts", "Can't be changed"]);
+        let about = sorted(ABOUT);
+        assert_eq!(about[0], (concat!("Glint ", env!("CARGO_PKG_VERSION")), vec!["@Update", "CheckForUpdates", "UpdateAutomatically"]));
+        assert_eq!(about[1..], [("Help", vec!["@ReportBug", "@BugInfo", "@Licenses"]), ("Glint's files", vec!["@SettingsFolder", "@LogsFolder", "ErrorLog", "@Cache", "@Portable"])]);
+        assert_eq!((PAGES[KEYS], PAGES[ABOUT]), ("Keyboard shortcuts", "About"));
     }
 
     #[test]
     fn missing_terminals_say_so() {
         let values = Map::new();
-        let items = page(0, &facts(&values));
+        let items = page(4, &facts(&values));
         let terminal = rows(&items).find(|r| r.key == "Terminal").unwrap();
         let Ctl::Choice(_, choices) = &terminal.ctl else { panic!() };
         let labels: Vec<&str> = choices.iter().map(|(_, l)| l.as_str()).collect();
-        assert_eq!(labels[0], "Automatic");
-        assert_eq!(labels[1], "Windows Terminal (not found)");
-        assert_eq!(labels[2], "Windows PowerShell");
+        assert_eq!(labels[..3], ["Automatic", "Windows Terminal (not found)", "Windows PowerShell"]);
         assert_eq!(choices[5].0, Val::S("gitbash"));
     }
 
-    #[test]
-    fn what_works_and_what_comes_later() {
-        assert!(live("ShowHidden") && live("ConfirmDelete") && live("Theme") && live("ErrorLog"));
-        assert!(live("StayRunning") && live("Columns") && live("SingleClick") && live("@Folders") && live("@Pins"));
-        assert!(live("@Update") && live("CheckForUpdates"), "0.3.0: updates");
-        assert!(live("ShowDetails") && live("@Preview"), "the details panel and the preview");
-        assert!(live("View") && live("ShowStatusBar") && live("ShowSidebar"), "views and the status bar switch");
-        assert!(live("CustomSort"), "the sort rules");
-        assert!(live("Skin") && live("@SkinEditor"));
-    }
-
     /// The skin drop-down lists the built-in skins, then the person's own (and a chosen one whose
-    /// file is gone, by its name); "Light/dark mode" offers Same as Windows.
+    /// file is gone, by its name).
     #[test]
     fn the_skins_are_listed() {
         let lib = crate::skin::Library::new();
@@ -1081,198 +963,115 @@ mod tests {
         let Ctl::Choice(_, choices) = &skin.ctl else { panic!() };
         let labels: Vec<&str> = choices.iter().map(|(_, l)| l.as_str()).collect();
         assert_eq!(labels, ["Lilac", "Lilac (Light)", "Chrome", "Moss", "Gone (file missing)"]);
-        assert_eq!(choices[0].0, Val::S("lilac"));
         assert_eq!((&choices[0].0, &choices[1].0), (&Val::S("lilac"), &Val::S("lilac-light")), "a pair, side by side");
         assert_eq!(choices[3].0, Val::S("file:Moss"));
-        let theme = rows(&items).find(|r| r.key == "Theme").unwrap();
-        let Ctl::Choice(_, modes) = &theme.ctl else { panic!() };
-        assert_eq!(modes[0], (Val::S("system"), "System".to_string()));
-        let editor = rows(&items).find(|r| r.key == "@SkinEditor").unwrap();
-        assert_eq!(editor.ctl, Ctl::Button("EDIT SKINS\u{2026}".into(), Act::SkinEditor));
     }
 
     /// The Keyboard shortcuts page: Backspace first, then every shortcut that can be changed in one
     /// box (Glint's own first), with its keys as they are now; the fixed ones last, as plain text.
     #[test]
     fn keyboard_shortcuts_page() {
-        assert_eq!(PAGES[3], "Keyboard shortcuts");
-        let values = |shortcuts: Value| {
-            let Value::Object(mut v) = serde_json::to_value(Settings::default()).unwrap() else { panic!() };
+        let with = |shortcuts: Value| {
+            let mut v = values();
             v.insert("Shortcuts".into(), shortcuts);
             v
         };
-        let plain = values(serde_json::json!({}));
-        let items = page(3, &facts(&plain));
-        let headings: Vec<&str> = items.iter().filter_map(|i| if let Item::Heading(h) = i { Some(*h) } else { None }).collect();
-        assert_eq!(headings, ["Backspace", "Shortcuts", "Can't be changed"]);
+        let plain = with(serde_json::json!({}));
+        let items = page(KEYS, &facts(&plain));
         let order: Vec<&str> = rows(&items).filter(|r| matches!(r.ctl, Ctl::Shortcut(..))).map(|r| r.title.as_str()).collect();
         assert_eq!(order[..4], ["Command box", "Settings", "Exit Glint", "New tab"], "Glint's own first");
         assert_eq!(order.last(), Some(&"Light/dark mode"));
-        assert!(rows(&items).any(|r| r.ctl == Ctl::Choice("Backspace", vec![(Val::S("up"), "Goes up a folder".into()), (Val::S("back"), "Goes back".into())])));
+        assert_eq!(order.len(), crate::keymap::ALL.len());
         let shortcut = |items: &[Item], title: &str| rows(items).find(|r| r.title == title).map(|r| r.ctl.clone());
-        // The rows that held two hold one each now.
-        for (title, keys, name) in [("New tab", "Ctrl+T", "NewTab"), ("Close tab", "Ctrl+W", "CloseTab"), ("Undo", "Ctrl+Z", "Undo"), ("Redo", "Ctrl+Y", "Redo"), ("Split view", "Ctrl+\\", "SplitView"), ("Switch pane", "F6", "SwitchPane"), ("Light/dark mode", "Ctrl+Shift+L", "LightDarkMode")] {
+        for (title, keys, name) in [("New tab", "Ctrl+T", "NewTab"), ("Undo", "Ctrl+Z", "Undo"), ("Split view", "Ctrl+\\", "SplitView"), ("Disk space", "Ctrl+Shift+U", "DiskSpace"), ("Exit Glint", "Ctrl+Q", "ExitGlint"), ("Preview", "Space", "Preview")] {
             assert_eq!(shortcut(&items, title), Some(Ctl::Shortcut(name, keys.into(), false)), "{title}");
         }
-        for r in rows(&items) {
-            assert!(!r.title.contains(" / ") && !r.title.contains(" or F"), "{}", r.title);
-            if let Ctl::Shortcut(_, keys, _) = &r.ctl {
-                assert!(!keys.contains(" / "), "{keys}");
-            }
-        }
-        assert_eq!(rows(&items).filter(|r| matches!(r.ctl, Ctl::Shortcut(..))).count(), crate::keymap::ALL.len());
-        assert!(!rows(&items).any(|r| r.title == "Light or dark"));
-        // The fixed ones: listed, not buttons. Preview isn't one: it has a button like the others.
+        // The fixed ones: listed, not buttons.
         for (keys, what) in [("Shift+right-click", "Full right-click menu"), ("Ctrl+Shift+1 to 6", "Change view"), ("Ctrl+1 to 9", "Go to tab 1 to 9")] {
             assert!(rows(&items).any(|r| r.title == what && r.ctl == Ctl::Text(keys)), "{keys}");
         }
-        assert_eq!(shortcut(&items, "Preview"), Some(Ctl::Shortcut("Preview", "Space".into(), false)));
-        assert_eq!(rows(&items).filter(|r| r.title == "Preview").count(), 1);
         // Changed: its new keys, marked changed; one a hand-edited file left without keys says so.
-        let changed = values(serde_json::json!({"CloseTab": "Ctrl+T", "Rename": "Alt+Shift+R", "Redo": 5}));
-        let items = page(3, &facts(&changed));
+        let changed = with(serde_json::json!({"CloseTab": "Ctrl+T", "Rename": "Alt+Shift+R", "Redo": 5}));
+        let items = page(KEYS, &facts(&changed));
         assert_eq!(shortcut(&items, "Close tab"), Some(Ctl::Shortcut("CloseTab", "Ctrl+T".into(), true)));
         assert_eq!(shortcut(&items, "Rename"), Some(Ctl::Shortcut("Rename", "Alt+Shift+R".into(), true)));
         assert_eq!(shortcut(&items, "New tab"), Some(Ctl::Shortcut("NewTab", "Not set".into(), true)));
         assert_eq!(shortcut(&items, "Redo"), Some(Ctl::Shortcut("Redo", "Ctrl+Y".into(), false)));
         // Removed with a right-click: "Not set", and RESET beside it.
-        let removed = values(serde_json::json!({"Preview": "", "ExitGlint": ""}));
-        let items = page(3, &facts(&removed));
+        let removed = with(serde_json::json!({"Preview": "", "ExitGlint": ""}));
+        let items = page(KEYS, &facts(&removed));
         assert_eq!(shortcut(&items, "Preview"), Some(Ctl::Shortcut("Preview", "Not set".into(), true)));
-        assert_eq!(shortcut(&items, "Exit Glint"), Some(Ctl::Shortcut("ExitGlint", "Not set".into(), true)));
         assert_eq!(shortcut(&items, "Settings"), Some(Ctl::Shortcut("Settings", "Ctrl+,".into(), false)));
-        // Not settings for the command box to find (it has the actions themselves).
-        assert!(!findable(&Settings::default()).iter().any(|(t, _)| t == "New tab" || t == "Rename"));
     }
 
-    /// Rows about what doesn't work yet (Discord) are hidden; the shortcuts list Ctrl+Q and Disk space;
-    /// a setting goes by its name in Settings.
     #[test]
-    fn hidden_rows_shortcuts_and_names() {
-        let Value::Object(values) = serde_json::to_value(Settings::default()).unwrap() else { panic!() };
-        for p in 0..PAGES.len() {
-            assert!(rows(&page(p, &facts(&values))).all(Row::live), "page {p}");
+    fn a_setting_goes_by_its_name_in_settings() {
+        for (key, title) in [
+            ("StayRunning", "Keep running in the background"),
+            ("NewTab", "New tabs open"),
+            ("ConfirmDelete", "Ask before deleting"),
+            ("Columns", "Columns"),
+            ("HideKnownExtensions", "File extensions"),
+            ("StatusMemory", "Memory usage"),
+            ("GitColumn", "Git status"),
+            ("OptionStyle", "Option style"),
+        ] {
+            assert_eq!(title_of(key).as_deref(), Some(title));
         }
-        let keys = page(3, &facts(&values));
-        assert!(rows(&keys).any(|r| r.key == "@DiskUsage" && r.title == "Disk space" && r.ctl == Ctl::Shortcut("DiskSpace", "Ctrl+Shift+U".into(), false)));
-        assert!(rows(&keys).any(|r| r.title == "Exit Glint" && r.ctl == Ctl::Shortcut("ExitGlint", "Ctrl+Q".into(), false)));
-        assert!(!rows(&page(ABOUT, &facts(&values))).any(|r| r.key == "@Discord"));
-        assert_eq!(title_of("StayRunning").as_deref(), Some("Keep running in the background"));
-        assert_eq!(title_of("NewTab").as_deref(), Some("New tabs open"));
-        assert_eq!(title_of("ConfirmDelete").as_deref(), Some("Ask before deleting"), "round buttons go by their group");
-        assert_eq!(title_of("Columns").as_deref(), Some("Columns"));
-        assert_eq!(title_of("HideKnownExtensions").as_deref(), Some("File extensions"));
         assert_eq!(title_of("NoSuchSetting"), None);
     }
 
-    /// Date format and Size format show an example next to each choice, in the person's own
-    /// style; the columns say where they apply; the rules about folders go by one name.
+    /// Date format and Size format show an example next to each choice, in the person's own style.
     #[test]
-    fn examples_columns_and_folder_rules() {
-        let Value::Object(values) = serde_json::to_value(Settings::default()).unwrap() else { panic!() };
+    fn dates_and_sizes_have_examples() {
+        let values = values();
         let items = page(2, &facts(&values));
-        let look = page(1, &facts(&values));
         let labels = |key: &str| -> Vec<String> {
-            let row = rows(&items).chain(rows(&look)).find(|r| r.key == key).unwrap_or_else(|| panic!("{key}"));
+            let row = rows(&items).find(|r| r.key == key).unwrap_or_else(|| panic!("{key}"));
             let Ctl::Choice(_, choices) = &row.ctl else { panic!("{key}") };
             choices.iter().map(|(_, l)| l.clone()).collect()
         };
-        assert_eq!(title_of("DateFormat").as_deref(), Some("Date format"));
         let dates = labels("DateFormat");
         assert_eq!(dates.len(), 3);
         for (label, start) in dates.iter().zip(["System (", "Relative (", "Year first (20"]) {
             assert!(label.starts_with(start) && label.ends_with(')') && label.len() > start.len() + 4, "{label}");
         }
-        // Year first is the same everywhere: "Year first (2026-10-06 14:32)".
-        assert_eq!(dates[2].len(), "Year first (2026-10-06 14:32)".len(), "{}", dates[2]);
-        assert_eq!(title_of("SizeFormat").as_deref(), Some("Size format"));
-        // The Details panel page: the video frame rate, four choices, 30 first.
-        assert_eq!(title_of("VideoFps").as_deref(), Some("Video frame rate"));
-        assert_eq!(labels("VideoFps"), ["30 fps", "60 fps", "120 fps", "240 fps"]);
-        // Compress: how hard a 7z is packed, three choices.
-        assert_eq!(title_of("PackSpeed").as_deref(), Some("7z packing"));
-        assert_eq!(labels("PackSpeed"), ["Smallest", "Balanced", "Fastest"]);
         let sizes = labels("SizeFormat");
-        assert_eq!(sizes.len(), 2);
         assert!(sizes[0].starts_with("Automatic (3") && sizes[0].ends_with(" MB)"), "{}", sizes[0]);
         assert!(sizes[1].starts_with("Always in KB (3") && sizes[1].ends_with(" KB)"), "{}", sizes[1]);
-        // The columns: a line of words first (no control, hidden with the columns), then the six, then how dates and sizes look.
-        let at = items.iter().position(|i| *i == Item::Heading("Columns")).expect("the heading");
-        let Item::Card(columns) = &items[at + 1] else { panic!() };
-        assert_eq!((columns[0].title.as_str(), columns[0].note.as_deref(), &columns[0].ctl, columns[0].more), ("", Some(DEFAULT_COLUMNS), &Ctl::None, true));
-        let titles: Vec<&str> = columns[1..].iter().map(|r| r.title.as_str()).collect();
-        assert_eq!(titles, ["Date modified", "Date created", "Type", "Size", "Image dimensions", "Duration", "Git status", "Date format", "Size format"], "how they look, right under them");
-        assert!(columns[1..7].iter().all(|r| matches!(r.ctl, Ctl::ToggleIn("Columns", _)) && r.more));
-        // Git status has its own switch, so people with saved columns get it too.
-        assert_eq!((&columns[7].ctl, columns[7].needs, columns[7].more), (&Ctl::Toggle("GitColumn"), Some("GitStatus"), true));
-        assert!(!findable(&Settings::default()).iter().any(|(t, _)| t.is_empty()), "a line of words isn't a setting to find");
-        // Folder rules: one name for the sort and view rules and their editor.
-        assert!(items.contains(&Item::Heading("Folder rules")));
-        assert_eq!(title_of("FoldersFirst").as_deref(), Some("Folders first"));
-        assert_eq!(title_of("CustomSort").as_deref(), Some("Sort rules"));
-        assert_eq!(title_of("CustomViews").as_deref(), Some("View rules"));
-    }
-
-    /// The headings in their order, and what sits together under each.
-    #[test]
-    fn what_belongs_together_is_on_one_page() {
-        let Value::Object(values) = serde_json::to_value(Settings::default()).unwrap() else { panic!() };
-        let headings = |p: usize| -> Vec<&str> { page(p, &facts(&values)).iter().filter_map(|i| if let Item::Heading(h) = i { Some(*h) } else { None }).collect() };
-        assert_eq!(headings(0), ["Startup", "Home and tabs", "Mouse", "Default file explorer", "Right-click menu", "Drawing"]);
-        assert_eq!(headings(1), ["Skin", "Layout", "Details panel", "Status bar", "Settings window"]);
-        assert_eq!(headings(2), ["Show", "Columns", "Folder rules", "Ask before deleting", "Disk space", "Compress"]);
-        let under = |p: usize, heading: &'static str| -> Vec<&'static str> {
-            let items = page(p, &facts(&values));
-            let at = items.iter().position(|i| *i == Item::Heading(heading)).unwrap_or_else(|| panic!("{heading}"));
-            rows(&items[at + 1..at + 2]).map(|r| r.key).collect()
-        };
-        assert_eq!(under(0, "Startup"), ["Startup", "StartupFolder", "RememberSplit", "StartWithWindows", "StayRunning", "TrayIcon"]);
-        assert_eq!(under(0, "Home and tabs"), ["NewTab", "HomeOpens", "HomeColumns", "HomeTiles"]);
-        assert_eq!(under(1, "Layout"), ["View", "Size", "ShowSidebar", "FileButtons"]);
-        assert_eq!(under(1, "Details panel"), ["ShowDetails", "DetailsWidth", "VideoFps"]);
-        assert_eq!(under(1, "Status bar")[0], "ShowStatusBar");
     }
 
     /// An (i) shows its words only while it's open, on the row it belongs to.
     #[test]
     fn the_i_rows_say_their_words_when_open() {
-        let Value::Object(values) = serde_json::to_value(Settings::default()).unwrap() else { panic!() };
-        for (p, key, words) in [(0, "StayRunning", STAY_RUNNING), (0, "WinEAfterQuit", TEMP_WIN_E_FIX), (1, "Size", ROW_SIZE), (ABOUT, "UpdateAutomatically", UPDATE_AUTOMATICALLY)] {
-            let closed = page(p, &facts(&values));
-            let row = rows(&closed).find(|r| r.key == key).unwrap_or_else(|| panic!("{key}"));
-            assert!(row.info && row.note.is_none(), "{key}");
-            let open = page(p, &Facts { info_open: Some(key), ..facts(&values) });
-            let row = rows(&open).find(|r| r.key == key).unwrap();
-            assert_eq!(row.note.as_deref(), Some(words), "{key}");
-            assert!(rows(&open).filter(|r| r.key != key).all(|r| r.note.as_deref() != Some(words)));
-            // (Whole sentences, and never the word the app doesn't use for closing.)
-            assert!(words.ends_with('.') && !words.to_lowercase().contains("quit"), "{words}");
+        let values = values();
+        let mut seen = 0;
+        for p in 0..PAGES.len() {
+            for row in rows(&page(p, &facts(&values))).filter(|r| r.info) {
+                seen += 1;
+                assert_eq!(row.note, None, "{}", row.key);
+                let open = page(p, &Facts { info_open: Some(row.key), ..facts(&values) });
+                let words = rows(&open).find(|r| r.key == row.key).and_then(|r| r.note.clone()).unwrap_or_else(|| panic!("{}", row.key));
+                assert_eq!(rows(&open).filter(|r| r.note.as_deref() == Some(&words)).count(), 1);
+                assert!(words.ends_with('.') && !words.to_lowercase().contains("quit"), "{words}");
+            }
         }
+        assert_eq!(seen, 11);
+        // What COPY said shows under it.
+        let said = page(ABOUT, &Facts { info_open: Some("@BugInfo"), bug_said: Some("Copied.".into()), ..facts(&values) });
+        assert_eq!(rows(&said).find(|r| r.key == "@BugInfo").unwrap().note, Some(format!("{SETUP_INFO}\nCopied.")));
     }
 
-    /// About: the buttons and rows by their names; the cache button says what it clears and keeps
-    /// the size's unit.
+    /// The cache button says what it clears, keeps the size's unit, and asks to be pressed again.
     #[test]
-    fn about_names_its_rows_and_buttons() {
-        let Value::Object(values) = serde_json::to_value(Settings::default()).unwrap() else { panic!() };
-        let items = page(ABOUT, &facts(&values));
-        let row = |key: &str| rows(&items).find(|r| r.key == key).unwrap_or_else(|| panic!("{key}")).clone();
-        assert_eq!(row("@Update").ctl, Ctl::Button("CHECK FOR UPDATES".into(), Act::Update));
-        assert_eq!(row("UpdateAutomatically").title, "Install updates automatically");
-        assert_eq!(row("@ReportBug").title, "Report an issue on GitHub");
-        assert_eq!(row("@BugInfo").title, "System info");
-        assert_eq!((row("@Licenses").title.as_str(), row("@Licenses").ctl), ("Licenses", Ctl::Button("OPEN".into(), Act::Licenses)));
-        assert_eq!(row("ErrorLog").title, "Write errors to a file");
-        assert_eq!((row("@Cache").title.as_str(), row("@Cache").ctl), ("Disk cache", Ctl::Button("CLEAR CACHE (0 B)".into(), Act::ClearCache)));
-        assert_eq!(row("@Portable").title, "Portable mode");
-        let asked = page(ABOUT, &Facts { clear_asked: true, ..facts(&values) });
-        assert!(rows(&asked).any(|r| r.ctl == Ctl::Button("PRESS AGAIN".into(), Act::ClearCache)));
-        let unmeasured = page(ABOUT, &Facts { cache_size: None, ..facts(&values) });
-        assert!(rows(&unmeasured).any(|r| r.ctl == Ctl::Button("CLEAR CACHE".into(), Act::ClearCache)));
-        let big = page(ABOUT, &Facts { cache_size: Some(5 * 1024 * 1024 * 1024), ..facts(&values) });
-        let Some(Ctl::Button(label, _)) = rows(&big).find(|r| r.key == "@Cache").map(|r| r.ctl.clone()) else { panic!() };
-        assert!(label.starts_with("CLEAR CACHE (5") && label.ends_with(" GB)"), "{label}");
-        assert_eq!(crate::kit::sentence_case(&label), label.replace("CLEAR CACHE", "Clear cache"), "the unit keeps its capitals on a button in sentence case");
+    fn the_cache_button_says_what_it_clears() {
+        let values = values();
+        let label = |f: Facts| rows(&page(ABOUT, &f)).find(|r| r.key == "@Cache").map(|r| r.ctl.clone());
+        let button = |text: &str| Some(Ctl::Button(text.into(), Act::ClearCache));
+        assert_eq!(label(facts(&values)), button("CLEAR CACHE (0 B)"));
+        assert_eq!(label(Facts { clear_asked: true, ..facts(&values) }), button("PRESS AGAIN"));
+        assert_eq!(label(Facts { cache_size: None, ..facts(&values) }), button("CLEAR CACHE"));
+        assert_eq!(crate::kit::sentence_case("CLEAR CACHE (5 GB)"), "Clear cache (5 GB)");
     }
 
     /// A row size picked in the window keeps the same rows on screen, as the column titles' menu

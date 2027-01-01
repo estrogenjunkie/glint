@@ -649,17 +649,15 @@ fn clear_files(dir: &Path) {
     }
 }
 
-/// Glint's own license and those of the parts made by others. They're in glint.exe, so they come
-/// with every copy of it.
+/// Glint's own license and those of the parts made by others, which must come with every copy of
+/// Glint.exe (Settings > About > Licenses shows Glint's on GitHub).
 const LICENSES: &str = concat!(include_str!("../LICENSE"), "\n\n", include_str!("../res/licenses/other-projects.txt"), "\n\n", include_str!("../res/licenses/picture-converter.txt"), "\n\n", include_str!("../res/licenses/lucide-icons.txt"), "\n\n", include_str!("../res/licenses/rustyfiles.txt"));
 
-/// Writes the licenses to a text file in the cache folder `cache` (Settings > About > Licenses) and
-/// says where. None when it can't be written. Touches the disk: call it on a background thread.
-pub fn write_licenses(cache: &Path) -> Option<PathBuf> {
-    let file = cache.join("Licenses.txt");
-    std::fs::create_dir_all(cache).ok()?;
-    std::fs::write(&file, LICENSES).ok()?;
-    Some(file)
+/// Glint's license on GitHub.
+pub fn license_page() -> String {
+    // (Used here, so the compiler can't leave the texts out of Glint.exe.)
+    std::hint::black_box(LICENSES);
+    format!("https://github.com/{UPDATE_REPO}/blob/main/LICENSE")
 }
 
 /// A drive's search index (searchindex.rs) in the cache folder `cache`: a plain file right in it,
@@ -755,61 +753,23 @@ pub enum SettingsOpens {
     #[default]
     Tab,
     /// A small window of its own on top of Glint, where it was left (the middle at first). It
-    /// stays open while you use Glint, so every change shows behind it. (Before 1.0.23 there were
-    /// Docked, Small and Last position too: they open floating now.)
-    #[serde(alias = "docked", alias = "small", alias = "free")]
+    /// stays open while you use Glint, so every change shows behind it. (Older versions had more
+    /// ways: they open floating now.)
+    #[serde(alias = "docked", alias = "small", alias = "free", alias = "side", alias = "panel")]
     Floating,
-    /// Glued to the main window's side, as tall as it, moving with it.
-    Side,
-    /// Over the main window's right edge, where the details panel goes.
-    Panel,
 }
 
-/// How the Settings window shows its pages.
+/// "Option style": how a setting with a few short choices shows them, in Settings and in the Skins
+/// window (kit/options.rs).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum SettingsPages {
-    /// Tabs along the top.
+pub enum OptionStyle {
+    /// Side by side, one click each. (Longer lists stay drop-downs.)
     #[default]
-    Tabs,
-    /// A list down the left (tabs again when the window is too narrow for it).
-    List,
+    Buttons,
+    /// Every choice in a drop-down.
+    DropDowns,
 }
-
-/// What the Settings window's choices look like.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SettingsStyle {
-    /// Each setting on a card of its own: its name on the left, a switch or a drop-down on the
-    /// right. (Skins that look like an old Windows keep that Windows' ticks.)
-    #[default]
-    Cards,
-    /// Like File Explorer's Folder Options: group boxes, ticks, round buttons for short choices.
-    Ticks,
-    /// Every choice spelled out as a sentence with round buttons under it, no boxes.
-    Sentences,
-}
-
-/// How much each Settings page shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SettingsShow {
-    #[default]
-    All,
-    /// The everyday settings, then "More" for the rest.
-    Basic,
-}
-
-/// How the Settings window lists the skins.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SettingsSkins {
-    #[default]
-    List,
-    /// Little tiles in each skin's colours.
-    Tiles,
-}
-
 
 /// Light or dark.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1200,29 +1160,18 @@ pub struct Settings {
     /// "Home opens": page | folder.
     #[serde(rename = "HomeOpens")]
     pub home: HomePage,
-    /// "Display settings as": tab | floating | side | panel.
+    /// "Display settings as": tab | floating.
     pub settings_opens: SettingsOpens,
-    /// The Settings window's own look ("Settings window" on the Appearance page): its pages as tabs or a
-    /// list, its choices as cards, ticks or sentences, everything or the basics, skins as a list or tiles,
-    /// and the search box, the dots on changed settings, Reset page and reopening on the last page.
-    pub settings_pages: SettingsPages,
-    pub settings_style: SettingsStyle,
-    /// The new defaults of the two above (tab, cards) have reached this file (`settle_new_look`).
-    /// A file from before doesn't have it, so here "not there" means no, whatever the defaults say.
+    /// Settings is a tab at first now, and this file knows (`settle_new_look`). A file from before
+    /// doesn't have it, so here "not there" means no, whatever the defaults say.
     #[serde(default)]
     pub settings_new_look: bool,
-    pub settings_show: SettingsShow,
-    pub settings_skins: SettingsSkins,
+    /// "Option style": buttons | dropdowns.
+    pub option_style: OptionStyle,
     /// The Skins window is popped out (its own big window, not beside the main window), and
     /// where it was last: left, top, width, height in screen pixels.
     pub skins_popped: bool,
     pub skins_bounds: Option<[i32; 4]>,
-    pub settings_search: bool,
-    pub settings_dots: bool,
-    pub settings_reset: bool,
-    pub settings_last_page: bool,
-    /// The page Settings showed last (for `settings_last_page`).
-    pub settings_page: usize,
     /// Show hidden files and folders (greyed). Ctrl+H.
     pub show_hidden: bool,
     /// Also show protected operating-system files (hidden + system, like desktop.ini), when hidden
@@ -1424,8 +1373,9 @@ pub struct Settings {
     pub sort_bounds: Option<[i32; 4]>,
     /// "Logo": box | chrome | caps | none.
     pub logo: LogoStyle,
-    /// Where the floating Settings window was left (screen pixels: x, y, width, height). (Before
-    /// 1.0.23: SettingsSize and SettingsBounds, for the old ways it opened; they're not read now.)
+    /// Where the floating Settings window was left (screen pixels: x, y, width, height). (Not under
+    /// its old names, SettingsPlace and SettingsBounds: the window was laid out for other sizes then.)
+    #[serde(rename = "SettingsWindowPlace")]
     pub settings_place: Option<[i32; 4]>,
     /// The details panel's width in DIPs (dragged at its left edge); 0 = the standard width (rightpane.rs).
     pub details_width: f32,
@@ -1461,18 +1411,10 @@ impl Default for Settings {
             new_tab: NewTab::Same,
             home: HomePage::Page,
             settings_opens: SettingsOpens::Tab,
-            settings_pages: SettingsPages::Tabs,
-            settings_style: SettingsStyle::Cards,
             settings_new_look: true,
-            settings_show: SettingsShow::All,
-            settings_skins: SettingsSkins::List,
+            option_style: OptionStyle::Buttons,
             skins_popped: false,
             skins_bounds: None,
-            settings_search: true,
-            settings_dots: true,
-            settings_reset: true,
-            settings_last_page: false,
-            settings_page: 0,
             show_hidden: false,
             show_system: false,
             confirm_delete: ConfirmDelete::Permanent,
@@ -1575,15 +1517,8 @@ const CHOICES: &[&str] = &[
     "WinEAfterQuit",
     "HomeOpens",
     "SettingsOpens",
-    "SettingsPages",
-    "SettingsStyle",
     "SettingsNewLook",
-    "SettingsShow",
-    "SettingsSkins",
-    "SettingsSearch",
-    "SettingsDots",
-    "SettingsReset",
-    "SettingsLastPage",
+    "OptionStyle",
     "Theme",
     "NewTab",
     "ShowHidden",
@@ -2055,17 +1990,14 @@ fn parse(text: &str) -> Parsed {
     }
 }
 
-/// Settings became a tab with cards. Files from before say "floating" and "ticks" only because those
-/// were the defaults, so they get the new ones - once: picking the old ones after that stays.
+/// Settings became a tab. Files from before say "floating" only because that was the default, so
+/// they get the tab - once: picking the window after that stays.
 fn settle_new_look(s: &mut Settings) {
     if std::mem::replace(&mut s.settings_new_look, true) {
         return;
     }
     if s.settings_opens == SettingsOpens::Floating {
         s.settings_opens = SettingsOpens::Tab;
-    }
-    if s.settings_style == SettingsStyle::Ticks {
-        s.settings_style = SettingsStyle::Cards;
     }
 }
 
@@ -2841,25 +2773,27 @@ mod tests {
         }
     }
 
-    /// Three old ways Settings opened open it floating now; the new ones are read back.
+    /// The older ways Settings opened open it floating now; what's gone from the file's old look
+    /// settings doesn't spoil the rest.
     #[test]
     fn the_old_ways_settings_opened_open_it_floating() {
-        for old in ["docked", "small", "free"] {
+        for old in ["docked", "small", "free", "side", "panel"] {
             let Parsed::Good(s) = parse(&format!("{{\"SettingsOpens\": \"{old}\"}}")) else { panic!("{old}") };
             assert_eq!(s.settings_opens, SettingsOpens::Floating, "{old}");
         }
-        let s = Settings { settings_opens: SettingsOpens::Panel, settings_pages: SettingsPages::List, settings_style: SettingsStyle::Sentences, settings_skins: SettingsSkins::Tiles, ..Default::default() };
-        let text = serde_json::to_string(&s).unwrap();
-        assert!(text.contains("\"SettingsOpens\":\"panel\"") && text.contains("\"SettingsStyle\":\"sentences\""));
-        let Parsed::Good(back) = parse(&text) else { panic!() };
-        assert_eq!((back.settings_opens, back.settings_pages, back.settings_style, back.settings_skins), (SettingsOpens::Panel, SettingsPages::List, SettingsStyle::Sentences, SettingsSkins::Tiles));
-        // By default: a tab, tabs on top, cards, everything, a drop-down; search, dots and RESET THIS PAGE on.
+        let gone = "{\"SettingsPages\": \"list\", \"SettingsStyle\": \"sentences\", \"SettingsShow\": \"basic\", \"SettingsSkins\": \"tiles\", \"SettingsSearch\": false, \"SettingsPage\": 3, \"ShowHidden\": true}";
+        let Parsed::Good(s) = parse(gone) else { panic!() };
+        assert!(s.show_hidden);
         let d = Settings::default();
-        assert_eq!((d.settings_opens, d.settings_pages, d.settings_style, d.settings_show, d.settings_skins), (SettingsOpens::Tab, SettingsPages::Tabs, SettingsStyle::Cards, SettingsShow::All, SettingsSkins::List));
-        assert!(d.settings_search && d.settings_dots && d.settings_reset && !d.settings_last_page);
+        assert_eq!((d.settings_opens, d.option_style), (SettingsOpens::Tab, OptionStyle::Buttons));
+        let s = Settings { settings_opens: SettingsOpens::Floating, option_style: OptionStyle::DropDowns, ..d };
+        let text = serde_json::to_string(&s).unwrap();
+        assert!(text.contains("\"SettingsOpens\":\"floating\"") && text.contains("\"OptionStyle\":\"dropdowns\""));
+        let Parsed::Good(back) = parse(&text) else { panic!() };
+        assert_eq!((back.settings_opens, back.option_style), (SettingsOpens::Floating, OptionStyle::DropDowns));
     }
 
-    /// A file from before the Settings tab gets the tab and the cards, once.
+    /// A file from before the Settings tab gets the tab, once.
     #[test]
     fn the_old_settings_defaults_move_once() {
         let read = |text: &str| {
@@ -2867,26 +2801,21 @@ mod tests {
             settle_new_look(&mut s);
             s
         };
-        let looks = |s: &Settings| (s.settings_opens, s.settings_style);
-        let new = (SettingsOpens::Tab, SettingsStyle::Cards);
         for old in ["{\"SettingsOpens\": \"floating\", \"SettingsStyle\": \"ticks\"}", "{}", "{\"SettingsOpens\": \"floating\", \"Startup\": 7}"] {
             let s = read(old);
-            assert_eq!(looks(&s), new, "{old}");
+            assert_eq!(s.settings_opens, SettingsOpens::Tab, "{old}");
             assert!(s.settings_new_look, "{old}");
         }
-        // Picked on purpose before: left alone.
-        let s = read("{\"SettingsOpens\": \"side\", \"SettingsStyle\": \"sentences\"}");
-        assert_eq!(looks(&s), (SettingsOpens::Side, SettingsStyle::Sentences));
-        // Floating and ticks picked after the move stay, through a save and a restart.
-        let picked = Settings { settings_opens: SettingsOpens::Floating, settings_style: SettingsStyle::Ticks, ..read("{}") };
-        assert_eq!(looks(&read(&picked.to_json())), (SettingsOpens::Floating, SettingsStyle::Ticks));
+        // Floating picked after the move stays, through a save and a restart.
+        let picked = Settings { settings_opens: SettingsOpens::Floating, ..read("{}") };
+        assert_eq!(read(&picked.to_json()).settings_opens, SettingsOpens::Floating);
         // The move reaches the file: it isn't taken for a choice this window left alone.
         let Parsed::Good(before) = parse("{\"SettingsOpens\": \"floating\"}") else { panic!() };
         let mut ours = before.clone();
         settle_new_look(&mut ours);
         let disk = choices_of(&before);
         let (written, _) = merge(&ours, Some(&choices_of(&before)), Some(disk), false);
-        assert_eq!((looks(&written), written.settings_new_look), (new, true));
+        assert_eq!((written.settings_opens, written.settings_new_look), (SettingsOpens::Tab, true));
     }
 
     /// Other apps' items in the right-click menus: off in a new Glint; a file that says on or off
@@ -2957,7 +2886,7 @@ mod tests {
     fn the_old_values_are_read() {
         let text = "{\"Size\": \"large\", \"DateFormat\": \"iso\", \"SizeFormat\": \"kb\", \"Backspace\": \"back\", \"RailGroup\": \"pc\", \
                     \"Columns\": [\"Size\", \"created\", \"nonsense\", \"size\"], \"Pinned\": [\"C:\\\\Work\"], \"PinNames\": {\"C:\\\\Work\": \"Work\"}, \
-                    \"StayRunning\": false, \"Skin\": \" lilac-light \", \"SettingsPlace\": [10, 20, 440, 520]}";
+                    \"StayRunning\": false, \"Skin\": \" lilac-light \", \"SettingsWindowPlace\": [10, 20, 440, 520]}";
         let Parsed::Good(s) = parse(text) else { panic!() };
         assert_eq!((s.size, s.date_format, s.size_format, s.backspace), (ListSize::Large, DateFormat::Iso, SizeFormat::Kb, Backspace::Back));
         assert_eq!(s.columns, vec!["created", "size"], "known columns only, once each, in their order");
@@ -2972,7 +2901,7 @@ mod tests {
         }
         assert_eq!(s.settings_place, Some([10, 20, 440, 520]));
         // A silly size is forgotten; a wrong value only loses itself.
-        let Parsed::Good(s) = parse("{\"SettingsPlace\": [0, 0, 5, 5]}") else { panic!() };
+        let Parsed::Good(s) = parse("{\"SettingsWindowPlace\": [0, 0, 5, 5]}") else { panic!() };
         assert_eq!(s.settings_place, None);
         assert!(matches!(parse("{\"Size\": \"huge\", \"ShowHidden\": true}"), Parsed::Partly(s, d) if s.show_hidden && s.size == ListSize::Small && d == ["Size"]));
     }
@@ -3194,15 +3123,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Settings > About > Licenses: Glint's own license and the other parts' ones, all in one file.
+    /// Settings > About > Licenses opens Glint's on GitHub; Glint's own and the other parts' ones
+    /// are all in Glint.exe.
     #[test]
-    fn the_licenses_file_has_them_all() {
-        let dir = std::env::temp_dir().join(format!("glint-licenses-test-{}", std::process::id()));
-        let text = std::fs::read_to_string(write_licenses(&dir).unwrap()).unwrap();
+    fn the_licenses_are_on_github_and_in_the_exe() {
+        assert_eq!(license_page(), "https://github.com/estrogenjunkie/glint/blob/main/LICENSE");
         for part in ["Glint License 1.0", "Apache License", "bzip2", "Lucide", "zstd-sys", "Microsoft Corporation", "rav1e", "Rusty Files"] {
-            assert!(text.contains(part), "{part}");
+            assert!(LICENSES.contains(part), "{part}");
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

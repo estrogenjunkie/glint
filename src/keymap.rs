@@ -304,16 +304,10 @@ pub struct Spec {
     pub default: &'static str,
     /// The held keys the default doesn't mind (see LOOSE_SHIFT).
     loose: u8,
-    /// Its row's key for the Settings window (`settingswin::pages::LIVE`).
-    pub live: &'static str,
 }
 
 const fn spec(action: Action, name: &'static str, label: &'static str, group: Group, default: &'static str, loose: u8) -> Spec {
-    Spec { action, name, label, group, default, loose, live: "@Keys" }
-}
-
-const fn spec_live(action: Action, name: &'static str, label: &'static str, group: Group, default: &'static str, live: &'static str) -> Spec {
-    Spec { action, name, label, group, default, loose: 0, live }
+    Spec { action, name, label, group, default, loose }
 }
 
 /// Every shortcut that can be changed, in the page's order. The defaults are what Glint has always
@@ -332,14 +326,14 @@ pub const ALL: &[Spec] = {
         spec(A::SwitchPane, "SwitchPane", "Switch pane", G::Tabs, "F6", LOOSE_SHIFT),
         spec(A::TypePath, "TypePath", "Type a path", G::Moving, "Ctrl+L", LOOSE_SHIFT),
         spec(A::SearchBar, "SearchBar", "Search bar", G::Moving, "Ctrl+F", LOOSE_SHIFT),
-        spec_live(A::SearchSubfolders, "SearchSubfolders", "Search subfolders", G::Moving, "Ctrl+Shift+F", "@Search"),
+        spec(A::SearchSubfolders, "SearchSubfolders", "Search subfolders", G::Moving, "Ctrl+Shift+F", 0),
         spec(A::Back, "Back", "Back", G::Moving, "Alt+Left", LOOSE_SHIFT | LOOSE_CTRL),
         spec(A::Forward, "Forward", "Forward", G::Moving, "Alt+Right", LOOSE_SHIFT | LOOSE_CTRL),
         spec(A::Up, "Up", "Go up", G::Moving, "Alt+Up", LOOSE_SHIFT | LOOSE_CTRL),
         spec(A::Refresh, "Refresh", "Refresh", G::Moving, "F5", LOOSE_SHIFT | LOOSE_CTRL | LOOSE_ALT),
-        spec_live(A::PinToSidebar, "PinToSidebar", "Pin to sidebar", G::Moving, "Ctrl+D", "@Pins"),
+        spec(A::PinToSidebar, "PinToSidebar", "Pin to sidebar", G::Moving, "Ctrl+D", 0),
         spec(A::OpenInTerminal, "OpenInTerminal", "Open in terminal", G::Moving, "Ctrl+`", LOOSE_SHIFT),
-        spec_live(A::DiskSpace, "DiskSpace", "Disk space", G::Moving, "Ctrl+Shift+U", "@DiskUsage"),
+        spec(A::DiskSpace, "DiskSpace", "Disk space", G::Moving, "Ctrl+Shift+U", 0),
         spec(A::OpenInNewTab, "OpenInNewTab", "Open in new tab", G::Files, "Ctrl+Enter", LOOSE_SHIFT),
         spec(A::Rename, "Rename", "Rename", G::Files, "F2", 0),
         spec(A::Copy, "Copy", "Copy", G::Files, "Ctrl+C", 0),
@@ -353,9 +347,9 @@ pub const ALL: &[Spec] = {
         spec(A::Redo, "Redo", "Redo", G::Files, "Ctrl+Y", 0),
         spec(A::SelectAll, "SelectAll", "Select all", G::Files, "Ctrl+A", LOOSE_SHIFT),
         spec(A::Properties, "Properties", "Properties", G::Files, "Alt+Enter", LOOSE_SHIFT | LOOSE_CTRL),
-        spec_live(A::Preview, "Preview", "Preview", G::Files, "Space", "@Preview"),
+        spec(A::Preview, "Preview", "Preview", G::Files, "Space", 0),
         spec(A::Sidebar, "Sidebar", "Show or hide sidebar", G::View, "Ctrl+B", 0),
-        spec_live(A::DetailsPanel, "DetailsPanel", "Show or hide details panel", G::View, "Alt+P", "ShowDetails"),
+        spec(A::DetailsPanel, "DetailsPanel", "Show or hide details panel", G::View, "Alt+P", 0),
         spec(A::HiddenFiles, "HiddenFiles", "Show or hide hidden files", G::View, "Ctrl+H", 0),
         spec(A::LightDarkMode, "LightDarkMode", "Light/dark mode", G::View, "Ctrl+Shift+L", 0),
         spec(A::CommandBox, "CommandBox", "Command box", G::Glint, "Ctrl+U", 0),

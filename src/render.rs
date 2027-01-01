@@ -293,6 +293,65 @@ struct Pictures {
     newly_lost: bool,
 }
 
+impl Drop for Pictures {
+    fn drop(&mut self) {
+        // (The copy other windows could read goes with it.)
+        WALLPAPER_COPY.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.as_ref().is_some_and(|w| Some(&w.dc) == self.dc.as_ref()) {
+                *c = None;
+            }
+        });
+    }
+}
+
+/// The Direct2D copy of the wallpaper one window drew last. A picture hands its pixels over once, to
+/// the first window that draws it; Settings shows the main window's wallpaper too, and reads them back
+/// from here (`share_wallpaper`).
+struct WallpaperCopy {
+    pic: Weak<Picture>,
+    dc: ID2D1DeviceContext,
+    bmp: ID2D1Bitmap,
+}
+
+thread_local! {
+    static WALLPAPER_COPY: std::cell::RefCell<Option<WallpaperCopy>> = const { std::cell::RefCell::new(None) };
+    /// Two windows draw the wallpaper (`set_wallpaper_twice`).
+    static WALLPAPER_TWICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a second window (Settings) draws the wallpaper too: then a new picture (an animated GIF's
+/// next frame) keeps its pixels until both have their copy, instead of being read back for the second.
+pub fn set_wallpaper_twice(on: bool) {
+    WALLPAPER_TWICE.with(|t| t.set(on));
+}
+
+/// Lets go of the copy of a wallpaper that isn't there any more.
+fn drop_old_wallpaper() {
+    WALLPAPER_COPY.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.as_ref().is_some_and(|w| w.pic.strong_count() == 0) {
+            *c = None;
+        }
+    });
+}
+
+/// Before `t` draws the wallpaper `pic` the first time, when another window has its pixels: read back
+/// from that window's copy. (Without one, the picture is read from its file again.)
+fn share_wallpaper(t: &Target, pic: &Arc<Picture>) {
+    if t.pictures.bitmaps.contains_key(&pic.id()) {
+        return;
+    }
+    let Some(pixels) = pic.take_pixels() else {
+        let read = WALLPAPER_COPY.with(|c| c.borrow().as_ref().filter(|w| w.pic.as_ptr() == Arc::as_ptr(pic)).and_then(|w| read_back(&w.dc, &w.bmp)));
+        if let Some(pixels) = read {
+            pic.give_back(pixels);
+        }
+        return;
+    };
+    pic.give_back(pixels);
+}
+
 pub struct Renderer {
     hwnd: HWND,
     d2d: ID2D1Factory,
@@ -329,6 +388,8 @@ pub struct Renderer {
     in_frame: bool,
     /// How long the last frame waited for the screen (the processor's frames), for the timing log.
     waited: Duration,
+    /// See `wallpaper_drawn`.
+    wallpaper_drawn: u64,
     /// When the frame being drawn started (Automatic only, and not for a new target's first).
     frame_start: Option<Instant>,
     /// While set (`set_tint`), every colour drawn goes this far toward this colour, and a
@@ -429,6 +490,7 @@ impl Renderer {
             round_clips: Vec::new(),
             in_frame: false,
             waited: Duration::ZERO,
+            wallpaper_drawn: 0,
             frame_start: None,
             tint: None,
             fade: 1.0,
@@ -603,7 +665,9 @@ impl Renderer {
                 }
             };
             let brush = rt.CreateSolidColorBrush(&color_f(Color::hex(0)), None)?;
-            let pictures = Pictures { dc: rt.cast::<ID2D1DeviceContext>().ok(), software: on == Device::Processor, ..Pictures::default() };
+            let mut pictures = Pictures::default();
+            pictures.dc = rt.cast::<ID2D1DeviceContext>().ok();
+            pictures.software = on == Device::Processor;
             let epoch = drawwith::epoch();
             self.target = Some(Target { rt, brush, bitmaps: Vec::new(), pictures, wordmarks: Default::default(), gradients: HashMap::new(), masks: Default::default(), asked, on, epoch, shown: None });
         }
@@ -675,6 +739,7 @@ impl Renderer {
         if let Some(t) = self.target.as_mut() {
             t.pictures.bitmaps.retain(|_, (pic, _)| pic.strong_count() > 0);
         }
+        drop_old_wallpaper();
     }
 
     /// How long `end` waited for the screen after the last frame.
@@ -2056,6 +2121,12 @@ impl Renderer {
                 layers.push((layer, params));
             }
         }
+        let first = self.target.as_ref().is_some_and(|t| {
+            share_wallpaper(t, pic);
+            !t.pictures.bitmaps.contains_key(&pic.id())
+        });
+        // (For the other window that draws it; that one lets the pixels go.)
+        let spare = if first && WALLPAPER_TWICE.with(std::cell::Cell::get) && !pic.was_shared() { pic.copy_pixels() } else { None };
         let drawn = match how {
             WallDraw::Once { dest, src } => self.picture(pic, dest, Some(src), opacity, true),
             WallDraw::Tiled { fill, origin, tile } => self.picture_tiled(pic, fill, origin, tile, opacity),
@@ -2070,7 +2141,19 @@ impl Renderer {
                 }
             }
         }
+        if let Some(pixels) = spare {
+            pic.share(pixels);
+        }
+        self.wallpaper_drawn = if drawn { pic.id() } else { 0 };
+        if let Some((dc, bmp)) = self.target.as_ref().filter(|_| drawn).and_then(|t| Some((t.pictures.dc.clone()?, t.pictures.bitmaps.get(&pic.id())?.1.clone()))) {
+            WALLPAPER_COPY.with(|c| *c.borrow_mut() = Some(WallpaperCopy { pic: Arc::downgrade(pic), dc, bmp }));
+        }
         drawn
+    }
+
+    /// The number of the wallpaper picture drawn last (0: none).
+    pub fn wallpaper_drawn(&self) -> u64 {
+        self.wallpaper_drawn
     }
 
     /// Fills `fill` with copies of a picture side by side, each `tile` DIPs, one with its top left
