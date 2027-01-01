@@ -1,5 +1,11 @@
 use super::*;
 
+thread_local! {
+    /// How many files the tests on this thread unpack at once, whatever drive they're on (None: as
+    /// Glint does, which is one at a time for a few small files).
+    pub(super) static WORKERS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 /// Removes what earlier test runs left in the temporary folder (once per run): their
 /// glint-archive-tests\<process id> folders, which nothing removed at the end, and any
 /// glint-archive-test-*-<process id> folder a stopped run left. Only those over ten minutes old,
@@ -2948,4 +2954,237 @@ fn a_mark_that_cant_be_kept_stops_nothing() {
     drop(file);
     assert_eq!(mark_on(&t.join("a.txt")), None);
     assert!(new_file(&t.join("a.txt"), Some(&mark)).is_err(), "never written over");
+}
+
+// ------------------------------------------------------------ several files at once
+
+/// Runs `f` with this many files unpacked at once.
+fn at_a_time<R>(workers: usize, f: impl FnOnce() -> R) -> R {
+    WORKERS.with(|w| w.set(Some(workers)));
+    let r = f();
+    WORKERS.with(|w| w.set(None));
+    r
+}
+
+/// Every file under `dir` with what it holds and its date, and every folder with its date.
+fn all_under(dir: &Path) -> BTreeMap<String, (Option<Vec<u8>>, u64)> {
+    tree(dir).into_iter().map(|(path, data)| {
+        let date = modified(&dir.join(path.trim_end_matches('\\')));
+        (path, (data, date))
+    }).collect()
+}
+
+/// A folder with 400 files in 23 folders in it, some empty and one big, and an empty folder.
+fn many_files(t: &Scratch) -> PathBuf {
+    let top = t.dir("Many");
+    for i in 0..400u32 {
+        let dir = top.join(format!("folder {}", i % 23)).join("in it");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let data = match i {
+            200 => noise(3 << 20, 5),
+            i if i % 40 == 0 => Vec::new(),
+            i => format!("file {i} ").repeat((i as usize * 37) % 3000).into_bytes(),
+        };
+        let path = dir.join(format!("{i}.txt"));
+        std::fs::write(&path, data).expect("write");
+        let date = UNIX_EPOCH + Duration::from_secs(1_500_000_000 + u64::from(i) * 100);
+        File::options().write(true).open(&path).expect("open").set_modified(date).expect("date");
+    }
+    std::fs::create_dir_all(top.join("empty")).expect("mkdir");
+    top
+}
+
+#[test]
+fn files_unpacked_at_once_are_the_same_as_one_by_one() {
+    let t = Scratch::new("atonce");
+    let top = many_files(&t);
+    let plan = plan_pack(&[s(&top)], &AtomicBool::new(false)).expect("plan").expect("not stopped");
+    for (n, (format, password)) in [(Format::Zip, None), (Format::Zip, Some("pw")), (Format::SevenZ, None), (Format::SevenZ, Some("pw"))].into_iter().enumerate() {
+        let archive = t.join(&format!("many {n}{}", format.ext()));
+        pack_with(&plan, &s(&archive), format, password).expect("pack");
+        if let Some(password) = password {
+            set_password(&s(&archive), password);
+        }
+        let unpacked = |workers: usize| {
+            let out = t.dir(&format!("out {n} {workers}"));
+            at_a_time(workers, || extract_all(&s(&archive), &s(&out), &mut Vec::new())).expect("unpack");
+            assert_eq!(files_under(&out.join("Many")), files_under(&top), "{n}, {workers} at once");
+            all_under(&out)
+        };
+        let one = unpacked(1);
+        for workers in [2, 7, 16] {
+            assert!(unpacked(workers) == one, "{n}, {workers} at once: dates and folders too");
+        }
+        // Only some of it, as the menu's Extract selected and a drag do.
+        let out = t.dir(&format!("some {n}"));
+        let some: Vec<String> = [3, 4, 20].iter().map(|i| format!("Many\\folder {i}")).collect();
+        at_a_time(8, || extract(&s(&archive), &some, &s(&out))).expect("take out");
+        assert_eq!(names_in(&out), ["folder 20", "folder 3", "folder 4"]);
+        for i in [3, 4, 20] {
+            assert_eq!(files_under(&out.join(format!("folder {i}"))), files_under(&top.join(format!("folder {i}"))), "{n}");
+        }
+    }
+}
+
+/// The same name many times in a zip: those only reached through their own headers come out too.
+#[test]
+fn hidden_entries_come_out_right_at_once() {
+    let t = Scratch::new("hiddenonce");
+    let zip = t.join("dup.zip");
+    let data: Vec<Vec<u8>> = (0..60).map(|i| format!("this is number {i} ").repeat(i + 1).into_bytes()).collect();
+    let names: Vec<String> = (0..60).map(|i| format!("f{i:02}.txt")).collect();
+    zip_with(&zip, &names.iter().zip(&data).map(|(n, d)| (n.as_str(), d.as_slice())).collect::<Vec<_>>());
+    for name in &names[..40] {
+        patch(&zip, name.as_bytes(), b"f00.txt");
+    }
+    let out = |n: usize| {
+        let out = t.dir(&format!("out{n}"));
+        at_a_time(n, || extract_all(&s(&zip), &s(&out), &mut Vec::new())).expect("unpack");
+        files_under(&out)
+    };
+    let one = out(1);
+    let mut got: Vec<&Vec<u8>> = one.values().collect();
+    let mut want: Vec<&Vec<u8>> = data.iter().collect();
+    (got.sort(), want.sort());
+    assert!(got == want, "each with its own data");
+    assert!(out(8) == one);
+}
+
+#[test]
+fn a_damaged_file_stops_them_all_and_leaves_no_half() {
+    let t = Scratch::new("badonce");
+    let data = noise(300_000, 3);
+    let names: Vec<String> = (0..80).map(|i| format!("d{}/f{i:02}.bin", i % 5)).collect();
+    for ext in ["zip", "7z"] {
+        let archive = t.join(&format!("bad.{ext}"));
+        archive_with(&archive, &names.iter().map(|n| (n.as_str(), data.as_slice())).collect::<Vec<_>>());
+        // (Random bytes are stored as they are: the 41st of the files gets a wrong one.)
+        let mut bytes = std::fs::read(&archive).expect("read");
+        let at = bytes.windows(16).enumerate().filter(|(_, w)| *w == &data[1000..1016]).map(|(i, _)| i).nth(40).expect("the 41st");
+        bytes[at] ^= 0x5A;
+        std::fs::write(&archive, bytes).expect("write");
+        for workers in [1, 8] {
+            let out = t.dir(&format!("out {ext} {workers}"));
+            let mut made = Vec::new();
+            let err = at_a_time(workers, || extract_all(&s(&archive), &s(&out), &mut made)).expect_err("damaged");
+            assert!(err.contains("f40.bin") || ext == "7z", "{err}");
+            assert_eq!(take_ask(), None, "nothing about a password");
+            let there = files_under(&out);
+            assert!(there.len() < 80 && !there.contains_key("d0\\f40.bin"), "{ext} {workers}: {}", there.len());
+            assert!(there.values().all(|d| *d == data), "{ext} {workers}: what's there is whole");
+            assert_eq!(made.len(), 5, "every top item is known, to be cleaned up");
+        }
+    }
+}
+
+/// The error of a thread that helps is this thread's: the window asks it for the password.
+#[test]
+fn a_second_password_is_asked_for_from_any_thread() {
+    use zip::unstable::write::FileOptionsExt;
+    let t = Scratch::new("askonce");
+    let zip = t.join("two.zip");
+    let mut w = zip::ZipWriter::new(File::create(&zip).expect("create"));
+    for i in 0..40 {
+        // (The first is the smallest: the password is checked with that one.)
+        let password: &[u8] = if i < 30 { b"one" } else { b"two" };
+        let opts = zip::write::SimpleFileOptions::default().with_deprecated_encryption(password).expect("lock");
+        w.start_file(format!("{i}.txt"), opts).expect("start");
+        w.write_all(&noise(1000 + i * 10, i as u64)).expect("write");
+    }
+    w.finish().expect("finish");
+    set_password(&s(&zip), "one");
+    let out = t.dir("out");
+    let err = at_a_time(6, || extract_all(&s(&zip), &s(&out), &mut Vec::new())).expect_err("another password");
+    assert!(err.starts_with("Wrong password"), "{err}");
+    assert_eq!(take_ask().map(|a| (a.archive, a.wrong)), Some((s(&zip), true)));
+    for (name, data) in files_under(&out) {
+        let i: usize = name.trim_end_matches(".txt").parse().expect("number");
+        assert!(data == noise(1000 + i * 10, i as u64), "{name}: what's there is whole");
+    }
+}
+
+#[test]
+fn a_file_in_the_way_is_never_written_over_at_once() {
+    let t = Scratch::new("wayonce");
+    let top = many_files(&t);
+    let plan = plan_pack(&[s(&top)], &AtomicBool::new(false)).expect("plan").expect("not stopped");
+    for format in [Format::Zip, Format::SevenZ] {
+        let archive = t.join(&format!("many{}", format.ext()));
+        pack(&plan, &s(&archive), format).expect("pack");
+        let out = t.dir(&format!("out{}", format.ext()));
+        let there = out.join("Many").join("folder 5").join("in it").join("5.txt");
+        std::fs::create_dir_all(there.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&there, "mine").expect("write");
+        let err = at_a_time(8, || extract(&s(&archive), &["Many".to_string()], &s(&out))).expect_err("in the way");
+        assert!(err.contains("5.txt"), "{err}");
+        assert_eq!(std::fs::read(&there).expect("there"), b"mine");
+        let whole = files_under(&top);
+        for (name, data) in files_under(&out.join("Many")).iter().filter(|(n, _)| *n != "folder 5\\in it\\5.txt") {
+            assert!(whole[name] == *data, "{name}: what's there is whole");
+        }
+    }
+}
+
+#[test]
+fn a_cancel_stops_every_thread_and_leaves_no_half() {
+    let t = Scratch::new("cancelonce");
+    let data = noise(300_000, 11);
+    let names: Vec<String> = (0..120).map(|i| format!("d{}/f{i}.bin", i % 6)).collect();
+    for ext in ["zip", "7z"] {
+        let archive = t.join(&format!("big.{ext}"));
+        archive_with(&archive, &names.iter().map(|n| (n.as_str(), data.as_slice())).collect::<Vec<_>>());
+        let label = format!("archive test: cancelled at once {ext} {}", std::process::id());
+        let ticket = crate::copyqueue::Ticket::join(label.clone());
+        assert!(ticket.wait_turn());
+        let id = crate::copyqueue::shown().into_iter().find(|t| t.label == label).expect("listed").id;
+        let out = t.dir(&format!("out {ext}"));
+        let watch = out.clone();
+        // CANCEL once some files are there.
+        let canceller = std::thread::spawn(move || {
+            let start = Instant::now();
+            while files_in(&watch) < 5 && start.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            crate::copyqueue::cancel(id);
+        });
+        let mut made = Vec::new();
+        let result = at_a_time(8, || extract_all(&s(&archive), &s(&out), &mut made));
+        canceller.join().expect("canceller");
+        drop(ticket);
+        assert_eq!(result, Err(CANCELLED.to_string()), "{ext}");
+        let there = files_under(&out);
+        assert!((1..120).contains(&there.len()), "{ext}: {}", there.len());
+        assert!(there.values().all(|d| *d == data), "{ext}: what's there is whole");
+        assert_eq!(made.len(), 6);
+    }
+}
+
+#[test]
+fn files_of_different_folders_take_turns_in_stretches() {
+    let item = Item { path: "x".into(), is_dir: false, size: 10, modified: 0, locked: false, index: 0, hidden: None };
+    let paths: Vec<PathBuf> = (0..5000).map(|i| PathBuf::from(format!("C:\\out\\{}\\{i}", i / 100))).collect();
+    let files: Vec<(&Item, &Path)> = paths.iter().map(|p| (&item, p.as_path())).collect();
+    let order = in_turns(&files);
+    assert_eq!(order.iter().copied().collect::<BTreeSet<_>>().len(), 5000, "each once");
+    assert_eq!(&order[..4], [0, 100, 200, 300], "folder after folder");
+    assert!(order[..2048].iter().all(|&i| i < 2048), "but not far ahead in the archive");
+    // Big files: a stretch is over sooner.
+    let big = Item { size: 20 << 20, ..item };
+    let files: Vec<(&Item, &Path)> = paths.iter().map(|p| (&big, p.as_path())).collect();
+    assert_eq!(&in_turns(&files)[..4], [0, 1, 2, 3]);
+    assert!(in_turns(&[]).is_empty());
+}
+
+#[test]
+fn a_few_small_files_are_unpacked_one_by_one() {
+    let item = |size| Item { path: "x".into(), is_dir: false, size, modified: 0, locked: false, index: 0, hidden: None };
+    let out = std::env::temp_dir().join("x.txt");
+    let many = |n: usize, size: u64| vec![item(size); n];
+    let at_once = |archive: &str, items: &[Item]| unpackers(archive, &items.iter().map(|i| (i, out.as_path())).collect::<Vec<_>>());
+    let here = s(&std::env::temp_dir().join("a.zip"));
+    assert_eq!(at_once(&here, &many(15, 1000)), 1);
+    assert_eq!(at_once(&here, &many(1, 1 << 30)), 1);
+    assert_eq!(at_once("\\\\server\\share\\a.zip", &many(1000, 1000)), 1, "over the network");
+    assert!((1..=MOST_AT_ONCE).contains(&at_once(&here, &many(1000, 1000))));
+    assert!(at_once(&here, &many(2, 1 << 30)) <= 2);
 }

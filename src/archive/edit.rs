@@ -107,7 +107,7 @@ pub fn change(archive: &str, change: &Change, stop: &AtomicBool) -> Result<Optio
     let new = new_file_beside(archive)?;
     let written = File::options().write(true).open(&new).map_err(|e| write_error(&new, &e)).and_then(|file| match kind {
         Kind::Zip => match &mut opened {
-            Opened::Zip(zip) => write_zip(archive, zip, &items, &outs, &disk, file, &new),
+            Opened::Zip(set) => write_zip(archive, &mut set.zip, &items, &outs, &disk, file, &new),
             _ => Err("This isn't a zip file.".to_string()),
         },
         Kind::SevenZ => write_7z(archive, &mut opened, &items, &outs, &disk, file, &new),

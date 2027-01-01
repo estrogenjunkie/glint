@@ -26,6 +26,8 @@
 //! Files taken out of an archive that came from the internet get Windows' mark for that, as the
 //! archive has it ([`Mark`]).
 //!
+//! On solid-state drives several files are unpacked at once ([`unpackers`]).
+//!
 //! Unpacking and packing report how far they are to the copy queue (copyqueue.rs) when they run in
 //! it: its list then shows them with Pause and Cancel.
 
@@ -101,12 +103,36 @@ pub(crate) fn split_base(name: &str) -> Option<&str> {
 /// An archive file as it's read: one file, or all the parts of a zip or 7z cut into parts
 /// (Holiday.7z.001, Holiday.7z.002...), one after another as if they were one file.
 pub(crate) struct Source {
-    /// Each part, and where in the whole it starts.
-    parts: Vec<(File, u64)>,
-    len: u64,
+    file: Arc<Parts>,
     pos: u64,
     /// The part whose own position is where `pos` is (no seek is needed to read on from it).
     ready: Option<usize>,
+}
+
+/// The open file(s) behind a [`Source`].
+struct Parts {
+    /// Each part, and where in the whole it starts.
+    files: Vec<(File, u64)>,
+    len: u64,
+}
+
+impl Parts {
+    /// The same open file(s) to read from in another thread too, each with a place of its own in
+    /// it. Opened from what's open already, not by name: whatever has the name by now, it's the
+    /// file that was listed. None where that can't be done.
+    fn again(&self) -> Option<Source> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{ReOpenFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
+        let mut files = Vec::with_capacity(self.files.len());
+        for (file, start) in &self.files {
+            // SAFETY: the handle stays open during the call; the new one belongs to the File made
+            // from it alone, which closes it.
+            let new = unsafe { File::from_raw_handle(ReOpenFile(HANDLE(file.as_raw_handle()), FILE_GENERIC_READ.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAGS_AND_ATTRIBUTES(0)).ok()?.0) };
+            files.push((new, *start));
+        }
+        Some(Source::over(Arc::new(Parts { files, len: self.len })))
+    }
 }
 
 /// Opens `archive` as [`Source::open`] does, with what went wrong in words: for a file cut into
@@ -150,10 +176,10 @@ impl Source {
         let Some(base) = split_base(path) else {
             let file = File::open(path)?;
             let len = file.metadata()?.len();
-            return Ok(Source { parts: vec![(file, 0)], len, pos: 0, ready: Some(0) });
+            return Ok(Source::over(Arc::new(Parts { files: vec![(file, 0)], len })));
         };
         let width = path.len() - base.len() - 1;
-        let mut parts = Vec::new();
+        let mut files = Vec::new();
         let mut len = 0;
         for n in 1..=MOST_PARTS {
             let file = match File::open(format!("{base}.{n:0width$}")) {
@@ -162,23 +188,28 @@ impl Source {
                 Err(_) => break,
             };
             let size = file.metadata()?.len();
-            parts.push((file, len));
+            files.push((file, len));
             len += size;
         }
-        Ok(Source { parts, len, pos: 0, ready: Some(0) })
+        Ok(Source::over(Arc::new(Parts { files, len })))
+    }
+
+    fn over(file: Arc<Parts>) -> Source {
+        Source { file, pos: 0, ready: Some(0) }
     }
 }
 
 impl Read for Source {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.pos >= self.len || buf.is_empty() {
+        let Parts { files, len } = &*self.file;
+        if self.pos >= *len || buf.is_empty() {
             return Ok(0);
         }
-        let i = self.parts.partition_point(|&(_, start)| start <= self.pos).saturating_sub(1);
-        let end = self.parts.get(i + 1).map_or(self.len, |p| p.1);
-        let (file, start) = &mut self.parts[i];
+        let i = files.partition_point(|&(_, start)| start <= self.pos).saturating_sub(1);
+        let end = files.get(i + 1).map_or(*len, |p| p.1);
+        let (mut file, start) = (&files[i].0, files[i].1);
         if self.ready != Some(i) {
-            file.seek(io::SeekFrom::Start(self.pos - *start))?;
+            file.seek(io::SeekFrom::Start(self.pos - start))?;
             self.ready = Some(i);
         }
         let n = buf.len().min(usize::try_from(end - self.pos).unwrap_or(usize::MAX));
@@ -197,7 +228,7 @@ impl Seek for Source {
     fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
         let pos = match to {
             io::SeekFrom::Start(n) => Some(n),
-            io::SeekFrom::End(d) => self.len.checked_add_signed(d),
+            io::SeekFrom::End(d) => self.file.len.checked_add_signed(d),
             io::SeekFrom::Current(d) => self.pos.checked_add_signed(d),
         }
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before the start"))?;
@@ -333,7 +364,7 @@ fn under<'a>(item: &'a Item, want: &[&str]) -> Option<Vec<&'a str>> {
 /// An archive file opened and read once: what [`list`] made of it, kept so that unpacking from it
 /// doesn't read its central directory or header again.
 enum Opened {
-    Zip(zip::ZipArchive<BufReader<Source>>),
+    Zip(ZipSet),
     SevenZ(sevenz_rust2::Archive, BufReader<Source>),
     Rar(Box<RarSet>),
 }
@@ -359,17 +390,41 @@ fn list_one(archive: &str) -> Result<(Opened, Vec<Item>), String> {
     }
 }
 
-fn open_zip(archive: &str) -> Result<zip::ZipArchive<BufReader<Source>>, String> {
-    let file = open_source(archive)?;
-    zip::ZipArchive::new(BufReader::new(file)).map_err(|e| match e {
+/// An open zip.
+struct ZipSet {
+    zip: zip::ZipArchive<BufReader<Source>>,
+    /// The file it's read from.
+    file: Arc<Parts>,
+    /// For entries the library has no index for ([`Hidden`]): the file, read from each one's own
+    /// header. Opened when the first one comes.
+    direct: Option<BufReader<Source>>,
+}
+
+impl ZipSet {
+    /// The zip whose list `zip` is, open once more for another thread, read `buffer` bytes at a time. The list is
+    /// shared, not read or copied again.
+    fn again(file: &Arc<Parts>, list: &Arc<zip::read::ZipArchiveMetadata>, buffer: usize) -> Option<ZipSet> {
+        let source = file.again()?;
+        // SAFETY: the list must be of the file it's used with: this is that same open file.
+        let zip = unsafe { zip::ZipArchive::unsafe_new_with_metadata(BufReader::with_capacity(buffer, source), list.clone()) };
+        Some(ZipSet { zip, file: file.clone(), direct: None })
+    }
+}
+
+fn open_zip(archive: &str) -> Result<ZipSet, String> {
+    let source = open_source(archive)?;
+    let file = source.file.clone();
+    let zip = zip::ZipArchive::new(BufReader::new(source)).map_err(|e| match e {
         zip::result::ZipError::Io(e) if e.kind() != io::ErrorKind::UnexpectedEof => open_error(&e),
         zip::result::ZipError::UnsupportedArchive(m) if m == zip::result::ZipError::PASSWORD_REQUIRED => "Glint can't open zip files whose list of names is locked.".to_string(),
         _ => DAMAGED_ZIP.to_string(),
-    })
+    })?;
+    Ok(ZipSet { zip, file, direct: None })
 }
 
-fn list_zip(archive: &str) -> Result<(zip::ZipArchive<BufReader<Source>>, Vec<Item>), String> {
-    let zip = open_zip(archive)?;
+fn list_zip(archive: &str) -> Result<(ZipSet, Vec<Item>), String> {
+    let set = open_zip(archive)?;
+    let zip = &set.zip;
     let mut items = Vec::with_capacity(zip.len());
     // Where each entry the zip library knows starts, and the item for it.
     let mut known: HashMap<u64, Item> = HashMap::new();
@@ -393,7 +448,7 @@ fn list_zip(archive: &str) -> Result<(zip::ZipArchive<BufReader<Source>>, Vec<It
     // The zip library keeps one entry of each name (the last), so an entry whose name comes again
     // isn't among its entries at all: the central directory is gone through again for those, in
     // its own order (so the first of a name stays first).
-    if let Some(records) = central_records(archive, &zip, &known) {
+    if let Some(records) = central_records(archive, zip, &known) {
         items = records
             .into_iter()
             .filter_map(|r| match r {
@@ -403,7 +458,7 @@ fn list_zip(archive: &str) -> Result<(zip::ZipArchive<BufReader<Source>>, Vec<It
             .collect();
     }
     number_alike(&mut items);
-    Ok((zip, items))
+    Ok((set, items))
 }
 
 /// An entry of a zip's central directory: one the zip library has (where it starts), or one it
@@ -1454,15 +1509,16 @@ fn unpack_with(archive: &str, opened: &mut Opened, items: &[Item], plan: &[(usiz
     } else {
         None
     };
-    // Folders first (empty ones too), and every file's folder.
+    // Folders first (empty ones too), and every file's folder, each once.
+    let mut made: HashSet<&Path> = HashSet::new();
     for (i, out) in plan {
         let dir = if items[*i].is_dir { Some(out.as_path()) } else { out.parent() };
-        if let Some(dir) = dir {
+        if let Some(dir) = dir.filter(|d| made.insert(d)) {
             std::fs::create_dir_all(dir).map_err(|e| write_error(dir, &e))?;
         }
     }
     let files: Vec<(&Item, &Path)> = plan.iter().filter(|(i, _)| !items[*i].is_dir).map(|(i, out)| (&items[*i], out.as_path())).collect();
-    let job = Job { archive, password: password.as_deref(), mark, meter };
+    let job = Job { archive, password: password.as_deref(), mark, meter, workers: unpackers(archive, &files) };
     match opened {
         Opened::Zip(zip) => extract_zip(&job, zip, &files)?,
         Opened::SevenZ(a, source) => extract_7z(&job, a, source, &files)?,
@@ -1526,46 +1582,200 @@ struct Job<'a> {
     /// For every file made.
     mark: Option<&'a Mark>,
     meter: &'a Meter,
+    /// How many files to unpack at once ([`unpackers`]).
+    workers: usize,
 }
 
-fn extract_zip(job: &Job, zip: &mut zip::ZipArchive<BufReader<Source>>, files: &[(&Item, &Path)]) -> Result<(), String> {
-    let archive = job.archive;
-    // For entries the library has no index for: the file, read from each one's own header.
-    let mut direct: Option<BufReader<Source>> = None;
-    for (item, out) in files {
-        let name = folder::file_name(&item.path);
-        let unreadable = |e: zip::result::ZipError| match e {
-            zip::result::ZipError::CompressionMethodNotSupported(_) => format!("\u{201c}{name}\u{201d} is packed in a way Glint can't unpack yet."),
-            zip::result::ZipError::UnsupportedArchive(m) if m == zip::result::ZipError::PASSWORD_REQUIRED => needs_password(archive, false),
-            zip::result::ZipError::InvalidPassword => needs_password(archive, true),
-            zip::result::ZipError::Io(e) => format!("Failed to read \u{201c}{name}\u{201d} from the archive ({e})."),
-            _ => format!("\u{201c}{name}\u{201d} is damaged in this zip file."),
-        };
-        let key = job.password.filter(|_| item.locked).map(str::as_bytes);
-        let Some(at) = item.hidden else {
-            let opened = match key {
-                Some(key) => zip.by_index_decrypt(item.index, key),
-                None => zip.by_index(item.index),
-            };
-            let mut reader = opened.map_err(unreadable)?;
-            copy_item(&mut reader, out, item, job)?;
-            continue;
-        };
-        if direct.is_none() {
-            direct = Some(BufReader::new(open_source(archive)?));
-        }
-        let Some(source) = direct.as_mut() else { continue };
-        source.seek(io::SeekFrom::Start(at.header)).map_err(|e| unreadable(e.into()))?;
-        // (The central directory's sizes and checksum: right even when the header leaves them out.)
-        let options = zip::ZipReadOptions::new().override_compressed_size(at.compressed).override_uncompressed_size(at.size).override_crc(at.crc).password(key);
-        let mut reader = zip::read::read_zipfile_from_stream_with_options(source, options).map_err(unreadable)?.ok_or_else(|| format!("\u{201c}{name}\u{201d} is damaged in this zip file."))?;
-        copy_item(&mut reader, out, item, job)?;
+/// At most this many files are unpacked at once.
+const MOST_AT_ONCE: usize = 16;
+/// How much of a file is unpacked before it's written.
+const UNPACK_AT_ONCE: usize = 256 * 1024;
+
+/// How many files to unpack at once: as many as the PC has processor threads (2 to
+/// [`MOST_AT_ONCE`]) when both the archive and the folder they go to are on this PC's own
+/// solid-state drives. Making a small file takes Windows (and the virus scanner) far longer than
+/// unpacking it, and several can be made at once. One on every other drive, and for a job so small that
+/// starting threads isn't worth it.
+fn unpackers(archive: &str, files: &[(&Item, &Path)]) -> usize {
+    #[cfg(test)]
+    if let Some(n) = tests::WORKERS.with(std::cell::Cell::get) {
+        return n.min(files.len()).max(1);
     }
-    Ok(())
+    /// Bytes from which two files are worth two threads.
+    const MUCH: u64 = 16 << 20;
+    let bytes: u64 = files.iter().map(|(i, _)| i.size).sum();
+    let useful = if bytes >= MUCH { files.len() } else { files.len() / 8 };
+    if useful < 2 {
+        return 1;
+    }
+    let drive = |path: &str| crate::fastbin::ntfs_drive_of(path);
+    let (Some(from), Some(to)) = (drive(archive), drive(&files[0].1.to_string_lossy())) else { return 1 };
+    if !crate::fastcopy::solid_state(&from) || (to != from && !crate::fastcopy::solid_state(&to)) {
+        return 1;
+    }
+    std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, MOST_AT_ONCE).min(useful)
+}
+
+/// The first thing that went wrong in one of several threads (after which the others stop too).
+#[derive(Default)]
+struct Trouble(Mutex<Option<Wrong>>);
+
+/// What went wrong with piece `at` of the work, and which archive's password that was about.
+struct Wrong {
+    at: usize,
+    why: String,
+    ask: Option<Ask>,
+}
+
+impl Trouble {
+    /// Notes what this thread failed with, and stops the others. Of two that failed at the same
+    /// time the earlier piece counts. A piece only given up because of another one's trouble says
+    /// nothing new.
+    fn note(&self, meter: &Meter, at: usize, why: String) {
+        let ask = take_ask();
+        let mut first = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if first.as_ref().is_none_or(|f| why != CANCELLED && (at < f.at || f.why == CANCELLED)) {
+            *first = Some(Wrong { at, why, ask });
+        }
+        meter.stop();
+    }
+
+    /// The error, if there was one (noted for [`take_ask`] on this thread, when it's about a
+    /// password).
+    fn result(self) -> Result<(), String> {
+        match self.0.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            None => Ok(()),
+            Some(Wrong { why, ask, .. }) => {
+                if ask.is_some() {
+                    ASKED.with(|a| *a.borrow_mut() = ask);
+                }
+                Err(why)
+            }
+        }
+    }
+}
+
+/// Does `count` pieces of work, on this thread and up to `workers` - 1 others: each takes the next
+/// piece as it's done with one, until there are none left, CANCEL is clicked or a piece fails. This
+/// thread works with `mine`; the others each with what `another` gives them (without it, one does
+/// nothing). `piece` gets that, a buffer of [`UNPACK_AT_ONCE`] bytes to use, and which piece it is. All threads have
+/// ended when this returns; the error is the first piece's that failed.
+fn at_once<T>(meter: &Meter, workers: usize, count: usize, mine: &mut T, another: &(dyn Fn() -> Option<T> + Sync), piece: &(dyn Fn(&mut T, &mut [u8], usize) -> Result<(), String> + Sync)) -> Result<(), String> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let trouble = Trouble::default();
+    let work = |own: &mut T| {
+        let mut buf = vec![0u8; UNPACK_AT_ONCE];
+        while !meter.stopped() {
+            let at = next.fetch_add(1, Ordering::SeqCst);
+            if at >= count {
+                break;
+            }
+            let done = if crate::copyqueue::between_items() { piece(own, &mut buf, at) } else { Err(CANCELLED.to_string()) };
+            if let Err(why) = done {
+                trouble.note(meter, at, why);
+            }
+        }
+    };
+    let share = crate::copyqueue::share();
+    std::thread::scope(|s| {
+        for _ in 1..workers.min(count) {
+            let help = || {
+                share.enter();
+                if let Some(mut own) = another() {
+                    work(&mut own);
+                }
+            };
+            // (Too many threads already: fewer do it.)
+            if std::thread::Builder::new().spawn_scoped(s, help).is_err() {
+                break;
+            }
+        }
+        work(mine);
+    });
+    trouble.result()
+}
+
+/// The order several threads unpack files in. The archive is still read from front to back, but in
+/// each stretch of it a file from every folder in turn: threads that make files in the same folder
+/// wait for each other, as Windows lets only one at a time change a folder.
+fn in_turns(files: &[(&Item, &Path)]) -> Vec<usize> {
+    const FILES: usize = 2048;
+    const BYTES: u64 = 32 << 20;
+    let mut order = Vec::with_capacity(files.len());
+    // The stretch so far: each file's place among those of its own folder, and which one it is.
+    let mut stretch: Vec<(usize, usize)> = Vec::new();
+    let mut seen: HashMap<Option<&Path>, usize> = HashMap::new();
+    let mut bytes = 0u64;
+    for (i, (item, out)) in files.iter().enumerate() {
+        let turn = seen.entry(out.parent()).or_insert(0);
+        stretch.push((*turn, i));
+        *turn += 1;
+        bytes = bytes.saturating_add(item.size);
+        if stretch.len() == FILES || bytes >= BYTES || i + 1 == files.len() {
+            stretch.sort_by_key(|&(turn, _)| turn);
+            order.extend(stretch.drain(..).map(|(_, i)| i));
+            seen.clear();
+            bytes = 0;
+        }
+    }
+    order
+}
+
+fn extract_zip(job: &Job, set: &mut ZipSet, files: &[(&Item, &Path)]) -> Result<(), String> {
+    use zip::CompressionMethod as Packed;
+    // Some ways of packing take a lot of memory for each file being unpacked.
+    let most = |item: &Item| match set.zip.by_index_data(item.index).map(|e| e.compression()) {
+        Ok(Packed::Lzma | Packed::Xz | Packed::Ppmd) => 4,
+        Ok(Packed::Zstd) if item.size > 8 << 20 => 8,
+        _ => MOST_AT_ONCE,
+    };
+    let workers = if job.workers > 1 { files.iter().map(|(item, _)| most(item)).min().unwrap_or(1).min(job.workers) } else { 1 };
+    // Big files are read in big pieces; for small ones that would read their neighbours too, each time.
+    let big = files.iter().map(|(item, _)| item.size).sum::<u64>() / files.len().max(1) as u64 >= 256 * 1024;
+    let (file, list) = (set.file.clone(), set.zip.metadata());
+    let another = || ZipSet::again(&file, &list, if big { 128 * 1024 } else { 8 * 1024 });
+    let mut own = if big { another() } else { None };
+    let order = if workers > 1 { in_turns(files) } else { (0..files.len()).collect() };
+    at_once(job.meter, workers, files.len(), own.as_mut().unwrap_or(set), &another, &|set, buf, at| {
+        let (item, out) = files[order[at]];
+        unzip(job, set, item, out, buf)
+    })
+}
+
+/// Unpacks one file of a zip.
+fn unzip(job: &Job, set: &mut ZipSet, item: &Item, out: &Path, buf: &mut [u8]) -> Result<(), String> {
+    let archive = job.archive;
+    let name = folder::file_name(&item.path);
+    let unreadable = |e: zip::result::ZipError| match e {
+        zip::result::ZipError::CompressionMethodNotSupported(_) => format!("\u{201c}{name}\u{201d} is packed in a way Glint can't unpack yet."),
+        zip::result::ZipError::UnsupportedArchive(m) if m == zip::result::ZipError::PASSWORD_REQUIRED => needs_password(archive, false),
+        zip::result::ZipError::InvalidPassword => needs_password(archive, true),
+        zip::result::ZipError::Io(e) => format!("Failed to read \u{201c}{name}\u{201d} from the archive ({e})."),
+        _ => format!("\u{201c}{name}\u{201d} is damaged in this zip file."),
+    };
+    let key = job.password.filter(|_| item.locked).map(str::as_bytes);
+    let Some(at) = item.hidden else {
+        let opened = match key {
+            Some(key) => set.zip.by_index_decrypt(item.index, key),
+            None => set.zip.by_index(item.index),
+        };
+        let mut reader = opened.map_err(unreadable)?;
+        return copy_item(&mut reader, out, item, job, buf);
+    };
+    if set.direct.is_none() {
+        set.direct = Some(BufReader::new(set.file.again().map_or_else(|| open_source(archive), Ok)?));
+    }
+    let Some(source) = set.direct.as_mut() else { return Ok(()) };
+    source.seek(io::SeekFrom::Start(at.header)).map_err(|e| unreadable(e.into()))?;
+    // (The central directory's sizes and checksum: right even when the header leaves them out.)
+    let options = zip::ZipReadOptions::new().override_compressed_size(at.compressed).override_uncompressed_size(at.size).override_crc(at.crc).password(key);
+    let mut reader = zip::read::read_zipfile_from_stream_with_options(source, options).map_err(unreadable)?.ok_or_else(|| format!("\u{201c}{name}\u{201d} is damaged in this zip file."))?;
+    copy_item(&mut reader, out, item, job, buf)
 }
 
 fn extract_7z(job: &Job, a: &sevenz_rust2::Archive, source: &mut BufReader<Source>, files: &[(&Item, &Path)]) -> Result<(), String> {
     let archive = job.archive;
+    let mut buf = vec![0u8; UNPACK_AT_ONCE];
     let mut wanted: HashMap<usize, (&Item, &Path)> = HashMap::new();
     // Each block that holds a wanted file, with the last wanted file in it.
     let mut blocks: BTreeMap<usize, usize> = BTreeMap::new();
@@ -1577,7 +1787,7 @@ fn extract_7z(job: &Job, a: &sevenz_rust2::Archive, source: &mut BufReader<Sourc
                 wanted.insert(item.index, (item, out));
             }
             // No data stored: an empty file.
-            _ => copy_out(&mut io::empty(), out, item.modified, folder::file_name(&item.path), job)?,
+            _ => copy_out(&mut io::empty(), out, item.modified, folder::file_name(&item.path), job, &mut buf)?,
         }
     }
     // (Like packing, never every core: one stays free, and a PC with one or two unpacks on one.)
@@ -1597,7 +1807,7 @@ fn extract_7z(job: &Job, a: &sevenz_rust2::Archive, source: &mut BufReader<Sourc
             index += 1;
             match wanted.get(&this) {
                 Some((item, out)) => {
-                    if let Err(e) = copy_item(reader, out, item, job) {
+                    if let Err(e) = copy_item(reader, out, item, job, &mut buf) {
                         failed = Some(e);
                         return Ok(false);
                     }
@@ -1624,10 +1834,10 @@ fn extract_7z(job: &Job, a: &sevenz_rust2::Archive, source: &mut BufReader<Sourc
 }
 
 /// [`copy_out`] for an item: when it's locked, data that fails to unpack means a wrong password.
-fn copy_item(reader: &mut dyn Read, out: &Path, item: &Item, job: &Job) -> Result<(), String> {
+fn copy_item(reader: &mut dyn Read, out: &Path, item: &Item, job: &Job, buf: &mut [u8]) -> Result<(), String> {
     let name = folder::file_name(&item.path);
     if !item.locked {
-        return copy_out(reader, out, item.modified, name, job);
+        return copy_out(reader, out, item.modified, name, job, buf);
     }
     /// Notes whether reading failed (rather than writing, or CANCEL).
     struct Watch<'a> {
@@ -1642,7 +1852,7 @@ fn copy_item(reader: &mut dyn Read, out: &Path, item: &Item, job: &Job) -> Resul
         }
     }
     let mut watch = Watch { inner: reader, failed: false };
-    copy_out(&mut watch, out, item.modified, name, job).map_err(|e| if watch.failed { needs_password(job.archive, true) } else { e })
+    copy_out(&mut watch, out, item.modified, name, job, buf).map_err(|e| if watch.failed { needs_password(job.archive, true) } else { e })
 }
 
 /// Checks `password` before anything locked is unpacked: one locked file of the plan (the
@@ -1654,7 +1864,7 @@ fn check_password(archive: &str, opened: &mut Opened, items: &[Item], plan: &[(u
     match opened {
         Opened::Zip(zip) => {
             let Some(item) = locked.iter().filter(|i| i.hidden.is_none()).min_by_key(|i| i.size) else { return Ok(()) };
-            let mut reader = match zip.by_index_decrypt(item.index, password.as_bytes()) {
+            let mut reader = match zip.zip.by_index_decrypt(item.index, password.as_bytes()) {
                 Ok(r) => r,
                 Err(zip::result::ZipError::InvalidPassword) => return wrong(),
                 Err(_) => return Ok(()),
@@ -1764,7 +1974,7 @@ fn extract_rar(job: &Job, a: &RarSet, files: &[(&Item, &Path)]) -> Result<(), St
     if let Some(why) = files.iter().find_map(|(item, _)| a.cut_off(item)) {
         return Err(why);
     }
-    let local = std::rc::Rc::new(Meter { total: meter.total, done: AtomicU64::new(meter.done()), problem: Mutex::new(None) });
+    let local = std::rc::Rc::new(Meter { total: meter.total, done: AtomicU64::new(meter.done()), problem: Mutex::new(None), stopped: AtomicBool::new(false) });
     let whole: std::rc::Rc<RefCell<HashSet<PathBuf>>> = std::rc::Rc::default();
     let mut made: Vec<(usize, PathBuf)> = Vec::new();
     let mut failed: Option<String> = None;
@@ -1814,11 +2024,10 @@ fn extract_rar(job: &Job, a: &RarSet, files: &[(&Item, &Path)]) -> Result<(), St
 
 /// Copies one file's data out of the archive to `out`, then gives it the time it had in the
 /// archive. A half-written file is removed again.
-fn copy_out(reader: &mut dyn Read, out: &Path, modified: u64, name: &str, job: &Job) -> Result<(), String> {
+fn copy_out(reader: &mut dyn Read, out: &Path, modified: u64, name: &str, job: &Job, buf: &mut [u8]) -> Result<(), String> {
     let mut file = new_file(out, job.mark)?;
-    let mut buf = vec![0u8; 256 * 1024];
     let result = loop {
-        let n = match reader.read(&mut buf) {
+        let n = match reader.read(buf) {
             Ok(0) => break Ok(()),
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -1970,8 +2179,8 @@ pub fn read_file(path: &str, take: &mut (dyn FnMut(&[u8]) -> bool + Send)) -> Re
             match item.hidden {
                 None => {
                     let mut reader = match key {
-                        Some(key) => zip.by_index_decrypt(item.index, key),
-                        None => zip.by_index(item.index),
+                        Some(key) => zip.zip.by_index_decrypt(item.index, key),
+                        None => zip.zip.by_index(item.index),
                     }
                     .map_err(unreadable)?;
                     io::copy(&mut reader, &mut feed).map_err(|e| failed(&feed, &e))?;
@@ -3009,16 +3218,29 @@ struct Meter {
     done: AtomicU64,
     /// What went wrong reading a file, in plain words (the packers' own errors say less).
     problem: Mutex<Option<String>>,
+    /// Several threads unpack, and one of them failed: the others stop as at a CANCEL.
+    stopped: AtomicBool,
 }
 
 impl Meter {
     fn new(total: u64) -> Meter {
-        Meter { total, done: AtomicU64::new(0), problem: Mutex::new(None) }
+        Meter { total, done: AtomicU64::new(0), problem: Mutex::new(None), stopped: AtomicBool::new(false) }
     }
 
-    /// `n` more bytes are done. Holds here while paused. False: cancelled. (Zip files packed on
-    /// several cores report from several threads.)
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+    }
+
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    /// `n` more bytes are done. Holds here while paused. False: cancelled, or stopped. (Files
+    /// packed or unpacked at once report from several threads.)
     fn add(&self, n: u64) -> bool {
+        if self.stopped() {
+            return false;
+        }
         let done = self.done.fetch_add(n, Ordering::Relaxed) + n;
         if self.total == 0 {
             return crate::copyqueue::between_items();
