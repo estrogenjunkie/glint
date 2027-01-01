@@ -1254,6 +1254,18 @@ pub fn wallpaper(path: &str, blur: u32, tiled: bool, fit: Option<WallFit>) -> Op
     meanwhile
 }
 
+/// The windows besides the main one (Settings, the skin editor) that drew without the wallpaper, as
+/// it wasn't read yet.
+static WAITING: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+/// `hwnd` is drawn again once the wallpaper being read is there.
+pub fn tell_when_read(hwnd: HWND) {
+    let mut w = WAITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !w.contains(&(hwnd.0 as isize)) {
+        w.push(hwnd.0 as isize);
+    }
+}
+
 /// Lets go of the wallpaper read last (the skin shows none now, or Glint went to the background):
 /// the renderer's copy of it goes at its next frame. Asking for it again reads it again.
 pub fn forget_wallpaper() {
@@ -1359,6 +1371,9 @@ fn read_wallpapers(shared: &Shared) {
             }
         }
         repaint(&shared.hwnd);
+        for hwnd in std::mem::take(&mut *WAITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
+            repaint(&AtomicIsize::new(hwnd));
+        }
     }
 }
 

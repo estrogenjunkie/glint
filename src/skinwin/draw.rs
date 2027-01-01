@@ -185,6 +185,9 @@ impl SkinWindow {
         let wall = crate::list::Wallpaper::of(theme, all, scale);
         // (While a big one is being read, the small one the picture of Glint has.)
         let small = if wall.is_none() && !theme.wallpaper.is_empty() { self.wall_of(&theme.wallpaper, SIDE, theme) } else { None };
+        if wall.is_none() && !theme.wallpaper.is_empty() {
+            crate::preview::thumbs::tell_when_read(self.hwnd);
+        }
         let real = self.real;
         let r = &mut self.renderer;
         r.set_origin(0.0, 0.0);
@@ -585,16 +588,26 @@ impl SkinWindow {
         let with = With { icons: &app.icons, wall: wall.as_ref(), real, scale, menu: false, sidebar: true };
         let (edit, more) = (self.on_screen(Hot::CardEdit(i)).unwrap_or_default(), self.on_screen(Hot::CardMore(i)).unwrap_or_default());
         let (edit_look, more_look) = (self.look(Hot::CardEdit(i), app), self.look(Hot::CardMore(i), app));
+        // (Each takes a few hundred pieces to draw, so it's drawn once and kept.)
+        let key = format!("{} {:?} {:?} {real:?} {border} {scale} {} {}", card.id, self.cards_for, wall.as_ref().map(|w| w.pic.id()), at.w, at.h);
+        let view = self.page.view;
         let r = &mut self.renderer;
+        // (In its own font and text size.)
+        let small = |r: &mut Renderer, at: Rect| {
+            r.set_font(&card.theme.font, card.theme.font_size / size::FONT);
+            mini::paint(r, &card.theme, (border, border), at, at.w / CARD_WINDOW, &with);
+            r.set_font(&theme.font, 1.0);
+        };
+        let whole = Rect::new(at.x, view.y, at.w, at.h);
+        r.keep(i, &key, whole, |r| small(r, whole));
         options::under(r, theme, b, radius);
         r.fill_round_rect(b, radius, if over { theme.hover } else { theme.text.with_alpha(0.03) });
         if radius > 0.0 {
             r.push_round_clip(b, radius);
         }
-        // (In its own font and text size.)
-        r.set_font(&card.theme.font, card.theme.font_size / size::FONT);
-        mini::paint(r, &card.theme, (border, border), at, at.w / CARD_WINDOW, &with);
-        r.set_font(&theme.font, 1.0);
+        if !r.kept(i, &key, at) {
+            small(r, at);
+        }
         if radius > 0.0 {
             r.pop_round_clip();
         }

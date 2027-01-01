@@ -1542,6 +1542,9 @@ impl SettingsWindow {
         let pictured = !theme.wallpaper.is_empty() && theme.wallpaper_opacity > 0.0;
         let waves = theme.waves.mode != crate::theme::WaveMode::None;
         let wall = crate::list::Wallpaper::of(theme, if theme.wallpaper_behind() { all } else { picture.unwrap_or(page) }, scale);
+        if wall.is_none() && !theme.wallpaper.is_empty() {
+            crate::preview::thumbs::tell_when_read(self.hwnd);
+        }
         // (Where the skin's words would be lost on the picture, its panels' colour goes over it.)
         let veiled = |r: &mut Renderer, w: &crate::list::Wallpaper, area: Rect| {
             if let Some(veil) = w.veil(theme) {

@@ -1042,8 +1042,8 @@ pub(crate) fn sample(r: &mut Renderer, theme: &Theme, rect: Rect, title_h: f32, 
         let show = if part == Part::Commands { ToolButtons::Icons } else { show };
         let words = r.measure(&label, &style);
         let w = match show {
-            // (Old Windows' own buttons are as wide as the real toolbar's.)
-            _ if old && part != Part::Commands => {
+            // (Old Windows' own buttons and the glass ones are as wide as the real toolbar's.)
+            _ if (old || liquid) && part != Part::Commands => {
                 let words = if part == Part::Sort { SORT_W } else { VIEW_W };
                 match if old { era_show.unwrap_or(ToolButtons::Words) } else { show } {
                     ToolButtons::Icons => ICON_ONLY_W,

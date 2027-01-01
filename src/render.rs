@@ -244,6 +244,8 @@ struct Target {
     /// What `Renderer::fill_mask` last drew through in each of its places, to copy the next one
     /// into (and its size).
     masks: [Option<(u32, u32, ID2D1Bitmap)>; 2],
+    /// Parts kept as they were drawn (software.rs `keep`), by their numbers.
+    kept: HashMap<usize, software::Kept>,
     /// What "Draw with" wanted when this was made, and what it really is (the processor also when
     /// the card couldn't be used).
     asked: Device,
@@ -319,17 +321,12 @@ struct Pictures {
 
 impl Drop for Pictures {
     fn drop(&mut self) {
-        // (The copy other windows could read goes with it.)
-        WALLPAPER_COPY.with(|c| {
-            let mut c = c.borrow_mut();
-            if c.as_ref().is_some_and(|w| Some(&w.dc) == self.dc.as_ref()) {
-                *c = None;
-            }
-        });
+        // (The copies other windows could read go with it.)
+        WALLPAPER_COPY.with(|c| c.borrow_mut().retain(|w| Some(&w.dc) != self.dc.as_ref()));
     }
 }
 
-/// The Direct2D copy of the wallpaper one window drew last. A picture hands its pixels over once, to
+/// The Direct2D copy of a wallpaper one window drew last. A picture hands its pixels over once, to
 /// the first window that draws it; Settings shows the main window's wallpaper too, and reads them back
 /// from here (`share_wallpaper`).
 struct WallpaperCopy {
@@ -339,7 +336,8 @@ struct WallpaperCopy {
 }
 
 thread_local! {
-    static WALLPAPER_COPY: std::cell::RefCell<Option<WallpaperCopy>> = const { std::cell::RefCell::new(None) };
+    /// One for each picture: the skin editor draws the wallpaper big behind it and small in its picture of Glint.
+    static WALLPAPER_COPY: std::cell::RefCell<Vec<WallpaperCopy>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Two windows draw the wallpaper (`set_wallpaper_twice`).
     static WALLPAPER_TWICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -352,12 +350,7 @@ pub fn set_wallpaper_twice(on: bool) {
 
 /// Lets go of the copy of a wallpaper that isn't there any more.
 fn drop_old_wallpaper() {
-    WALLPAPER_COPY.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.as_ref().is_some_and(|w| w.pic.strong_count() == 0) {
-            *c = None;
-        }
-    });
+    WALLPAPER_COPY.with(|c| c.borrow_mut().retain(|w| w.pic.strong_count() > 0));
 }
 
 /// Before `t` draws the wallpaper `pic` the first time, when another window has its pixels: read back
@@ -367,7 +360,7 @@ fn share_wallpaper(t: &Target, pic: &Arc<Picture>) {
         return;
     }
     let Some(pixels) = pic.take_pixels() else {
-        let read = WALLPAPER_COPY.with(|c| c.borrow().as_ref().filter(|w| w.pic.as_ptr() == Arc::as_ptr(pic)).and_then(|w| read_back(&w.dc, &w.bmp)));
+        let read = WALLPAPER_COPY.with(|c| c.borrow().iter().find(|w| w.pic.as_ptr() == Arc::as_ptr(pic)).and_then(|w| read_back(&w.dc, &w.bmp)));
         if let Some(pixels) = read {
             pic.give_back(pixels);
         }
@@ -703,7 +696,7 @@ impl Renderer {
             pictures.dc = rt.cast::<ID2D1DeviceContext>().ok();
             pictures.software = on == Device::Processor;
             let epoch = drawwith::epoch();
-            self.target = Some(Target { rt, brush, bitmaps: Vec::new(), pictures, wordmarks: Default::default(), gradients: HashMap::new(), masks: Default::default(), asked, on, epoch, shown: None });
+            self.target = Some(Target { rt, brush, bitmaps: Vec::new(), pictures, wordmarks: Default::default(), gradients: HashMap::new(), masks: Default::default(), kept: HashMap::new(), asked, on, epoch, shown: None });
         }
         Ok(())
     }
@@ -2211,7 +2204,11 @@ impl Renderer {
         }
         self.wallpaper_drawn = if drawn { pic.id() } else { 0 };
         if let Some((dc, bmp)) = self.target.as_ref().filter(|_| drawn).and_then(|t| Some((t.pictures.dc.clone()?, t.pictures.bitmaps.get(&pic.id())?.1.clone()))) {
-            WALLPAPER_COPY.with(|c| *c.borrow_mut() = Some(WallpaperCopy { pic: Arc::downgrade(pic), dc, bmp }));
+            WALLPAPER_COPY.with(|c| {
+                let mut c = c.borrow_mut();
+                c.retain(|w| w.pic.strong_count() > 0 && w.pic.as_ptr() != Arc::as_ptr(pic));
+                c.push(WallpaperCopy { pic: Arc::downgrade(pic), dc, bmp });
+            });
         }
         drawn
     }

@@ -33,6 +33,15 @@ pub(super) struct Backdrop {
     used: bool,
 }
 
+/// A part kept as it was drawn (`Renderer::keep`): what decides how it looks, and its picture.
+pub(super) struct Kept {
+    key: String,
+    picture: ID2D1Bitmap,
+}
+
+/// More kept parts than this and they start over (the skins page shows some dozen).
+const MOST_KEPT: usize = 60;
+
 /// What saving the corners of one round shape takes. Kept from frame to frame: making it costs more
 /// than using it.
 pub(super) struct CornerKit {
@@ -118,6 +127,43 @@ impl Renderer {
             Some(_) => {}
             None => self.backdrops.push(Backdrop { key, at, copy: None, used: true }),
         }
+    }
+
+    /// Keeps a part that takes long to draw and seldom changes (a skin's small picture) as number
+    /// `n`, for `kept`: drawn once with `draw` in `area`, somewhere wholly in the window, and what was
+    /// there put back. It must cover `area`. `key` says everything that decides how it looks. Nothing
+    /// is done when it's kept already, or can't be (the part is then drawn as usual).
+    pub fn keep(&mut self, n: usize, key: &str, area: Rect, draw: impl FnOnce(&mut Renderer)) {
+        // (Wine can't copy from a render target.)
+        if !self.in_frame || crate::frame::is_wine() || self.target.as_ref().is_none_or(|t| t.kept.get(&n).is_some_and(|k| k.key == key)) {
+            return;
+        }
+        let (whole, s) = (self.snapped(area), self.scale());
+        let size = (((whole.right - whole.left) * s).round() as u32, ((whole.bottom - whole.top) * s).round() as u32);
+        let Some(at) = self.pixels_of(area).filter(|at| (at[2] - at[0], at[3] - at[1]) == size) else { return };
+        let Some(behind) = self.copy_of(at) else { return };
+        draw(self);
+        let picture = self.copy_of(at);
+        let dest = self.dips(at);
+        let Some(t) = self.target.as_mut() else { return };
+        // SAFETY: the bitmap belongs to this target; the rectangle lives across the call.
+        unsafe { t.rt.DrawBitmap(&behind, Some(&dest), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None) };
+        if let Some(picture) = picture {
+            if t.kept.len() >= MOST_KEPT {
+                t.kept.clear();
+            }
+            t.kept.insert(n, Kept { key: key.to_string(), picture });
+        }
+    }
+
+    /// Draws part `n` as kept (see `keep`) over `area`. False when it isn't.
+    pub fn kept(&mut self, n: usize, key: &str, area: Rect) -> bool {
+        let dest = self.snapped(area);
+        let Some(t) = self.target.as_ref().filter(|_| self.in_frame) else { return false };
+        let Some(k) = t.kept.get(&n).filter(|k| k.key == key) else { return false };
+        // SAFETY: the bitmap belongs to this target; the rectangle lives across the call.
+        unsafe { t.rt.DrawBitmap(&k.picture, Some(&dest), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None) };
+        true
     }
 
     /// Lets go of the kept copies (the window is hidden or minimised).
@@ -413,6 +459,31 @@ mod tests {
             r.end();
             assert!(apart(&got, &again) <= 1, "moved: {}", apart(&got, &again));
         }
+
+        // A part kept and drawn again elsewhere: the same picture, and nothing left where it was made.
+        drawwith::set_choice(crate::settings::DrawWith::Cpu);
+        let (here, there) = (Rect::new(20.0, 16.0, 60.0, 40.0), Rect::new(150.0, 90.0, 60.0, 40.0));
+        let part = |r: &mut Renderer, at: Rect| {
+            r.fill_rect(at, Color::hex(0x10c010));
+            r.fill_rect(at.inset(12.0, 9.0), Color::hex(0xc01010));
+        };
+        assert!(r.begin());
+        r.clear(Color::hex(0x804020));
+        assert!(!r.kept(3, "part", there));
+        r.push_clip(here.inset(5.0, 5.0));
+        r.keep(3, "part", here, |r| part(r, here));
+        r.pop_clip();
+        assert!(!r.kept(3, "part", there), "cut off: not kept");
+        r.keep(3, "part", here, |r| part(r, here));
+        assert!(r.kept(3, "part", there) && !r.kept(3, "other", there));
+        let kept = shot(&mut r);
+        r.end();
+        assert!(r.begin());
+        r.clear(Color::hex(0x804020));
+        part(&mut r, there);
+        let drawn = shot(&mut r);
+        r.end();
+        assert!(apart(&kept, &drawn) <= 1, "kept: {}", apart(&kept, &drawn));
 
         // And zoomed, inside clips pushed before the zoom (the skin editor's small pictures).
         let half = |v: Rect| Rect::new((v.x - 6.0) * 2.0, (v.y - 4.0) * 2.0, v.w * 2.0, v.h * 2.0);
