@@ -1359,7 +1359,7 @@ fn fitted_width(w: u32, h: u32) -> u32 {
 
 /// A blur of `radius` pixels of the sharp wallpaper (`full` wide), for the picture as read (`read`
 /// wide): as much, in that picture's pixels (at least 1 when there is any blur).
-fn blur_at(radius: u32, read: u32, full: u32) -> usize {
+pub(crate) fn blur_at(radius: u32, read: u32, full: u32) -> usize {
     if radius == 0 {
         return 0;
     }

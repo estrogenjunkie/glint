@@ -266,17 +266,6 @@ pub fn group_box(r: &mut Renderer, theme: &Theme, rect: Rect) {
     }
 }
 
-/// A group box's title colour: 2000's black, XP's blue (Silver's dark grey), 7's dark blue.
-pub fn group_title(theme: &Theme) -> Color {
-    match theme.era {
-        Era::Xp if silver(theme) => c(0x3f3d3d),
-        Era::Xp if royale(theme) => c(0x1a4aa6),
-        Era::Xp => c(0x0046d5),
-        Era::Win7 => c(0x1e395b),
-        _ => theme.text,
-    }
-}
-
 /// Which arrow button of a scroll bar is held down (or which way a held track pages).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Held {

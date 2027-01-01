@@ -7,7 +7,7 @@
 //! - It is as see-through as a folder: the skin's wallpaper and waves show behind it just as they do
 //!   behind the file list (`paint_ground`).
 //! - "Option style" says whether a few short choices stand side by side or in a drop-down
-//!   (kit/options.rs, shared with the Skins window).
+//!   (kit/options.rs, shared with the skin editor).
 //! - The skins that look like an old Windows have that Windows' group boxes, ticks and round buttons
 //!   instead of cards and switches.
 //! - Too narrow for the list, only the pages' pictures show, and the search box is over the page.
@@ -502,7 +502,7 @@ pub struct SettingsWindow {
     /// otherwise reach the menu and close it again).
     act_on_char: Option<(usize, Part)>,
     /// The skins for the Skin drop-down (id, name, its line about itself), as of the library's
-    /// generation (skin.rs): a skin added or renamed in the Skins window shows at once.
+    /// generation (skin.rs): a skin added or renamed in the skin editor shows at once.
     skins: Vec<(String, String, String)>,
     skins_generation: u64,
     /// The skin in use has no light or dark other half, so "Light or dark" is greyed.
@@ -1019,14 +1019,14 @@ impl SettingsWindow {
     }
 
     /// The main window drew the wallpaper picture `picture` (0: none) and the waves `drift` seconds in:
-    /// this one draws them too when they moved on (an animated picture's next frame).
-    pub fn behind_changed(&mut self, picture: u64, drift: f32) {
+    /// this one draws them too when they moved on (an animated picture's next frame). Whether it's shown.
+    pub fn behind_changed(&mut self, picture: u64, drift: f32) -> bool {
         let shown = self.is_shown();
-        crate::render::set_wallpaper_twice(shown);
         if shown && self.drawn_behind != (picture, drift) {
             self.drawn_behind = (picture, drift);
             self.invalidate();
         }
+        shown
     }
 
     /// Whether it's on screen (a tab may be behind a folder's).
@@ -2611,7 +2611,7 @@ impl SettingsWindow {
                 }
                 self.layout_dirty = true;
             }
-            // The Skins window (skinwin.rs), a window of its own.
+            // The skin editor (skinwin.rs), a window of its own.
             Act::SkinEditor => return vec![Ask::Command(Command::OpenSkinEditor)],
             // Look for a new version now (the main window does it; the row says how it went).
             Act::Update => {
@@ -3003,7 +3003,6 @@ impl SettingsWindow {
 
 impl Drop for SettingsWindow {
     fn drop(&mut self) {
-        crate::render::set_wallpaper_twice(false);
         let brush = EDIT_COLORS.with(|c| c.replace((0, 0, 0))).2;
         if brush != 0 {
             // SAFETY: the brush is ours, and the text box that used it is gone with the window.

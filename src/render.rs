@@ -344,7 +344,7 @@ thread_local! {
     static WALLPAPER_TWICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether a second window (Settings) draws the wallpaper too: then a new picture (an animated GIF's
+/// Whether a second window (Settings, the skin editor) draws the wallpaper too: then a new picture (an animated GIF's
 /// next frame) keeps its pixels until both have their copy, instead of being read back for the second.
 pub fn set_wallpaper_twice(on: bool) {
     WALLPAPER_TWICE.with(|t| t.set(on));
@@ -401,12 +401,15 @@ pub struct Renderer {
     /// title font): what is shown.
     middles: HashMap<(String, i32, u32, u16, bool), String>,
     dpi: f32,
+    /// How much bigger or smaller everything is drawn just now (`set_zoomed`; 1 otherwise).
+    zoom: f32,
     /// Reused buffer for converting text to UTF-16, so drawing text doesn't allocate.
     wide: Vec<u16>,
-    /// See `set_origin`.
+    /// See `set_origin`; in DIPs as drawn just now (zoomed).
     origin: Point,
-    /// The clips pushed and not popped yet, outermost first.
-    clips: Vec<(D2D_RECT_F, D2D1_ANTIALIAS_MODE)>,
+    /// The clips pushed and not popped yet, outermost first, with the origin and zoom each was
+    /// pushed in.
+    clips: Vec<(D2D_RECT_F, D2D1_ANTIALIAS_MODE, (Point, f32))>,
     /// What the processor keeps of what lies behind the parts (software.rs `backdrop`).
     backdrops: Vec<software::Backdrop>,
     /// What the processor needs for round corners, kept (software.rs).
@@ -512,6 +515,7 @@ impl Renderer {
             widths: HashMap::new(),
             middles: HashMap::new(),
             dpi: dpi as f32,
+            zoom: 1.0,
             wide: Vec::with_capacity(256),
             origin: Point::default(),
             clips: Vec::new(),
@@ -623,9 +627,9 @@ impl Renderer {
         self.font_generation
     }
 
-    /// DIPs to pixels (1.0 at 96 DPI).
+    /// DIPs to pixels (1.0 at 96 DPI; while drawing zoomed, the zoomed DIPs).
     pub fn scale(&self) -> f32 {
-        self.dpi / 96.0
+        self.dpi / 96.0 * self.zoom
     }
 
     /// The window moved to a screen with another DPI.
@@ -717,6 +721,7 @@ impl Renderer {
         if fresh && self.create_target().is_err() {
             return false;
         }
+        self.zoom = 1.0;
         let Some(t) = &self.target else { return false };
         // (A new target's first frame makes all its copies: not a fair time.)
         self.frame_start = (!fresh && drawwith::automatic()).then(Instant::now);
@@ -904,10 +909,17 @@ impl Renderer {
     /// Moves everything drawn from now on by (`x`, `y`) DIPs, until the next call or frame (a
     /// window drawing its parts inside a frame of its own: frame.rs `paint_classic_border`).
     pub fn set_origin(&mut self, x: f32, y: f32) {
-        self.origin = Point::new(x, y);
+        self.set_zoomed(x, y, 1.0);
+    }
+
+    /// As `set_origin`, and everything `zoom` times as big from there (the skin editor's small
+    /// pictures of Glint, drawn as the window itself is). Until the next `set_origin` or frame.
+    pub fn set_zoomed(&mut self, x: f32, y: f32, zoom: f32) {
+        self.zoom = zoom.max(0.01);
+        self.origin = Point::new(x / self.zoom, y / self.zoom);
         if let Some(t) = self.target.as_ref().filter(|_| self.in_frame) {
             // SAFETY: a plain setter on a live render target.
-            unsafe { t.rt.SetTransform(&windows_numerics::Matrix3x2::translation(x, y)) };
+            unsafe { t.rt.SetTransform(&software::world(self.origin, self.zoom)) };
         }
     }
 
@@ -918,7 +930,18 @@ impl Renderer {
     }
 
     fn snapped(&self, r: Rect) -> D2D_RECT_F {
-        D2D_RECT_F { left: self.snap(r.x), top: self.snap(r.y), right: self.snap(r.right()), bottom: self.snap(r.bottom()) }
+        let mut s = D2D_RECT_F { left: self.snap(r.x), top: self.snap(r.y), right: self.snap(r.right()), bottom: self.snap(r.bottom()) };
+        if self.zoom < 1.0 {
+            // (A thin line made smaller stays a pixel wide rather than going away.)
+            let pixel = 1.0 / self.scale();
+            if r.w > 0.0 {
+                s.right = s.right.max(s.left + pixel);
+            }
+            if r.h > 0.0 {
+                s.bottom = s.bottom.max(s.top + pixel);
+            }
+        }
+        s
     }
 
     /// Sets the one brush to `color` and returns the target (None outside a frame).
@@ -2059,7 +2082,7 @@ impl Renderer {
         let src = src.map(|s| D2D_RECT_F { left: s.x, top: s.y, right: s.right(), bottom: s.bottom() });
         let src_ptr = src.as_ref().map(|s| s as *const D2D_RECT_F);
         let pixels_wide = src.map_or(pic.width() as f32, |s| s.right - s.left);
-        let mode = interpolation(t.pictures.software, pixels_wide / ((rect.right - rect.left) * self.dpi / 96.0).max(1.0));
+        let mode = interpolation(t.pictures.software, pixels_wide / ((rect.right - rect.left) * self.dpi / 96.0 * self.zoom).max(1.0));
         // SAFETY: the bitmap belongs to this target; the rectangles live across the calls.
         unsafe {
             match (&t.pictures.dc, smooth) {
@@ -2088,7 +2111,7 @@ impl Renderer {
         // The picture as a brush filling the round box: smooth edges, and no layer for each picture.
         let m = windows_numerics::Matrix3x2 { M11: (rect.right - rect.left) / pic.width() as f32, M12: 0.0, M21: 0.0, M22: (rect.bottom - rect.top) / pic.height() as f32, M31: rect.left, M32: rect.top };
         let round = D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius };
-        let smooth = interpolation(t.pictures.software, pic.width() as f32 / ((rect.right - rect.left) * self.dpi / 96.0).max(1.0));
+        let smooth = interpolation(t.pictures.software, pic.width() as f32 / ((rect.right - rect.left) * self.dpi / 96.0 * self.zoom).max(1.0));
         let brush = match &t.pictures.dc {
             Some(dc) => {
                 let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: smooth };
@@ -2579,7 +2602,7 @@ fn pick_font_family(dwrite: &IDWriteFactory) -> &'static str {
     FONT_FAMILIES.iter().find(|name| family_in(&collection, name)).copied().unwrap_or(FONT_FAMILIES[1])
 }
 
-/// Every font family installed, by its English name (or its first), A to Z: the Skins window's
+/// Every font family installed, by its English name (or its first), A to Z: the skin editor's
 /// font drop-down.
 pub fn system_fonts() -> Vec<String> {
     // SAFETY: DirectWrite's shared factory and its system collection; every out-pointer is valid,

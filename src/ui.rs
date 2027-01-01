@@ -405,7 +405,7 @@ pub enum Command {
     /// Open Settings at this page with the keyboard on the row with this title (found with the
     /// command box).
     OpenSetting(usize, String),
-    /// Open the Skins window (Settings > Appearance > EDIT SKINS…), or bring it to the front.
+    /// Open the skin editor (Settings > Appearance > EDIT SKINS…), or bring it to the front.
     /// Handled by the window.
     OpenSkinEditor,
     /// Close the Settings window (the × on its tab, when it opens as a tab).
@@ -481,7 +481,7 @@ pub struct MenuItem {
     pub bold: bool,
     /// A slider instead of a choice (VIEW's Size), in menus Glint draws itself (droplist.rs).
     pub slider: Option<MenuSlider>,
-    /// Drawn in this font instead of the skin's (the Skins window's font list shows each font in
+    /// Drawn in this font instead of the skin's (the skin editor's font list shows each font in
     /// itself), in menus Glint draws itself (droplist.rs).
     pub font: Option<String>,
     /// Returned in `menu_pick` when the item is right-clicked (0: a right-click picks it as a click

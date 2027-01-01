@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Direct2D::{
 
 use super::drawpolicy::Device;
 use super::Renderer;
-use crate::ui::Rect;
+use crate::ui::{Point, Rect};
 
 /// A rectangle in whole screen pixels: left, top, right, bottom.
 type Pixels = [u32; 4];
@@ -70,6 +70,11 @@ fn corner_squares(r: Rect, radius: f32, scale: f32, size: (u32, u32)) -> Option<
 
 fn overlap(a: Pixels, b: Pixels) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+/// What moves and zooms everything drawn: from `origin` (in zoomed DIPs), `zoom` times as big.
+pub(super) fn world(origin: Point, zoom: f32) -> windows_numerics::Matrix3x2 {
+    windows_numerics::Matrix3x2 { M11: zoom, M12: 0.0, M21: 0.0, M22: zoom, M31: origin.x * zoom, M32: origin.y * zoom }
 }
 
 impl Renderer {
@@ -134,8 +139,11 @@ impl Renderer {
         let size = unsafe { t.rt.GetPixelSize() };
         let s = self.scale();
         let mut r = self.snapped(area);
-        for (c, _) in &self.clips {
-            r = D2D_RECT_F { left: r.left.max(c.left), top: r.top.max(c.top), right: r.right.min(c.right), bottom: r.bottom.min(c.bottom) };
+        for (c, _, (from, zoom)) in &self.clips {
+            // (In the origin and zoom in use.)
+            let (k, o) = (zoom / self.zoom, self.origin);
+            let (x, y) = (|v: f32| (v + from.x) * k - o.x, |v: f32| (v + from.y) * k - o.y);
+            r = D2D_RECT_F { left: r.left.max(x(c.left)), top: r.top.max(y(c.top)), right: r.right.min(x(c.right)), bottom: r.bottom.min(y(c.bottom)) };
         }
         let (px, o) = (|v: f32, most: u32| ((v * s).round().max(0.0) as u32).min(most), self.origin);
         let at = [px(r.left + o.x, size.width), px(r.top + o.y, size.height), px(r.right + o.x, size.width), px(r.bottom + o.y, size.height)];
@@ -177,9 +185,11 @@ impl Renderer {
                 let from = D2D_RECT_U { left: at[0], top: at[1], right: at[2], bottom: at[3] };
                 bmp.CopyFromRenderTarget(Some(&D2D_POINT_2U { x: 0, y: 0 }), &t.rt, Some(&from)).is_ok()
             });
-            for (rect, mode) in &self.clips {
+            for (rect, mode, (origin, zoom)) in &self.clips {
+                t.rt.SetTransform(&world(*origin, *zoom));
                 t.rt.PushAxisAlignedClip(rect, *mode);
             }
+            t.rt.SetTransform(&world(self.origin, self.zoom));
             done
         }
     }
@@ -205,7 +215,8 @@ impl Renderer {
             // SAFETY: a brush of a bitmap of this target; the structs live across the calls.
             let brush = unsafe {
                 let brush = self.target.as_ref()?.rt.CreateBitmapBrush(&bmp, Some(&props), None).ok()?;
-                brush.SetTransform(&windows_numerics::Matrix3x2::translation(square.left, square.top));
+                // (Its pixels are the target's, whatever the zoom.)
+                brush.SetTransform(&windows_numerics::Matrix3x2 { M11: 1.0 / self.zoom, M12: 0.0, M21: 0.0, M22: 1.0 / self.zoom, M31: square.left, M32: square.top });
                 brush
             };
             saved.push((bmp, brush));
@@ -271,7 +282,7 @@ impl Renderer {
         if let Some(t) = self.target.as_ref().filter(|_| self.in_frame) {
             // SAFETY: balanced by pop_clip (and `end` pops any left over).
             unsafe { t.rt.PushAxisAlignedClip(&rect, mode) };
-            self.clips.push((rect, mode));
+            self.clips.push((rect, mode, (self.origin, self.zoom)));
         }
     }
 }
@@ -401,6 +412,34 @@ mod tests {
             let again = shot(&mut r);
             r.end();
             assert!(apart(&got, &again) <= 1, "moved: {}", apart(&got, &again));
+        }
+
+        // And zoomed, inside clips pushed before the zoom (the skin editor's small pictures).
+        let half = |v: Rect| Rect::new((v.x - 6.0) * 2.0, (v.y - 4.0) * 2.0, v.w * 2.0, v.h * 2.0);
+        for frame in 0..3 {
+            assert!(r.begin());
+            r.clear(Color::hex(0x804020));
+            r.push_clip(Rect::new(10.0, 8.0, 300.0, 190.0));
+            r.set_zoomed(6.0, 4.0, 0.5);
+            r.push_round_clip(half(area), 48.0);
+            r.backdrop(half(area), || "zoomed".into(), |r| {
+                r.fill_rect(half(area), Color::hex(0x10c010));
+                true
+            });
+            r.pop_round_clip();
+            r.set_origin(0.0, 0.0);
+            r.fill_rect(Rect::new(0.0, 190.0, 320.0, 50.0), Color::hex(0x0000ff));
+            r.pop_clip();
+            let zoomed = shot(&mut r);
+            r.end();
+            let at = |x: usize, y: usize| [zoomed[(y * 320 + x) * 4], zoomed[(y * 320 + x) * 4 + 1], zoomed[(y * 320 + x) * 4 + 2]];
+            for (x, y) in [(20, 16), (299, 16), (10, 100), (100, 199), (9, 195)] {
+                assert_eq!(at(x, y), behind, "zoomed, frame {frame}: outside at {x},{y}");
+            }
+            for (x, y) in [(50, 18), (22, 40), (32, 28), (160, 100), (290, 100)] {
+                assert_eq!(at(x, y), panel, "zoomed, frame {frame}: inside at {x},{y}");
+            }
+            assert_eq!(at(160, 195), [0xff, 0, 0], "zoomed, frame {frame}: the clip from before the zoom still holds");
         }
         drawwith::set_choice(crate::settings::DrawWith::Gpu);
     }

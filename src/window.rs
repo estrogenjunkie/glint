@@ -216,9 +216,9 @@ enum Deferred {
     /// Something the Settings window asked for that runs its own message loop or moves it
     /// (settingswin::run_job).
     Settings(settingswin::Job),
-    /// Make the Skins window (or bring it to the front).
+    /// Make the skin editor (or bring it to the front).
     OpenSkins,
-    /// Something the Skins window asked for that runs its own message loop (skinwin::run_job).
+    /// Something the skin editor asked for that runs its own message loop (skinwin::run_job).
     Skins(skinwin::Job),
     /// Make the sort order's editor (or bring it to the front); window/sorting.rs.
     OpenSort,
@@ -324,7 +324,7 @@ pub struct Window {
     settings_area: Rect,
     /// Where the skin's wallpaper goes (None: just behind the list; `layout`), for Settings' tab too.
     picture_area: Option<Rect>,
-    /// The Skins window, while it's open (skinwin.rs).
+    /// The skin editor, while it's open (skinwin.rs).
     skin_win: Option<SkinWindow>,
     /// The custom sort order's editor, while it's open (sortwin.rs, window/sorting.rs).
     sort_win: Option<crate::sortwin::SortWindow>,
@@ -915,7 +915,7 @@ fn run_deferred(hwnd: HWND, ptr: *mut Window) {
                 Deferred::OpenSort => sorting::open_sort(hwnd, ptr),
                 Deferred::Sort(job) => sorting::run_sort_job(hwnd, ptr, job),
                 Deferred::Skins(job) => {
-                    // SAFETY: as above, a short borrow to read where the Skins window is.
+                    // SAFETY: as above, a short borrow to read where the skin editor is.
                     let Some((swin, scale)) = (unsafe { (*ptr).skin_win.as_ref().map(|s| (s.hwnd(), s.scale())) }) else { continue };
                     let done = skinwin::run_job(swin, scale, job, show_menu);
                     if done != skinwin::JobDone::Nothing && still_alive(hwnd, ptr) {
@@ -1070,12 +1070,12 @@ fn open_settings(hwnd: HWND, ptr: *mut Window, page: Option<usize>) {
     }
 }
 
-/// Makes the Skins window, or brings it to the front if it's open (run outside message handling,
+/// Makes the skin editor, or brings it to the front if it's open (run outside message handling,
 /// like `open_settings`).
 fn open_skins(hwnd: HWND, ptr: *mut Window) {
     // SAFETY: as in open_settings.
     unsafe {
-        // The skins folder is listed again (in the background) whenever the Skins window opens, so
+        // The skins folder is listed again (in the background) whenever the skin editor opens, so
         // the names it gives new and renamed skins know every file there - also files put there by
         // hand while the folder wasn't watched yet.
         BUSY.with(|b| b.set(true));
@@ -1096,19 +1096,11 @@ fn open_skins(hwnd: HWND, ptr: *mut Window) {
             BUSY.with(|b| b.set(false));
             return;
         }
-        // The Skins window takes over from Settings and the sort editor (one docked window at a time;
-        // Settings as a tab isn't docked: it stays).
-        if let Some(s) = (*ptr).settings_win.as_ref().filter(|s| !s.is_tab()) {
-            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(s.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
-        }
-        if let Some(s) = (*ptr).sort_win.as_ref() {
-            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(s.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
-        }
         let theme = (*ptr).app.theme.clone();
-        let (popped, bounds) = ((*ptr).app.settings.skins_popped, (*ptr).app.settings.skins_bounds);
-        let Some(win) = skinwin::create(hwnd, &theme, popped, bounds) else {
+        let bounds = (*ptr).app.settings.skins_bounds;
+        let Some(win) = skinwin::create(hwnd, &theme, bounds) else {
             BUSY.with(|b| b.set(true));
-            (*ptr).app.say("Failed to open Skins. Try again.");
+            (*ptr).app.say("Failed to open the skin editor. Try again.");
             (*ptr).invalidate();
             BUSY.with(|b| b.set(false));
             return;
@@ -1117,13 +1109,13 @@ fn open_skins(hwnd: HWND, ptr: *mut Window) {
             return;
         }
         BUSY.with(|b| b.set(true));
+        (*ptr).deferred.push(Deferred::Skins(win.show()));
         (*ptr).skin_win = Some(win);
-        (*ptr).deferred.push(Deferred::Skins(skinwin::Job::Show));
         BUSY.with(|b| b.set(false));
     }
 }
 
-/// A message of the Skins window: handled by its state (skinwin.rs), which this window keeps,
+/// A message of the skin editor: handled by its state (skinwin.rs), which this window keeps,
 /// under the same guard as this window's own messages (see `settings_message`).
 pub fn skin_message(owner: HWND, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     if owner.is_invalid() {
@@ -2018,8 +2010,8 @@ impl Window {
             self.app.answer(false);
         }
         self.drop_pending_menu();
-        // The Settings window and the Skins window go too (they're owned by this one, which
-        // hides); the Skins window's last changes are saved as it goes.
+        // The Settings window and the skin editor go too (they're owned by this one, which
+        // hides); the skin editor's last changes are saved as it goes.
         if self.settings_win.is_some() {
             self.deferred.push(Deferred::Settings(settingswin::Job::Close));
         }
@@ -2334,7 +2326,7 @@ impl Window {
     /// After a message: if something worth remembering changed, save a moment later (SAVE_TIMER),
     /// so a burst of changes - dragging a column, clicking through folders - is one write.
     fn note_changes(&mut self) {
-        // A skin picked or changed (here, in the Settings window or the Skins window): follow it.
+        // A skin picked or changed (here, in the Settings window or the skin editor): follow it.
         self.sync_theme();
         // The Settings window shows a choice changed here (Ctrl+H, say).
         if let Some(s) = self.settings_win.as_mut() {
@@ -2404,7 +2396,7 @@ impl Window {
             let _ = KillTimer(Some(self.hwnd), SAVE_TIMER);
         }
         self.save_pending = false;
-        // Skin changes the Skins window hasn't saved yet go to the skin file worker now (main.rs
+        // Skin changes the skin editor hasn't saved yet go to the skin file worker now (main.rs
         // waits for it before the process ends).
         if let Some(s) = self.skin_win.as_mut() {
             s.save_now(&mut self.app);
@@ -2744,10 +2736,11 @@ impl Window {
             ));
         }
         ANIMATING.with(|a| a.set(more));
-        // Settings has the same wallpaper and waves behind it: it follows them.
-        if let Some(s) = self.settings_win.as_mut() {
-            s.behind_changed(self.renderer.wallpaper_drawn(), if self.app.theme.waves.mode == crate::theme::WaveMode::None { 0.0 } else { crate::skin::waves::drift() });
-        }
+        // Settings and the skin editor have the same wallpaper and waves behind them: they follow.
+        let behind = (self.renderer.wallpaper_drawn(), if self.app.theme.waves.mode == crate::theme::WaveMode::None { 0.0 } else { crate::skin::waves::drift() });
+        let settings = self.settings_win.as_mut().is_some_and(|s| s.behind_changed(behind.0, behind.1));
+        let skins = self.skin_win.as_mut().is_some_and(|s| s.behind_changed(behind.0, behind.1));
+        crate::render::set_wallpaper_twice(settings || skins);
         if let Some(left) = self.app.note_time_left() {
             // Paint once more when the note runs out (a one-off timer: no CPU while waiting).
             // SAFETY: a timer on our own window; setting it again just moves it.
@@ -3347,9 +3340,6 @@ impl Window {
                 // (Minimised keeps `maximized` as it was: that's how the window comes back.)
                 self.maximized = wparam.0 == SIZE_MAXIMIZED as usize;
                 self.remember_normal_rect();
-                if let Some(s) = self.skin_win.as_mut() {
-                    s.follow_owner();
-                }
                 self.follow_sort();
                 let (w, h) = (lo_word(lparam.0 as usize), hi_word(lparam.0 as usize));
                 self.renderer.resize(w, h);
@@ -3568,10 +3558,7 @@ impl Window {
             WM_MOVE => {
                 self.ring.close();
                 self.remember_normal_rect();
-                // The Skins window and the sort editor stay beside the main window.
-                if let Some(s) = self.skin_win.as_mut() {
-                    s.follow_owner();
-                }
+                // The sort editor stays beside the main window.
                 self.follow_sort();
                 None
             }
@@ -3965,7 +3952,7 @@ impl Window {
         self.settings_asks(asks);
     }
 
-    /// One of the skin Skins window's messages (see `skin_message`).
+    /// One of the skin editor's messages (see `skin_message`).
     fn skin_handle(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         let Window { skin_win, app, .. } = self;
         let s = skin_win.as_mut()?;
@@ -3984,7 +3971,7 @@ impl Window {
         result
     }
 
-    /// Skins imported after their Skins window closed are added (skinwin.rs).
+    /// Skins imported after their skin editor closed are added (skinwin.rs).
     fn take_left_imports(&mut self) {
         for said in skinwin::take_left_imports(&mut self.app) {
             self.app.say(said);
@@ -3992,7 +3979,7 @@ impl Window {
         }
     }
 
-    /// What a job for the Skins window brought back (a drop-down's pick, a colour, a file).
+    /// What a job for the skin editor brought back (a drop-down's pick, a colour, a file).
     fn skin_job_done(&mut self, done: skinwin::JobDone) {
         let Window { skin_win, app, .. } = self;
         let Some(s) = skin_win.as_mut() else { return };
@@ -4000,7 +3987,7 @@ impl Window {
         self.skin_asks(asks);
     }
 
-    /// Carries out what the Skins window asked for.
+    /// Carries out what the skin editor asked for.
     fn skin_asks(&mut self, asks: Vec<skinwin::Ask>) {
         for ask in asks {
             match ask {

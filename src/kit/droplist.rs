@@ -130,7 +130,9 @@ impl DropLook {
             muted: theme.menu_text.with_alpha(0.65),
             pick: theme.menu_selection,
             on_pick: theme.menu_selection_text,
-            pick_look: MenuPick::Accent,
+            // (Solid, as those skins were made, unless the skin says how.)
+            pick_look: if theme.parts.get(P::MenuPick).is_some() { look.pick_look } else { MenuPick::Accent },
+            tint: theme.menu_selection.with_alpha(theme.menu_selection.a * 0.35),
             ..look
         }
     }

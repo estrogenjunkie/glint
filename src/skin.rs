@@ -30,12 +30,12 @@
 //! - Whatever a skin leaves out comes from the base skin (`skins/base-dark.glint` for a dark skin,
 //!   `skins/base-light.glint` for a light one: AMD Radeon's values, not listed as skins), so a skin can be three lines. Colours that came later than those two skins follow an
 //!   older colour when left out ([`DERIVED`]), so a skin made before them looks as it always did.
-//!   A line Glint doesn't understand is skipped with a note (the Skins window shows them); nothing in
+//!   A line Glint doesn't understand is skipped with a note (the skin editor shows them); nothing in
 //!   a skin can stop Glint from starting.
 //!
 //! **Where skins are.** The built-in ones (Lilac, Lilac (Light) and Chrome) are compiled into glint.exe from `skins/*.glint`, in the same format. A person's
 //! own skins are `*.glint` files in the `skins` folder of the config folder (settings.rs), made by
-//! the Skins window (skinwin.rs), imported with its IMPORT… (which brings the skin's picture and its
+//! the skin editor (skinwin.rs), imported with its IMPORT… (which brings the skin's picture and its
 //! light or dark other half too, see `prepare_import`) or put there by hand. Newer looks (the
 //! Windows 2000, 98, XP and 7 skins) are such files, shared on their own rather than built in; the
 //! drawing they switch on (`era`, `icons` and the rest) is Glint's. Ids in settings.json:
@@ -370,6 +370,11 @@ const NUMBERS: &[(&str, f32, f32, bool)] = &[
     ("wallpaper-panels", 0.0, 100.0, false),
     ("scrollbar-width", 4.0, 18.0, false),
 ];
+
+/// The smallest and biggest the number `key` can be (font-size in points).
+pub fn number_range(key: &str) -> Option<(f32, f32)> {
+    NUMBERS.iter().find(|n| n.0 == key).map(|n| (n.1, n.2))
+}
 
 /// Other names people may write for a setting (CSS habits, the code's names).
 const ALIASES: &[(&str, &str)] = &[
@@ -1533,7 +1538,7 @@ fn wallpaper_path(v: &str, dir: Option<&Path>) -> String {
 }
 
 /// Where the skins' bare wallpaper names were found: the skin is read again at every change in the
-/// Skins window (each slider step), and looking on disk each time would make it stutter on a slow
+/// skin editor (each slider step), and looking on disk each time would make it stutter on a slow
 /// USB stick or network share. Forgotten when anything in the skins folder changes
 /// ([`Library::refresh`]).
 static WALLPAPERS_FOUND: Mutex<Option<HashMap<(String, Option<PathBuf>, PathBuf), String>>> = Mutex::new(None);
@@ -1610,7 +1615,7 @@ pub fn built_in_theme(id: &str) -> Theme {
 /// Every colour in [`COLOURS`], in that order, as the skin with `text` makes it (as `parse` does:
 /// names followed, what it leaves out from its base skin or from [`DERIVED`]). With each, what it
 /// is written as when that is another colour's name ("accent", "accent 16%"), else None. For the
-/// Skins window, which shows every colour, including those that follow another one.
+/// skin editor, which shows every colour, including those that follow another one.
 pub fn colours_of(text: &str) -> Vec<(Paint, Option<String>)> {
     let mut notes = Vec::new();
     let mut own: HashMap<String, (String, usize)> = HashMap::new();
@@ -1766,13 +1771,13 @@ fn base_name(name: &str) -> &str {
 }
 
 /// Every skin there is: the built-in ones, then the person's own (as last read from the folder,
-/// with the Skins window's changes that aren't on disk yet).
+/// with the skin editor's changes that aren't on disk yet).
 pub struct Library {
     entries: Vec<Entry>,
-    /// Bumped whenever the list or a skin's text changes (the Settings window and the Skins window
+    /// Bumped whenever the list or a skin's text changes (the Settings window and the skin editor
     /// lay themselves out again).
     pub generation: u64,
-    /// Edited, not handed to the file worker yet (the Skins window's save comes a moment later):
+    /// Edited, not handed to the file worker yet (the skin editor's save comes a moment later):
     /// their text in memory wins over a listing.
     dirty: HashSet<String>,
     /// File jobs asked for and finished. A listing read while one was waiting may be out of date: it
@@ -1787,7 +1792,7 @@ pub struct Library {
     watch: Option<Watch>,
     /// Hidden in the background: nothing is watched.
     paused: bool,
-    /// What the file worker said last, for the Skins window.
+    /// What the file worker said last, for the skin editor.
     said: Option<Result<String, String>>,
     /// The file name (lower case, without .glint) of every skin file the last listing saw - also
     /// those it left out (too big, too many): a new or renamed skin never takes one of their names.
@@ -1801,7 +1806,7 @@ static WRITTEN: Mutex<Vec<Result<String, String>>> = Mutex::new(Vec::new());
 /// to move its skin away from (`take_written`), with the skin's own file when it was a rename.
 static REFUSED: Mutex<Vec<(PathBuf, Option<PathBuf>)>> = Mutex::new(Vec::new());
 /// Skin files the worker couldn't write (read-only, a full disk): their skins keep the
-/// Skins window's text as not saved, so a listing of the folder doesn't put the old file's text back.
+/// skin editor's text as not saved, so a listing of the folder doesn't put the old file's text back.
 static UNWRITTEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// Every such file, lower case, for as long as Glint runs: a later save to one is refused too, until
 /// Glint itself makes or renames a file there.
@@ -1882,7 +1887,7 @@ impl Library {
         self.take_own(own);
     }
 
-    /// The person's own skins from a listing, keeping what the Skins window changed but hasn't saved.
+    /// The person's own skins from a listing, keeping what the skin editor changed but hasn't saved.
     fn take_own(&mut self, listed: Vec<Entry>) {
         let mut own: Vec<Entry> = listed.into_iter().filter(|e| !self.dirty.contains(&e.id)).collect();
         for e in self.entries.iter().filter(|e| !e.built_in() && self.dirty.contains(&e.id)) {
@@ -1928,7 +1933,7 @@ impl Library {
         }
     }
 
-    /// The notes about skin `id`'s text (for the Skins window). Read as [`Library::theme`] reads it,
+    /// The notes about skin `id`'s text (for the skin editor). Read as [`Library::theme`] reads it,
     /// so a wallpaper next to the skin's file is found.
     pub fn notes(&self, id: &str) -> Vec<Note> {
         self.find(id).map(|e| parse_in(&e.text, &e.name, e.file.as_deref().and_then(Path::parent)).notes).unwrap_or_default()
@@ -2016,7 +2021,7 @@ impl Library {
         self.generation += 1;
     }
 
-    /// Whether the Skins window has changes to this skin that aren't saved yet.
+    /// Whether the skin editor has changes to this skin that aren't saved yet.
     pub fn unsaved(&self, id: &str) -> bool {
         self.dirty.contains(id)
     }
@@ -2029,7 +2034,7 @@ impl Library {
         self.queue(FileJob::Write { file, text: e.text.clone(), name: e.name.clone(), new: false });
     }
 
-    /// Saves everything not saved yet (the Skins window closing).
+    /// Saves everything not saved yet (the skin editor closing).
     pub fn save_all(&mut self) {
         for id in self.dirty.clone() {
             self.save(&id);
@@ -2046,7 +2051,7 @@ impl Library {
         let new_id = id_in(pack_of(id), &file_stem(new_name));
         let old_file = self.entries[at].file.clone()?;
         if !self.free_for(at, new_name) {
-            return None; // the Skins window picks free names, and says so
+            return None; // the skin editor picks free names, and says so
         }
         // (In the folder it's in: a skin in a folder of its own stays next to its pictures.)
         let new_file = old_file.with_file_name(format!("{}.{EXTENSION}", file_stem(new_name)));
@@ -2268,7 +2273,7 @@ impl Library {
         self.refresh();
     }
 
-    /// What the file worker said last ("Saved My skin", or a problem), once.
+    /// What the file worker said last ("Saved My skin.", or a problem), once.
     pub fn take_said(&mut self) -> Option<Result<String, String>> {
         self.said.take()
     }
@@ -2329,7 +2334,7 @@ impl Library {
 
     /// Takes in what the file worker finished (WM_APP_SKINS, EVENT_WRITTEN): problems to tell, and
     /// skins that moved to a new name (old id, new id) because the file their name needed turned out
-    /// to be another one's. The last thing the worker said is kept for the Skins window (`take_said`).
+    /// to be another one's. The last thing the worker said is kept for the skin editor (`take_said`).
     pub fn take_written(&mut self) -> (Vec<String>, Vec<(String, String)>) {
         let refused: Vec<(PathBuf, Option<PathBuf>)> = std::mem::take(&mut *REFUSED.lock().unwrap_or_else(PoisonError::into_inner));
         let moved = refused.iter().flat_map(|(file, from)| self.move_off(file, from.as_deref())).collect();
@@ -2986,7 +2991,7 @@ fn run_job(job: FileJob) -> Result<String, String> {
             }
             write_atomic(&file, &text).map_err(|e| unwritten(&file, format!("Failed to save the skin \u{201c}{name}\u{201d}: {e}")))?;
             ours_now(&file);
-            Ok(format!("Saved {name}"))
+            Ok(format!("Saved {name}."))
         }
         FileJob::Export { file, text, name } => {
             write_atomic(&file, &text).map(|()| format!("Exported {name}")).map_err(|e| format!("Failed to export \u{201c}{name}\u{201d}: {e}"))
@@ -3010,7 +3015,7 @@ fn run_job(job: FileJob) -> Result<String, String> {
             }
             write_atomic(&to, &text).map_err(|e| unwritten(&to, format!("Failed to save the skin \u{201c}{name}\u{201d}: {e}")))?;
             ours_now(&to);
-            Ok(format!("Saved {name}"))
+            Ok(format!("Saved {name}."))
         }
         FileJob::Delete { file, name } => {
             if !file.exists() {

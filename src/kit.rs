@@ -1,5 +1,5 @@
 //! A small kit of controls drawn by Glint, for Glint's own windows: the Settings window, the skin
-//! Skins window, the sort order editor, the update window and the question box. Everything is in the
+//! skin editor, the sort order editor, the update window and the question box. Everything is in the
 //! skin's look (theme.rs): buttons have the shape of SORT and VIEW (in AMD Radeon slanted on a
 //! side with another button beside it and straight on a side with nothing beside it, square in
 //! NVIDIA, or rounded), switches and checkboxes are straight (or rounded), and there is one accent
@@ -696,18 +696,6 @@ pub fn group(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str) {
         r.pop_clip();
     }
     r.text(text, Rect::new(x, top - 10.0, w + 2.0, 20.0), &style);
-}
-
-/// A small heading above a card ("Starting", "Layout"), in the colour of the sidebar's headings
-/// when the sidebar is in panels.
-pub fn heading(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str) {
-    if theme.era.old() {
-        let style = TextStyle::new(crate::retro::retroctl::group_title(theme)).size(12.0);
-        let style = if theme.era == crate::theme::Era::Win7 { style } else { style.bold() };
-        return r.text(text, rect, &style);
-    }
-    let color = if panels(theme) { theme.panel_header_text } else { theme.text };
-    r.text(text, rect, &TextStyle::new(color).size(size::HEADING_FONT).semibold());
 }
 
 /// One page in a window's page list, its name starting `inset` in: the chosen one is marked like a

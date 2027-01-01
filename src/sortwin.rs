@@ -29,7 +29,7 @@
 //!   it shows the result.
 //!
 //! Every change is used a moment after typing stops (APPLY_TIMER): every open tab, and
-//! settings.json ("SortRecipe"). Like the Skins window, its state lives in the main window's
+//! settings.json ("SortRecipe"). Like the skin editor, its state lives in the main window's
 //! state and its messages go through the main window's guard; menus, showing and closing come back
 //! as a [`Job`].
 

@@ -3,8 +3,7 @@
 //! menus. Each starts at how Glint looked before it existed, so a skin that doesn't set it looks
 //! the same.
 //!
-//! [`SPECS`] is the one list: skin.rs reads them with it, the skin's text editor offers and explains
-//! them with it, and the Skins window shows a row for each.
+//! [`SPECS`] is the one list: skin.rs reads them with it, and the skin editor has a row for each.
 
 use std::collections::HashMap;
 
@@ -13,12 +12,11 @@ use crate::skin::Note;
 /// What a part's setting can be.
 #[derive(Clone, Copy, Debug)]
 pub enum Kind {
-    /// A number from `min` to `max`, `standard` when not set; the Skins window offers `offer`.
+    /// A number from `min` to `max`, `standard` when not set.
     /// `auto`: not set means "as the skin's other settings say" (Auto), not `standard`.
-    Num { min: f32, max: f32, standard: f32, offer: &'static [f32], auto: bool },
-    /// One of these words (the first of each pair, what the skin writes; the second, its title in
-    /// the Skins window); the `standard`th when not set.
-    Words { words: &'static [(&'static str, &'static str)], standard: usize },
+    Num { min: f32, max: f32, standard: f32, auto: bool },
+    /// One of these words; the `standard`th when not set.
+    Words { words: &'static [&'static str], standard: usize },
     /// True or false.
     Flag { standard: bool },
 }
@@ -27,7 +25,7 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug)]
 pub struct Spec {
     pub key: &'static str,
-    /// What it does, for the skin's text editor.
+    /// What it does, in words.
     pub about: &'static str,
     pub kind: Kind,
 }
@@ -99,7 +97,7 @@ pub enum P {
 /// How many there are.
 pub const COUNT: usize = P::SeeStatus as usize + 1;
 
-/// Every setting, in [`SPECS`]' order (the Skins window's rows look them up by place).
+/// Every setting, in [`SPECS`]' order (the skin editor's rows look them up by place).
 pub const ALL: [P; COUNT] = [
     P::TitleH,
     P::ToolbarH,
@@ -160,87 +158,83 @@ pub const ALL: [P; COUNT] = [
     P::SeeStatus,
 ];
 
-const fn num(key: &'static str, about: &'static str, min: f32, max: f32, standard: f32, offer: &'static [f32]) -> Spec {
-    Spec { key, about, kind: Kind::Num { min, max, standard, offer, auto: false } }
+const fn num(key: &'static str, about: &'static str, min: f32, max: f32, standard: f32) -> Spec {
+    Spec { key, about, kind: Kind::Num { min, max, standard, auto: false } }
 }
-const fn auto(key: &'static str, about: &'static str, min: f32, max: f32, offer: &'static [f32]) -> Spec {
-    Spec { key, about, kind: Kind::Num { min, max, standard: 0.0, offer, auto: true } }
+const fn auto(key: &'static str, about: &'static str, min: f32, max: f32) -> Spec {
+    Spec { key, about, kind: Kind::Num { min, max, standard: 0.0, auto: true } }
 }
-const fn words(key: &'static str, about: &'static str, words: &'static [(&'static str, &'static str)]) -> Spec {
+const fn words(key: &'static str, about: &'static str, words: &'static [&'static str]) -> Spec {
     Spec { key, about, kind: Kind::Words { words, standard: 0 } }
 }
 const fn flag(key: &'static str, about: &'static str, standard: bool) -> Spec {
     Spec { key, about, kind: Kind::Flag { standard } }
 }
 
-const CORNER_OFFER: &[f32] = &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 16.0];
-const TEXT_OFFER: &[f32] = &[-2.0, -1.0, 0.0, 1.0, 2.0, 3.0];
-const ICON_OFFER: &[f32] = &[16.0, 20.0, 24.0];
 /// When a scroll bar shows (`scrollbar-show`, `sidebar-scrollbar-show`).
-const SHOW_WORDS: &[(&str, &str)] = &[("always", "Always"), ("using", "While you use them"), ("never", "Never")];
-const SEE_OFFER: &[f32] = &[0.0, 10.0, 25.0, 40.0, 50.0, 60.0, 75.0, 90.0, 100.0];
+const SHOW_WORDS: &[&str] = &["always", "using", "never"];
 
 /// Every setting, in [`P`]'s order.
 pub const SPECS: [Spec; COUNT] = [
-    num("title-bar-height", "how tall the title bar (logo, tabs) is, 28 to 64", 28.0, 64.0, 40.0, &[32.0, 34.0, 36.0, 38.0, 40.0, 44.0, 48.0, 52.0]),
-    num("toolbar-height", "how tall the toolbar (back, the path, SORT) is, 34 to 64", 34.0, 64.0, 44.0, &[34.0, 36.0, 38.0, 40.0, 44.0, 48.0, 52.0]),
-    num("status-bar-height", "how tall the status bar is, 18 to 36", 18.0, 36.0, 24.0, &[18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 32.0]),
-    num("column-titles-height", "how tall the file list's column titles are, 20 to 48", 20.0, 48.0, 32.0, &[22.0, 24.0, 26.0, 28.0, 30.0, 32.0, 36.0, 40.0]),
-    auto("panel-gap", "the space between the sidebar, the file list and the panels, 0 to 16 (6 if not set)", 0.0, 16.0, &[0.0, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0]),
-    num("sidebar-width", "how wide the sidebar is, 140 to 400", 140.0, 400.0, 210.0, &[160.0, 180.0, 200.0, 210.0, 240.0, 260.0, 280.0, 320.0]),
-    words("selection-look", "how a selected row looks: band (straight across), rounded, or outline", &[("band", "Straight band"), ("rounded", "Rounded"), ("outline", "Outline")]),
-    words("selection-line", "where a selected row's line is: left, right or under", &[("left", "Left"), ("right", "Right"), ("under", "Underneath")]),
+    num("title-bar-height", "how tall the title bar (logo, tabs) is, 28 to 64", 28.0, 64.0, 40.0),
+    num("toolbar-height", "how tall the toolbar (back, the path, SORT) is, 34 to 64", 34.0, 64.0, 44.0),
+    num("status-bar-height", "how tall the status bar is, 18 to 36", 18.0, 36.0, 24.0),
+    num("column-titles-height", "how tall the file list's column titles are, 20 to 48", 20.0, 48.0, 32.0),
+    auto("panel-gap", "the space between the sidebar, the file list and the panels, 0 to 16 (6 if not set)", 0.0, 16.0),
+    num("sidebar-width", "how wide the sidebar is, 140 to 400", 140.0, 400.0, 210.0),
+    words("selection-look", "how a selected row looks: band (straight across), rounded, or outline", &["band", "rounded", "outline"]),
+    words("selection-line", "where a selected row's line is: left, right or under", &["left", "right", "under"]),
     // (Off unless a skin turns it on: no line beside selected rows, menus or lists anywhere.)
     flag("selection-lines", "a coloured line beside selected rows (file list, sidebar, menus, lists): true or false (false if not set)", false),
-    words("hover-look", "how the row under the mouse looks: fill, outline or none", &[("fill", "Filled"), ("outline", "Outline"), ("none", "Nothing")]),
+    words("hover-look", "how the row under the mouse looks: fill, outline or none", &["fill", "outline", "none"]),
     flag("selection-bold", "a selected row's name in bold: true or false", false),
-    auto("button-radius", "the corners of SORT and VIEW, 0 to 16 (the shape's if not set)", 0.0, 16.0, CORNER_OFFER),
-    auto("box-radius", "the corners of the path box and the search bar, 0 to 16 (the shape's if not set)", 0.0, 16.0, CORNER_OFFER),
-    auto("row-radius", "the corners of selected rows and the row under the mouse, 0 to 16 (the shape's if not set)", 0.0, 16.0, CORNER_OFFER),
-    auto("panel-radius", "the corners of the sidebar, the file list and the details panel, 0 to 16 (the shape's if not set)", 0.0, 16.0, CORNER_OFFER),
-    num("tab-min-width", "how narrow a tab gets before they squeeze, 60 to 200", 60.0, 200.0, 96.0, &[60.0, 72.0, 84.0, 96.0, 120.0, 140.0]),
-    num("tab-max-width", "how wide a tab gets, 100 to 400", 100.0, 400.0, 220.0, &[120.0, 150.0, 180.0, 220.0, 260.0, 300.0, 360.0]),
-    auto("tab-gap", "the space between tabs, 0 to 16 (the tab style's if not set)", 0.0, 16.0, &[0.0, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0]),
-    words("tab-icon", "a tab's folder icon: fits (when the tab is wide enough) or never", &[("fits", "When there\u{2019}s room"), ("never", "Never")]),
-    words("tab-close", "a tab's \u{d7}: fits (when the tab is wide enough), hover (under the mouse) or never", &[("fits", "When there\u{2019}s room"), ("hover", "Under the mouse"), ("never", "Never")]),
+    auto("button-radius", "the corners of SORT and VIEW, 0 to 16 (the shape's if not set)", 0.0, 16.0),
+    auto("box-radius", "the corners of the path box and the search bar, 0 to 16 (the shape's if not set)", 0.0, 16.0),
+    auto("row-radius", "the corners of selected rows and the row under the mouse, 0 to 16 (the shape's if not set)", 0.0, 16.0),
+    auto("panel-radius", "the corners of the sidebar, the file list and the details panel, 0 to 16 (the shape's if not set)", 0.0, 16.0),
+    num("tab-min-width", "how narrow a tab gets before they squeeze, 60 to 200", 60.0, 200.0, 96.0),
+    num("tab-max-width", "how wide a tab gets, 100 to 400", 100.0, 400.0, 220.0),
+    auto("tab-gap", "the space between tabs, 0 to 16 (the tab style's if not set)", 0.0, 16.0),
+    words("tab-icon", "a tab's folder icon: fits (when the tab is wide enough) or never", &["fits", "never"]),
+    words("tab-close", "a tab's \u{d7}: fits (when the tab is wide enough), hover (under the mouse) or never", &["fits", "hover", "never"]),
     flag("tab-bold", "the current tab's name in bold: true or false", false),
-    num("tab-text-size", "the tabs' text, bigger or smaller than the rest, -2 to 4", -2.0, 4.0, 0.0, TEXT_OFFER),
-    num("sidebar-text-size", "the sidebar's text, bigger or smaller than the rest, -2 to 4", -2.0, 4.0, 0.0, TEXT_OFFER),
-    num("list-text-size", "the file list's text, bigger or smaller than the rest, -2 to 4", -2.0, 4.0, 0.0, TEXT_OFFER),
-    words("column-titles-weight", "how heavy the column titles are: regular, semibold or bold", &[("regular", "Regular"), ("semibold", "Semi-bold"), ("bold", "Bold")]),
+    num("tab-text-size", "the tabs' text, bigger or smaller than the rest, -2 to 4", -2.0, 4.0, 0.0),
+    num("sidebar-text-size", "the sidebar's text, bigger or smaller than the rest, -2 to 4", -2.0, 4.0, 0.0),
+    num("list-text-size", "the file list's text, bigger or smaller than the rest, -2 to 4", -2.0, 4.0, 0.0),
+    words("column-titles-weight", "how heavy the column titles are: regular, semibold or bold", &["regular", "semibold", "bold"]),
     flag("button-capitals", "SORT and VIEW in capitals: true or false", true),
     // (Icons unless a skin says otherwise: calmer, and each says what it is under the mouse.)
-    Spec { kind: Kind::Words { words: &[("words", "Words"), ("icons", "Icons"), ("both", "Icons and words")], standard: 1 }, ..words("toolbar-buttons", "SORT and VIEW show: words, icons or both (icons if not set)", &[]) },
-    words("path-separator", "the sign between the path's folders: chevron, slash or backslash", &[("chevron", "\u{203a}"), ("slash", "/"), ("backslash", "\\")]),
-    words("path-current", "how the path's last folder stands out: box, bold or plain", &[("box", "In a box"), ("bold", "Bold"), ("plain", "Plain")]),
-    words("filter-width", "does nothing any more: the search bar is the path box, as wide as that", &[("auto", "Automatic"), ("narrow", "Narrow"), ("normal", "Normal"), ("wide", "Wide")]),
-    num("sidebar-icon-size", "the sidebar's icons, 12 to 32", 12.0, 32.0, 16.0, ICON_OFFER),
-    num("sidebar-indent", "the space before the sidebar's icons, 4 to 40", 4.0, 40.0, 16.0, &[4.0, 8.0, 10.0, 12.0, 16.0, 20.0, 24.0, 28.0]),
-    num("sidebar-margin", "the space between the window's edge and the sidebar's rows, 0 to 16", 0.0, 16.0, 0.0, &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0]),
-    words("sidebar-icons", "the sidebar's icons: simple (one-colour lines) or windows (Windows' own); a skin with older icons keeps those", &[("simple", "Simple"), ("windows", "Windows\u{2019} own")]),
-    words("sidebar-headings", "the sidebar's headings (Quick access, This PC): shown, capitals or hidden", &[("shown", "Shown"), ("capitals", "CAPITALS"), ("hidden", "Hidden")]),
-    num("drive-bar-height", "how thick the drives' usage bars are, 1 to 10", 1.0, 10.0, 3.0, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0]),
-    words("drive-bars", "the drives' usage bars: always, full (only when nearly full) or never", &[("always", "Always"), ("full", "When nearly full"), ("never", "Never")]),
-    words("eject-button", "the eject button on USB drives and discs in the sidebar: always, hover (only under the mouse) or never", &[("always", "Always"), ("hover", "Hover"), ("never", "Never")]),
-    words("list-rows", "what's between the file list's rows: nothing, lines or stripes", &[("nothing", "Nothing"), ("lines", "Lines"), ("stripes", "Stripes")]),
+    Spec { kind: Kind::Words { words: &["words", "icons", "both"], standard: 1 }, ..words("toolbar-buttons", "SORT and VIEW show: words, icons or both (icons if not set)", &[]) },
+    words("path-separator", "the sign between the path's folders: chevron, slash or backslash", &["chevron", "slash", "backslash"]),
+    words("path-current", "how the path's last folder stands out: box, bold or plain", &["box", "bold", "plain"]),
+    words("filter-width", "does nothing any more: the search bar is the path box, as wide as that", &["auto", "narrow", "normal", "wide"]),
+    num("sidebar-icon-size", "the sidebar's icons, 12 to 32", 12.0, 32.0, 16.0),
+    num("sidebar-indent", "the space before the sidebar's icons, 4 to 40", 4.0, 40.0, 16.0),
+    num("sidebar-margin", "the space between the window's edge and the sidebar's rows, 0 to 16", 0.0, 16.0, 0.0),
+    words("sidebar-icons", "the sidebar's icons: simple (one-colour lines) or windows (Windows' own); a skin with older icons keeps those", &["simple", "windows"]),
+    words("sidebar-headings", "the sidebar's headings (Quick access, This PC): shown, capitals or hidden", &["shown", "capitals", "hidden"]),
+    num("drive-bar-height", "how thick the drives' usage bars are, 1 to 10", 1.0, 10.0, 3.0),
+    words("drive-bars", "the drives' usage bars: always, full (only when nearly full) or never", &["always", "full", "never"]),
+    words("eject-button", "the eject button on USB drives and discs in the sidebar: always, hover (only under the mouse) or never", &["always", "hover", "never"]),
+    words("list-rows", "what's between the file list's rows: nothing, lines or stripes", &["nothing", "lines", "stripes"]),
     flag("column-lines", "lines between the file list's columns, down the rows: true or false", false),
-    num("list-icon-size", "the file list's icons at the small size, 12 to 32", 12.0, 32.0, 16.0, ICON_OFFER),
+    num("list-icon-size", "the file list's icons at the small size, 12 to 32", 12.0, 32.0, 16.0),
     flag("folders-bold", "folders' names in bold: true or false", false),
-    words("scrollbar-ends", "the scroll bars' ends: round or square", &[("round", "Round"), ("square", "Square")]),
+    words("scrollbar-ends", "the scroll bars' ends: round or square", &["round", "square"]),
     words("scrollbar-show", "when the file list's scroll bar shows: always, using (while the mouse is over it or you scroll) or never", SHOW_WORDS),
     words("sidebar-scrollbar-show", "when the sidebar's scroll bar shows: always, using or never (as scrollbar-show if not set)", SHOW_WORDS),
-    auto("scrollbar-gap", "the space beside the scroll bars, 0 to 8 (3 if not set)", 0.0, 8.0, &[0.0, 1.0, 2.0, 3.0, 4.0, 6.0]),
-    num("menu-row-height", "how tall a row of Glint's menus is, 18 to 40", 18.0, 40.0, 22.0, &[20.0, 22.0, 24.0, 26.0, 29.0, 32.0]),
-    words("menu-pick", "how a menu's picked row looks: tint, accent, or tint-line (a tint and a line)", &[("tint", "Light tint"), ("accent", "Accent colour"), ("tint-line", "Tint and line")]),
-    auto("menu-radius", "the corners of Glint's menus, 0 to 12 (the shape's if not set)", 0.0, 12.0, &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0]),
+    auto("scrollbar-gap", "the space beside the scroll bars, 0 to 8 (3 if not set)", 0.0, 8.0),
+    num("menu-row-height", "how tall a row of Glint's menus is, 18 to 40", 18.0, 40.0, 22.0),
+    words("menu-pick", "how a menu's picked row looks: tint, accent, or tint-line (a tint and a line)", &["tint", "accent", "tint-line"]),
+    auto("menu-radius", "the corners of Glint's menus, 0 to 12 (the shape's if not set)", 0.0, 12.0),
     flag("menu-shadow", "a shadow under Glint's menus: true or false", false),
-    words("menu-groups", "what's between a menu's groups: line or space", &[("line", "A line"), ("space", "A space")]),
-    auto("see-through-title-bar", "how see-through the title bar and tabs are over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0, SEE_OFFER),
-    auto("see-through-toolbar", "how see-through the toolbar is over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0, SEE_OFFER),
-    auto("see-through-sidebar", "how see-through the sidebar is over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0, SEE_OFFER),
-    auto("see-through-file-list", "how see-through the file list and its column titles are over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0, SEE_OFFER),
-    auto("see-through-details", "how see-through the details and preview panel is over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0, SEE_OFFER),
-    auto("see-through-status-bar", "how see-through the status bar is over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0, SEE_OFFER),
+    words("menu-groups", "what's between a menu's groups: line or space", &["line", "space"]),
+    auto("see-through-title-bar", "how see-through the title bar and tabs are over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
+    auto("see-through-toolbar", "how see-through the toolbar is over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
+    auto("see-through-sidebar", "how see-through the sidebar is over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
+    auto("see-through-file-list", "how see-through the file list and its column titles are over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
+    auto("see-through-details", "how see-through the details and preview panel is over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
+    auto("see-through-status-bar", "how see-through the status bar is over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
 ];
 
 /// The spec of setting `key`.
@@ -253,36 +247,6 @@ fn show(x: f32) -> String {
         format!("{x:.0}")
     } else {
         format!("{x}")
-    }
-}
-
-/// Whether `p` is true or false (a switch in the Skins window, not a drop-down).
-pub fn is_flag(p: P) -> bool {
-    matches!(SPECS[p as usize].kind, Kind::Flag { .. })
-}
-
-/// A drop-down's choices for `p` in the Skins window: each one's label and what the skin then
-/// says (None: the line goes, for Auto).
-pub fn choices(p: P) -> Vec<(String, Option<String>)> {
-    match SPECS[p as usize].kind {
-        Kind::Num { offer, auto, .. } => {
-            let mut v: Vec<(String, Option<String>)> = if auto { vec![("Auto".into(), None)] } else { Vec::new() };
-            v.extend(offer.iter().map(|&x| (label_of(p, x), Some(show(x)))));
-            v
-        }
-        Kind::Words { words, .. } => words.iter().map(|(w, t)| (t.to_string(), Some(w.to_string()))).collect(),
-        Kind::Flag { .. } => vec![("On".into(), Some("true".into())), ("Off".into(), Some("false".into()))],
-    }
-}
-
-/// A number's label in the Skins window: "+1" for a text size, "Same" for 0 there.
-pub fn label_of(p: P, x: f32) -> String {
-    match p {
-        P::TabText | P::SidebarText | P::ListText if x == 0.0 => "Same".into(),
-        P::TabText | P::SidebarText | P::ListText if x > 0.0 => format!("+{}", show(x)),
-        P::SeeTitle | P::SeeToolbar | P::SeeSidebar | P::SeeList | P::SeeDetails | P::SeeStatus if x <= 0.0 => "0% (solid)".into(),
-        P::SeeTitle | P::SeeToolbar | P::SeeSidebar | P::SeeList | P::SeeDetails | P::SeeStatus => format!("{}%", show(x)),
-        _ => show(x),
     }
 }
 
@@ -429,23 +393,12 @@ impl Parts {
         }
     }
 
-    /// What the Skins window's drop-down for `p` says now: its choice's label ("Auto" for an Auto
-    /// number that isn't set).
-    pub fn label(&self, p: P) -> String {
-        match SPECS[p as usize].kind {
-            Kind::Num { auto: true, .. } if self.get(p).is_none() => "Auto".into(),
-            Kind::Num { .. } => label_of(p, self.num(p)),
-            Kind::Words { words, .. } => words.get(self.word(p)).map_or("", |w| w.1).to_string(),
-            Kind::Flag { .. } => if self.on(p) { "On" } else { "Off" }.into(),
-        }
-    }
-
     /// What `p` is now as the skin writes it ("" for an Auto number that isn't set).
     pub fn written(&self, p: P) -> String {
         match SPECS[p as usize].kind {
             Kind::Num { auto: true, .. } if self.get(p).is_none() => String::new(),
             Kind::Num { .. } => show(self.num(p)),
-            Kind::Words { words, .. } => words.get(self.word(p)).map_or("", |w| w.0).to_string(),
+            Kind::Words { words, .. } => words.get(self.word(p)).copied().unwrap_or_default().to_string(),
             Kind::Flag { .. } => self.on(p).to_string(),
         }
     }
@@ -573,10 +526,10 @@ fn value(s: &Spec, v: &str) -> Result<(Option<f32>, Option<String>), String> {
                 None => Err(format!("{} is a number from {} to {} (not \u{201c}{}\u{201d}).", s.key, show(min), show(max), v.trim())),
             }
         }
-        Kind::Words { words, .. } => match words.iter().position(|(word, _)| *word == w) {
+        Kind::Words { words, .. } => match words.iter().position(|word| *word == w) {
             Some(i) => Ok((Some(i as f32), None)),
             None => {
-                let all: Vec<&str> = words.iter().map(|(word, _)| *word).collect();
+                let all: Vec<&str> = words.to_vec();
                 let list = match all.split_last() {
                     Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
                     _ => all.join(""),
@@ -622,13 +575,11 @@ mod tests {
         old.old_menus();
         assert_eq!((old.num(P::MenuRowH), old.num(P::MenuRadius), old.menu_pick()), (22.0, 0.0, MenuPick::Accent));
         assert_eq!(p.path_sep(), None);
-        // Keys are unique, and each standard is in range and among what's offered.
+        // Keys are unique, and each standard is in range.
         for (i, s) in SPECS.iter().enumerate() {
             assert!(SPECS[..i].iter().all(|o| o.key != s.key), "{}", s.key);
-            if let Kind::Num { min, max, standard, offer, auto } = s.kind {
+            if let Kind::Num { min, max, standard, auto } = s.kind {
                 assert!(auto || (min..=max).contains(&standard), "{}", s.key);
-                assert!(auto || offer.contains(&standard), "{}", s.key);
-                assert!(offer.iter().all(|x| (min..=max).contains(x)), "{}", s.key);
             }
         }
     }
@@ -663,7 +614,7 @@ mod tests {
         assert!(!p.scrollbars_hidden() && !p.sidebar_scrollbar_hidden() && !p.sidebar_scrollbar_while_used());
         let p = skin(&[("scrollbar-show", "using")]);
         assert!(p.scrollbars_while_used() && p.sidebar_scrollbar_while_used());
-        assert_eq!(p.label(P::SideScrollShow), "While you use them", "the Skins window shows what it does");
+        assert_eq!(p.written(P::SideScrollShow), "using", "the skin editor shows what it does");
         let p = skin(&[("scrollbar-show", "always"), ("sidebar-scrollbar-show", "never")]);
         assert!(!p.scrollbars_hidden() && p.sidebar_scrollbar_hidden());
         let p = skin(&[("scrollbar-show", "never"), ("sidebar-scrollbar-show", "always")]);
@@ -707,7 +658,5 @@ mod tests {
         assert!(notes.iter().any(|n| n.line == 6 && n.text.contains("nothing, lines or stripes")));
         assert_eq!(p.written(P::SelectLook), "rounded");
         assert_eq!(p.written(P::Gap), "");
-        assert_eq!(label_of(P::ListText, 1.0), "+1");
-        assert_eq!(label_of(P::ListText, 0.0), "Same");
     }
 }

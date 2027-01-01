@@ -801,6 +801,115 @@ impl TitleBar {
     }
 }
 
+/// A small picture of the title bar for the skin editor: the bar `bar` of a window in use, its first
+/// tab the current one, as `paint` draws it. `toolbar_h` is how tall the toolbar under it is. Returns
+/// where the tabs are.
+pub(crate) fn sample(r: &mut Renderer, theme: &Theme, bar: Rect, toolbar_h: f32, titles: &[&str]) -> Rect {
+    let era = theme.era;
+    let classic = era.classic();
+    let pills = theme.tabs == TabStyle::Pills && !classic;
+    let parts = &theme.parts;
+    let (y, h, gap) = if classic {
+        (bar.bottom() - CLASSIC_TAB_H, CLASSIC_TAB_H, 0.0)
+    } else if pills {
+        (bar.y + PILL_TOP, bar.h - PILL_TOP - PILL_BOTTOM, PILL_GAP)
+    } else if era == Era::Xp {
+        (bar.y + XP_TAB_TOP, bar.h - XP_TAB_TOP, 1.0)
+    } else {
+        (bar.y + TAB_TOP, bar.h - TAB_TOP, 2.0)
+    };
+    let gap = if classic { gap } else { parts.get(P::TabGap).unwrap_or(gap) };
+    let buttons = TitleBar { rect: bar, era, ..TitleBar::default() };
+    let left = bar.x + crate::skin::logo::width(theme) + 4.0;
+    let end = buttons.button(2).x - 4.0;
+    let icon = parts.tab_icon() != Shown::Never;
+    let cross = parts.tab_close() == Shown::Fits;
+    let style = TextStyle::new(theme.tab_text).size(tab_text(theme));
+    let heavy = |active: bool| if active && (pills || parts.on(P::TabBold)) { style.bold() } else { style };
+    let each = (end - left - gap * titles.len().saturating_sub(1) as f32) / titles.len().max(1) as f32;
+    let mut x = left;
+    let tabs: Vec<Rect> = titles
+        .iter()
+        .map(|t| {
+            let words = r.measure(t, &heavy(pills || parts.on(P::TabBold)));
+            let need = TAB_PAD * 1.5 + if icon { size::ICON + TAB_ICON_GAP } else { 0.0 } + words + 6.0 + if parts.tab_close() == Shown::Never { 0.0 } else { TAB_CLOSE };
+            let w = need.clamp(parts.num(P::TabMin), parts.num(P::TabMax).max(parts.num(P::TabMin))).min(each).max(30.0);
+            x += w + gap;
+            Rect::new(x - w - gap, y, w, h)
+        })
+        .collect();
+
+    if era == Era::Win7 {
+        retro::glass(r, theme, Rect::new(bar.x, bar.y, bar.w, bar.h + toolbar_h), bar, true);
+    } else if era.old() {
+        retro::title_band(r, theme, bar, true);
+    } else {
+        let paint = theme.through(&theme.titlebar_paint);
+        if theme.title_across {
+            r.fill_paint_across(bar, &paint);
+        } else {
+            r.fill_paint(bar, 0.0, &paint);
+        }
+    }
+    if theme.title_gloss.a > 0.0 && !era.old() {
+        r.fill_paint(Rect::new(bar.x, bar.y, bar.w, (bar.h * 0.48).round()), 0.0, &Paint::even(&[theme.title_gloss, theme.title_gloss.with_alpha(theme.title_gloss.a * 0.45)]));
+    }
+    r.fill_rect(Rect::new(bar.x, bar.y, bar.w, 1.0), theme.highlight);
+    if pills {
+        r.fill_rect(Rect::new(bar.x, bar.bottom() - 1.0, bar.w, 1.0), theme.toolbar_line);
+    }
+    crate::skin::logo::draw(r, theme, bar);
+
+    // (The current one last: an older Windows' overlaps its neighbour.)
+    for (i, rect) in tabs.iter().copied().enumerate().rev() {
+        let active = i == 0;
+        let keep = r.fade();
+        if active {
+            r.set_fade(1.0);
+        }
+        let round = theme.corner(rect.h);
+        if classic {
+            classic_tab(r, theme, classic_tab_shape(rect, active));
+        } else if pills {
+            paint_pill(r, theme, rect, active, false);
+        } else if era == Era::Xp {
+            xp_tab(r, theme, bar, rect, active, false);
+        } else if era == Era::Win7 {
+            seven_tab(r, theme, rect, active, false);
+        } else if active {
+            fill_tab(r, rect, round, &theme.tab_active);
+            if theme.tab_line_w > 0.0 {
+                r.push_clip(Rect::new(rect.x, rect.y, rect.w, theme.tab_line_w));
+                r.fill_round_rect(Rect::new(rect.x, rect.y, rect.w, rect.h + 2.0 * round), round, theme.tab_line);
+                r.pop_clip();
+            }
+        } else {
+            fill_tab(r, rect, round, &theme.through(&theme.tab));
+        }
+        r.set_fade(keep);
+        let mid = (rect.y + rect.h / 2.0 + if active && !pills { 1.0 } else { 0.0 }).round();
+        let mut x = rect.x + TAB_PAD;
+        let color = if active { theme.tab_active_text } else { theme.tab_text };
+        if icon && rect.w >= 80.0 {
+            let at = Rect::new(x, mid - size::ICON / 2.0, size::ICON, size::ICON);
+            match theme.icons {
+                IconSet::Windows => sideicons::draw(r, Glyph::Folder, at, theme.accent),
+                set => crate::retro::eraicons::draw(r, set, crate::retro::eraicons::Role::Folder, at),
+            }
+            x += size::ICON + TAB_ICON_GAP;
+        }
+        let close = cross && active && rect.w >= 52.0;
+        let right = rect.right() - if close { TAB_PAD * 0.5 + TAB_CLOSE } else { TAB_PAD * 0.75 };
+        r.text(titles[i], Rect::new(x, mid - 10.0, (right - x).max(0.0), 20.0), &heavy(active).color(color));
+        if close {
+            crate::kit::cross(r, Point::new(right + TAB_CLOSE / 2.0, mid), 3.5, 1.2, color);
+        }
+    }
+    let ctx = Ctx { hwnd: Default::default(), scale: r.scale(), now: 0.0, maximized: false, active: true };
+    buttons.paint_caption_buttons(r, theme, &ctx);
+    Rect::new(left, y, tabs.last().map_or(0.0, |t| t.right() - left), h)
+}
+
 /// Where a 98 / 2000 tab is drawn from its slot: the current one 2 wider each side, the others 2
 /// lower.
 fn classic_tab_shape(rect: Rect, active: bool) -> Rect {

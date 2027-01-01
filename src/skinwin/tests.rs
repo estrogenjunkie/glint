@@ -1,6 +1,17 @@
-use super::*;
+use windows::Win32::Foundation::HWND;
 
-/// The Skins window's class asks Windows for double-clicks (a double-click in the text picks a
+use super::change::{author_of, choices, partner_name, partners};
+use super::jobs::{pull_onto, take_left_imports_from, Bg};
+use super::pictures::{cover_src, nearby_pictures, read_small, same_path, written_picture};
+use super::rows::{Kind, PARTS};
+use super::values::*;
+use super::*;
+use crate::app::AppState;
+use crate::settings::{OptionStyle, Settings};
+use crate::skin::{self, parts};
+use crate::theme::{Paint, Theme};
+
+/// The skin editor's class asks Windows for double-clicks (a double-click in the text picks a
 /// word): without CS_DBLCLKS the second click is just another click. Registering twice is fine.
 #[test]
 fn the_skin_window_hears_double_clicks() {
@@ -14,217 +25,6 @@ fn the_skin_window_hears_double_clicks() {
     };
     assert!(found);
     assert!(info.style.contains(CS_DBLCLKS), "{:?}", info.style);
-}
-
-#[test]
-fn the_search_finds_colours_by_name() {
-    let found: Vec<&str> = COLOURS.iter().map(|(_, t)| *t).filter(|t| found_by(t, "scroll")).collect();
-    assert_eq!(found, ["Scroll bars", "Scroll bars, under the mouse", "Scroll bar track", "Scroll bar edges"]);
-    assert!(found_by("Accent", " ACC "));
-    assert!(COLOURS.iter().all(|(_, t)| found_by(t, "")));
-}
-
-#[test]
-fn labels_and_numbers() {
-    assert_eq!(number(8.0), "8");
-    assert_eq!(number(10.5), "10.5");
-    assert_eq!(slant_label(0.0), "0 (standard)");
-    assert_eq!(slant_label(8.0), "8");
-    assert_eq!(row_label(28.0), "28 (standard)");
-    assert_eq!(size_label(9.0), "9 pt (standard)");
-    assert_eq!(size_label(10.5), "10.5 pt");
-    assert_eq!((width_label(0.0), width_label(2.0)), ("0 (none)".to_string(), "2".to_string()));
-}
-
-#[test]
-fn every_skin_colour_is_offered_once() {
-    for (key, _) in skin::COLOURS {
-        assert_eq!(COLOURS.iter().filter(|(k, _)| k == key).count(), 1, "{key}");
-    }
-    assert_eq!(COLOURS.len(), skin::COLOURS.len());
-    // Every colour and every part shows once, in a card of CARDS, in its order.
-    let cards = cards(&[]);
-    assert_eq!(cards.iter().map(|(t, _)| *t).collect::<Vec<_>>(), CARDS.to_vec());
-    for i in 0..COLOURS.len() {
-        assert_eq!(cards.iter().flat_map(|(_, r)| r).filter(|(c, ..)| *c == Ctl::Colour(i)).count(), 1, "{}", COLOURS[i].0);
-    }
-    // (filter-width does nothing any more: it has no row.)
-    for p in crate::skin::parts::ALL.into_iter().filter(|p| *p != crate::skin::parts::P::FilterW) {
-        assert_eq!(cards.iter().flat_map(|(_, r)| r).filter(|(c, ..)| *c == Ctl::Part(p)).count(), 1, "{p:?}");
-    }
-    let rows: Vec<Ctl> = cards.iter().flat_map(|(_, r)| r.iter().map(|(c, ..)| *c)).collect();
-    assert!(rows.iter().enumerate().all(|(n, c)| !rows[..n].contains(c)), "no row twice");
-    assert_eq!(rows.len(), 179, "100 settings and 79 colours");
-    // Each shows what the skin says, read back from its own line.
-    let text: String = COLOURS.iter().enumerate().map(|(i, (k, _))| format!("{k}: #{:02x}0203\n", i + 1)).collect();
-    for (i, c) in shown_colours(&text).iter().enumerate() {
-        assert_eq!(c.text, format!("#{:02x}0203", i + 1), "{}", COLOURS[i].0);
-        assert!(c.follows.is_none() && c.hint.is_empty());
-    }
-    let at = |key: &str| COLOURS.iter().position(|(k, _)| *k == key).unwrap();
-    let shown = shown_colours("dark: true\naccent: #102030\nselection: accent 20%\ntab: none\n");
-    assert_eq!(shown[at("selection")].text, "#10203033");
-    assert_eq!(shown[at("selection")].follows.as_deref(), Some("accent 20%"));
-    assert_eq!(shown[at("selection")].hint, "follows Accent at 20%");
-    assert_eq!(shown[at("title-bar")].hint, "follows Window background");
-    assert_eq!(shown[at("tab")].text, "none");
-}
-
-#[test]
-fn gradients_are_shown_and_typed_as_text() {
-    let lib = skin::Library::new();
-    let chrome_text = &lib.find("chrome").unwrap().text;
-    let chrome = skin::built_in_theme("chrome");
-    let shown = shown_colours(chrome_text);
-    let at = |key: &str| COLOURS.iter().position(|(k, _)| *k == key).unwrap();
-    assert_eq!(shown[at("title-bar")].text, "#fdfdfd, #c3cddb 45%, #8d9db8 55%, #dfe6f0");
-    assert_eq!(shown[at("input")].text, "#e9eef6, #ffffff");
-    assert_eq!(shown[at("title-bar")].paint, chrome.titlebar_paint);
-    // A colour that follows another shows that one's colour, and says so.
-    assert_eq!(shown[at("tab-line")].paint, chrome.accent_paint);
-    assert_eq!(shown[at("tab-line")].hint, "follows Accent");
-    // What the box shows, typed back, is the same gradient; a flat colour is a colour.
-    let typed = typed_paint("title-bar", "#fdfdfd, #c3cddb 45%, #8d9db8 55%, #dfe6f0").unwrap();
-    assert_eq!(typed, chrome.titlebar_paint);
-    assert_eq!(typed_paint("toolbar", " #123456 "), Some(Color::hex(0x123456).into()));
-    assert_eq!(typed_value("toolbar", " #ABCDEF; "), Some("#abcdef".to_string()));
-    assert_eq!(typed_value("tab-line", "Accent 50%"), Some("accent 50%".to_string()));
-    assert_eq!(typed_value("tab", "none"), Some("none".to_string()));
-    // Half typed, or not colours: nothing yet.
-    for bad in ["#fdfdfd, #c3", "#fdfdfd,", "red, blue", "#fdfdfd, #c3cddb 4x%", "", "#12", "acc", "tab-line", "#fff // x"] {
-        assert_eq!(typed_value("tab-line", bad), None, "{bad:?}");
-    }
-    // Windows' colour picker on a gradient changes its first colour only.
-    let picked = with_first(&chrome.titlebar_paint, Color::hex(0xff0000));
-    assert_eq!(paint_text(&picked), "#ff0000, #c3cddb 45%, #8d9db8 55%, #dfe6f0");
-    assert_eq!(with_first(&Color::hex(0x010203).into(), Color::hex(0xff0000)), Color::hex(0xff0000).into());
-}
-
-#[test]
-fn the_style_choices_write_what_the_skin_reads() {
-    for (style, word, _) in BUTTON_STYLES {
-        assert_eq!(skin::parse(&format!("buttons: {word}"), "x").theme.buttons, style);
-    }
-    for (style, word, _) in CAPTION_STYLES {
-        assert_eq!(skin::parse(&format!("caption-buttons: {word}"), "x").theme.caption_buttons, style);
-    }
-    for (style, word, _) in TAB_STYLES {
-        assert_eq!(skin::parse(&format!("tabs: {word}"), "x").theme.tabs, style);
-    }
-    for (style, word, _) in SIDEBAR_STYLES {
-        assert_eq!(skin::parse(&format!("sidebar-style: {word}"), "x").theme.sidebar_style, style);
-    }
-    assert_eq!(word_at(&TAB_STYLES, 1, "tabs"), [("tabs", "pills".to_string())]);
-    assert!(word_at(&TAB_STYLES, 7, "tabs").is_empty());
-    let chrome = skin::built_in_theme("chrome");
-    assert_eq!(label_of(&BUTTON_STYLES, chrome.buttons), "Glossy");
-    assert_eq!(label_of(&SIDEBAR_STYLES, skin::built_in_theme(skin::DEFAULT).sidebar_style), "Plain");
-}
-
-/// The search finds every row by its title and by its name in the skin's text, on any page.
-#[test]
-fn the_search_finds_every_row() {
-    let hints: Vec<String> = shown_colours("dark: true\n").into_iter().map(|c| c.hint).collect();
-    for (card, ctls) in cards(&hints) {
-        for (c, t, n) in ctls {
-            assert!(row_found(card, c, t, n, &t.to_lowercase()), "{t}");
-            if !matches!(c, Ctl::Colour(_) | Ctl::Part(_)) {
-                assert!(!skin_keys(c).is_empty(), "{t} has no name");
-            }
-        }
-    }
-    let found = |typed: &str| -> Vec<&str> { cards(&hints).into_iter().flat_map(|(card, ctls)| ctls.into_iter().filter(move |(c, t, n)| row_found(card, *c, t, n, typed)).map(|r| r.1)).collect() };
-    let waves = found("wave");
-    assert!(["Waves", "Wave", "Wave glow"].iter().all(|w| waves.contains(w)), "{waves:?}");
-    assert!(found("wallpaper-panels").contains(&"See-through panels"));
-    assert!(found("caption-buttons").contains(&"Window button style"));
-    assert!(!found("see-through").contains(&"Panel corners"));
-    assert!(found("other windows").contains(&"Window title"));
-    assert!(found("stripes").contains(&"Lines between rows") && found("whole window").contains(&"Text size"));
-    assert!(OLD_NAMES.iter().all(|(now, _)| cards(&hints).iter().any(|(_, rows)| rows.iter().any(|r| r.1 == *now))));
-}
-
-/// The waves' drop-down and colours: in the Wallpaper card (popped out, the colours are with the
-/// other colours), writing the skin's lines, with the colours a skin without them has.
-#[test]
-fn the_waves_rows_write_what_the_skin_reads() {
-    for (n, (mode, word, label)) in WAVES.into_iter().enumerate() {
-        assert_eq!(word_at(&WAVES, n, "waves"), [("waves", word.to_string())]);
-        let p = skin::parse(&skin::with_value("name: x\n", "waves", word), "x");
-        assert_eq!((p.theme.waves.mode, p.notes.len(), label_of(&WAVES, mode)), (mode, 0, label.to_string()));
-    }
-    assert!(word_at(&WAVES, 3, "waves").is_empty());
-    let at = |key: &str| COLOURS.iter().position(|(k, _)| *k == key).unwrap();
-    let (line, glow) = (Ctl::Colour(at("wave")), Ctl::Colour(at("wave-glow")));
-    let hints: Vec<String> = shown_colours("dark: true\n").into_iter().map(|c| c.hint).collect();
-    let cards = cards(&hints);
-    let card = &cards.iter().find(|(t, _)| *t == "Wallpaper").unwrap().1;
-    let from = card.iter().position(|(c, ..)| *c == Ctl::Waves).unwrap();
-    assert_eq!(card[from..from + 3].iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), [(Ctl::Waves, "Waves"), (line, "Wave"), (glow, "Wave glow")]);
-    assert_eq!((card[from + 1].2, card[from + 2].2), ("The lines", FOLLOWS));
-    assert!(pop_page_has(PopPage::Wallpaper, "Wallpaper", Ctl::Waves));
-    assert!(pop_page_has(PopPage::Colours, "Wallpaper", line) && pop_page_has(PopPage::Colours, "Wallpaper", glow));
-    // Left out: soft white lines, and a glow that follows them.
-    let shown = shown_colours("dark: true\n");
-    assert_eq!((shown[at("wave")].text.as_str(), shown[at("wave-glow")].hint.as_str()), ("#ffffff29", "follows Wave at 60%"));
-    let t = skin::parse("dark: true\nwave: #ff0000 50%\n", "x").theme;
-    assert!((t.waves.glow.a - 0.3).abs() < 0.01 && t.waves.glow.r == 1.0 && t.waves.glow.g == 0.0);
-    // Typed in their boxes, as the Wave skins write them.
-    assert_eq!(typed_value("wave", "#bed2f0 13%").as_deref(), Some("#bed2f0 13%"));
-    assert_eq!(typed_value("wave-glow", "none").as_deref(), Some("none"));
-}
-
-/// The settings that were only in the skin's text once: each row is in its card, and writes
-/// what the skin reads.
-#[test]
-fn every_skin_setting_has_its_row() {
-    let cards = cards(&[]);
-    let card = |c: Ctl| cards.iter().find(|(_, r)| r.iter().any(|(x, ..)| *x == c)).map(|(t, _)| *t);
-    assert_eq!([Ctl::Edges, Ctl::Slide(Slide::Radius), Ctl::Partner].map(card), [Some("Overall look"); 3]);
-    assert_eq!([Ctl::TitleFont, Ctl::TitleRuns, Ctl::Slide(Slide::Glass)].map(card), [Some("Title bar"); 3]);
-    assert_eq!([Slide::Width, Slide::MoveAcross, Slide::MoveDown].map(|s| card(Ctl::Slide(s))), [Some("Wallpaper"); 3]);
-    assert_eq!(card(Ctl::Menus), Some("Menus"));
-    for (n, (across, word, label)) in RUNS.into_iter().enumerate() {
-        assert_eq!(word_at(&RUNS, n, "title-bar-across"), [("title-bar-across", word.to_string())]);
-        let p = skin::parse(&format!("title-bar-across: {word}"), "x");
-        assert_eq!((p.theme.title_across, p.notes.len(), label_of(&RUNS, across)), (across, 0, label.to_string()));
-    }
-    for (dark, word, label) in MENUS {
-        let p = skin::parse(&format!("dark: {}\nmenus: {word}", !dark), "x");
-        assert_eq!((p.theme.menus_dark, p.notes.len(), label_of(&MENUS, dark)), (dark, 0, label.to_string()));
-    }
-    for on in [true, false] {
-        let p = skin::parse(&format!("bevels: {on}"), "x");
-        assert_eq!((p.theme.bevels, p.notes.len()), (on, 0));
-    }
-    // Everything a skin can set has its place here (path-slant goes with the slant; the rest
-    // is the skin's name and words about it).
-    // (skinwin.rs is the window's code only: its tests are here.)
-    let source = include_str!("../skinwin.rs");
-    for (key, _) in skin::OTHERS {
-        assert!(source.contains(&format!("\"{key}\"")), "{key} has no control in the Skins window");
-    }
-}
-
-#[test]
-fn the_width_is_auto_until_set_and_the_offsets_keep_each_other() {
-    let t = |text: &str| skin::parse(text, "x").theme;
-    assert_eq!(slide_shown(Slide::Width, &t("")), "Auto");
-    let set = slid("", Slide::Width, 100.0);
-    assert_eq!((set.trim(), slide_shown(Slide::Width, &t(&set)).as_str()), ("wallpaper-size: 100", "100%"));
-    assert_eq!(slide_shown(Slide::Width, &t(&slide_reset(&set, Slide::Width, &t(&set)))), "Auto");
-    let both = slid(&slid("", Slide::MoveAcross, -20.0), Slide::MoveDown, 35.0);
-    assert_eq!(both.trim(), "wallpaper-offset: -20 35");
-    let across = slide_reset(&both, Slide::MoveAcross, &t(&both));
-    assert_eq!(across.trim(), "wallpaper-offset: 0 35");
-    assert_eq!(slide_reset(&across, Slide::MoveDown, &t(&across)).trim(), "");
-    // Greyed out while they'd do nothing.
-    let on = |text: &str| SLIDES.iter().map(|s| s.0).filter(|s| slide_on(*s, &t(text))).collect::<Vec<_>>();
-    assert!(on("shape: straight").is_empty());
-    assert_eq!(on("shape: rounded\nera: 7"), [Slide::Radius, Slide::Glass]);
-    let picture = on("shape: straight\nwallpaper: C:\\a.png");
-    assert_eq!(picture.len(), SLIDES.len() - 2, "{picture:?}");
-    assert!(!on("wallpaper: C:\\a.png\nwallpaper-fit: stretch").contains(&Slide::Width));
 }
 
 #[test]
@@ -261,289 +61,6 @@ fn who_made_a_skin_is_read_and_written() {
 }
 
 #[test]
-fn the_choices_write_what_the_skin_reads() {
-    for (shape, word, _) in SHAPES {
-        assert_eq!(skin::parse(&format!("shape: {word}"), "x").theme.shape, shape);
-    }
-    for v in FONT_SIZES {
-        let t = skin::parse(&format!("font-size: {}pt", number(v)), "x");
-        assert!(t.notes.is_empty(), "{v}: {:?}", t.notes);
-        assert!((t.theme.font_size / PT - v).abs() < 0.01);
-    }
-    for v in ROW_HEIGHTS {
-        assert_eq!(skin::parse(&format!("row-height: {}", number(v)), "x").theme.row_h, v);
-    }
-}
-
-
-/// The skin's text after slider `s` is moved to `v` (as the Skins window does it: read the skin,
-/// write what the slider says into its text).
-fn slid(text: &str, s: Slide, v: f32) -> String {
-    let theme = skin::parse(text, "x").theme;
-    slide_changes(s, v, &theme).iter().fold(text.to_string(), |t, (k, val)| skin::with_value(&t, k, val))
-}
-
-fn shown(text: &str, s: Slide) -> f32 {
-    slide_value(s, &skin::parse(text, "x").theme)
-}
-
-#[test]
-fn every_slider_value_is_written_and_read_back_the_same() {
-    for (s, _, min, max, ..) in SLIDES {
-        // (Every 4th of the 4,001 a picture can be moved.)
-        let step = ((max - min) / 1000.0).ceil().max(1.0);
-        let mut v = min;
-        while v <= max {
-            let text = slid("dark: true\n", s, v);
-            let p = skin::parse(&text, "x");
-            assert!(p.notes.is_empty(), "{s:?} {v}: {:?}\n{text}", p.notes);
-            assert_eq!(shown(&text, s), v, "{s:?} at {v}:\n{text}");
-            v += step;
-        }
-    }
-}
-
-#[test]
-fn sliders_stop_at_their_ends_and_ignore_nonsense() {
-    for (s, _, min, max, ..) in SLIDES {
-        assert_eq!(shown(&slid("", s, min - 9999.0), s), min, "{s:?}");
-        assert_eq!(shown(&slid("", s, max + 9999.0), s), max, "{s:?}");
-        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            assert!(slide_changes(s, bad, &skin::parse("", "x").theme).is_empty(), "{s:?} {bad}");
-        }
-        // Between whole steps: the nearest one.
-        assert_eq!(shown(&slid("", s, min + 10.4), s), min + 10.0, "{s:?}");
-    }
-    // With nothing written, each shows the skin's standard: half strong, its usual size, in
-    // the middle.
-    assert_eq!((shown("", Slide::Opacity), shown("", Slide::Zoom), shown("", Slide::Blur)), (50.0, 0.0, 0.0));
-    assert_eq!((shown("", Slide::Across), shown("", Slide::Down)), (50.0, 50.0));
-}
-
-#[test]
-fn the_track_maps_the_mouse_to_values_and_pulls_to_the_middle() {
-    let area = Rect::new(100.0, 0.0, 214.0, 30.0);
-    for (s, _, min, max, ..) in SLIDES {
-        let mid = (min + max) / 2.0;
-        assert_eq!(slide_at(s, area, -1e6, mid), min, "{s:?}");
-        assert_eq!(slide_at(s, area, 1e6, mid), max, "{s:?}");
-        assert_eq!(slide_at(s, area, 107.0, mid), min, "{s:?}");
-        assert_eq!(slide_at(s, area, 307.0, mid), max, "{s:?}");
-    }
-    // Very near the default: exactly it (a notch); a little further: just the value.
-    assert_eq!(slide_at(Slide::Zoom, area, 208.5, 0.0), 0.0);
-    assert_eq!(slide_at(Slide::Zoom, area, 212.0, 0.0), 25.0, "5 DIPs away doesn't snap");
-    assert_eq!(slide_at(Slide::Opacity, area, 208.5, 50.0), 50.0);
-    assert_eq!(slide_at(Slide::Opacity, area, 210.0, 50.0), 52.0, "1.5% away doesn't snap");
-    assert_eq!(slide_at(Slide::Opacity, area, 209.0, 40.0), 51.0, "only the default snaps");
-    // A slider squashed to nothing doesn't divide by zero.
-    assert!(slide_at(Slide::Zoom, Rect::new(0.0, 0.0, 0.0, 0.0), 5.0, 0.0).is_finite());
-}
-
-#[test]
-fn position_uses_words_when_it_can_and_keeps_the_other_half() {
-    assert_eq!(slid("", Slide::Across, 0.0).trim(), "wallpaper-position: left");
-    assert_eq!(slid("", Slide::Across, 50.0).trim(), "wallpaper-position: middle");
-    // Down said: the second word.
-    assert_eq!(slid("wallpaper-position: left\n", Slide::Down, 0.0).trim(), "wallpaper-position: left top");
-    assert_eq!(slid("wallpaper-position: right\n", Slide::Down, 50.0).trim(), "wallpaper-position: right middle");
-    assert_eq!(slid("wallpaper-position: middle\n", Slide::Down, 100.0).trim(), "wallpaper-position: middle bottom");
-    // In between: percentages, the other half kept as it shows.
-    assert_eq!(slid("wallpaper-position: left bottom\n", Slide::Across, 30.0).trim(), "wallpaper-position: 30% 100%");
-    assert_eq!(slid("wallpaper-position: 30% 70%\n", Slide::Down, 20.0).trim(), "wallpaper-position: 30% 20%");
-    // Down not said is the middle, whatever the fit.
-    let t = slid("wallpaper-fit: whole\n", Slide::Across, 25.0);
-    assert!(t.contains("wallpaper-position: 25% 50%"), "{t}");
-    assert_eq!(shown("wallpaper-fit: whole\n", Slide::Down), 50.0);
-    assert_eq!(shown("wallpaper-fit: tile\n", Slide::Down), 50.0);
-    // Every place across and down reads back where it was put.
-    for x in (0..=100).step_by(5) {
-        for y in (0..=100).step_by(5) {
-            let t = slid(&slid("", Slide::Across, x as f32), Slide::Down, y as f32);
-            assert_eq!((shown(&t, Slide::Across), shown(&t, Slide::Down)), (x as f32, y as f32), "{t}");
-        }
-    }
-}
-
-#[test]
-fn text_typed_while_a_slider_moves_is_kept() {
-    // Typed in the text: a note on the line, and other lines.
-    let mut text = "name: Mine\r\nwallpaper-opacity: 10 // my note\r\naccent: #ff0000\r\n".to_string();
-    for v in [20.0, 35.0, 90.0] {
-        text = slid(&text, Slide::Opacity, v);
-        assert!(text.contains(&format!("wallpaper-opacity: {} // my note", number(v))), "{text}");
-        // Typing in between: a new line, and the opacity written by hand.
-        text.push_str("tab: none\r\n");
-        text = text.replace(&format!("wallpaper-opacity: {}", number(v)), "wallpaper-opacity: 55");
-        assert_eq!(shown(&text, Slide::Opacity), 55.0, "the slider follows the text");
-    }
-    assert_eq!(text.matches("wallpaper-opacity").count(), 1, "{text}");
-    assert_eq!(text.matches("tab: none").count(), 3);
-    assert!(text.contains("accent: #ff0000"));
-    // Something the text has wrong: the slider shows the standard, and moving it puts it right.
-    let bad = "wallpaper-zoom: lots\r\n";
-    assert_eq!(shown(bad, Slide::Zoom), 0.0);
-    let fixed = slid(bad, Slide::Zoom, 50.0);
-    assert!(skin::parse(&fixed, "x").notes.is_empty(), "{fixed}");
-    assert_eq!(shown(&fixed, Slide::Zoom), 50.0);
-    // The same setting written twice: the last line counts, and is the one moved.
-    let twice = slid("wallpaper-blur: 3\r\nwallpaper-blur: 4\r\n", Slide::Blur, 9.0);
-    assert_eq!(shown(&twice, Slide::Blur), 9.0, "{twice}");
-    // Closed and opened again: the sliders read the saved text.
-    let saved = slid(&slid("", Slide::Fade, 12.0), Slide::Zoom, -250.0);
-    assert_eq!((shown(&saved, Slide::Fade), shown(&saved, Slide::Zoom)), (12.0, -250.0));
-}
-
-#[test]
-fn esc_puts_back_the_text_from_before_the_drag() {
-    let mut d = Sliding::new(Slide::Zoom);
-    assert_eq!(d.put_back("mine"), None, "nothing changed yet");
-    d.changing("mine", "before");
-    d.changing("mine", "during");
-    assert_eq!(d.put_back("MINE"), Some(("mine", "before")));
-    // Another skin in use now (picked from the main window): nothing goes into it.
-    assert_eq!(d.put_back("other"), None);
-}
-
-#[test]
-fn the_wallpaper_is_named_as_glint_finds_it() {
-    use std::path::Path;
-    let skins = Path::new(r"C:\Users\x\AppData\Roaming\Glint\skins");
-    let pack = Path::new(r"C:\Users\x\AppData\Roaming\Glint\skins\beach");
-    assert_eq!(written_picture(Path::new(r"C:\Users\x\AppData\Roaming\Glint\skins\beach\sea.jpg"), Some(pack), skins), "sea.jpg");
-    // In the skins folder, for a skin in a folder of its own: its full path (a bg.png next to
-    // the skin would be found first by its name).
-    assert_eq!(written_picture(Path::new(r"C:\Users\x\AppData\Roaming\Glint\skins\sun.png"), Some(pack), skins), r"C:\Users\x\AppData\Roaming\Glint\skins\sun.png");
-    // A skin in the skins folder itself: a picture there is next to it.
-    assert_eq!(written_picture(Path::new(r"c:\users\X\appdata\roaming\glint\SKINS\sun.png"), Some(skins), skins), "sun.png");
-    assert_eq!(written_picture(Path::new(r"c:\users\X\appdata\roaming\glint\SKINS\sun.png"), None, skins), "sun.png");
-    assert_eq!(written_picture(Path::new(r"D:\Pictures\cat.jpg"), Some(pack), skins), r"D:\Pictures\cat.jpg");
-    assert_eq!(written_picture(Path::new(r"\\server\share\a b.jpg"), None, skins), r"\\server\share\a b.jpg");
-    // Typed: quotes and spaces round it go; a line break or a note can't go in a line.
-    assert_eq!(typed_picture("  \"beach.jpg\" ").as_deref(), Some("beach.jpg"));
-    assert_eq!(typed_picture("").as_deref(), Some(""));
-    assert_eq!(typed_picture("a.jpg\r\naccent: #fff"), None);
-    assert_eq!(typed_picture("a.jpg // x"), None);
-    // What the box shows is the skin's own line.
-    assert_eq!(picture_of("wallpaper: 'sea.jpg'\r\n"), "sea.jpg");
-    assert_eq!(picture_of("accent: #fff\r\n"), "");
-    // A path with spaces and a drive's colon is one value.
-    let t = skin::with_value("", "wallpaper", r"D:\My Pictures\a b.jpg");
-    assert_eq!(picture_of(&t), r"D:\My Pictures\a b.jpg");
-    // Names that start with a quote or a space, or a network path, come back as written.
-    for name in ["'90s.png", " sea.png", "sea.png ", "\"x\".png", "//server/share/a.png", r"\\server\share\a.png", "a;"] {
-        let t = skin::with_value("name: a\r\n", "wallpaper", name);
-        assert_eq!(picture_of(&t), name, "{t}");
-    }
-    assert_eq!(typed_picture("'90s.png").as_deref(), Some("'90s.png"));
-    assert_eq!(typed_picture("//server/share/a.png").as_deref(), Some("//server/share/a.png"));
-    // NONE takes the line out; the rest stays.
-    let t = skin::without_value("name: a\r\nwallpaper: sea.jpg // the sea\r\nwallpaper-opacity: 30\r\n", "wallpaper");
-    assert_eq!(t, "name: a\r\nwallpaper-opacity: 30\r\n");
-    assert_eq!(picture_of(&t), "");
-}
-
-#[test]
-fn the_fit_choices_write_what_the_skin_reads() {
-    for (fit, word, _) in FITS {
-        let p = skin::parse(&format!("wallpaper-fit: {word}"), "x");
-        assert_eq!(p.theme.wallpaper_fit, fit);
-        assert!(p.notes.is_empty());
-    }
-    assert_eq!(word_at(&FITS, 3, "wallpaper-fit"), [("wallpaper-fit", "tile".to_string())]);
-    assert!(word_at(&FITS, 9, "wallpaper-fit").is_empty());
-    assert_eq!(label_of(&FITS, WallpaperFit::default()), "Fill");
-}
-
-#[test]
-fn slider_numbers_and_labels_are_short() {
-    assert_eq!(slide_label(Slide::Zoom, 50.0), "+50");
-    assert_eq!(slide_label(Slide::Zoom, -50.0), "-50");
-    assert_eq!(slide_label(Slide::Zoom, 0.0), "0");
-    assert_eq!(slide_label(Slide::Across, 30.0), "30%");
-    assert_eq!(slide_label(Slide::Opacity, 40.0), "40");
-    for (s, _, min, max, ..) in SLIDES {
-        assert!(slide_label(s, min).chars().count() <= 5 && slide_label(s, max).chars().count() <= 5, "{s:?}");
-    }
-}
-
-#[test]
-fn numbers_typed_in_the_box_are_understood_or_waited_for() {
-    assert_eq!(typed_number(Slide::Zoom, "-50"), Some(-50.0));
-    assert_eq!(typed_number(Slide::Zoom, "+20"), Some(20.0));
-    assert_eq!(typed_number(Slide::Zoom, " 120 "), Some(120.0));
-    assert_eq!(typed_number(Slide::Across, "30%"), Some(30.0));
-    assert_eq!(typed_number(Slide::Across, "30 %"), Some(30.0));
-    assert_eq!(typed_number(Slide::Opacity, "7.6"), Some(8.0));
-    assert_eq!(typed_number(Slide::Opacity, "7,4"), Some(7.0), "a decimal comma");
-    // Past the ends: the end. A minus where there can't be one: the smallest.
-    assert_eq!(typed_number(Slide::Zoom, "-99999"), Some(-500.0));
-    assert_eq!(typed_number(Slide::Zoom, "1e9"), Some(500.0));
-    assert_eq!(typed_number(Slide::Opacity, "-5"), Some(0.0));
-    assert_eq!(typed_number(Slide::Blur, "51"), Some(50.0));
-    // Not a number yet: nothing changes.
-    for half in ["", " ", "-", "+", "%", "abc", "1-", "--5", "NaN", "inf", "-inf", "5 5"] {
-        assert_eq!(typed_number(Slide::Zoom, half), None, "{half:?}");
-    }
-    // What the box shows reads back as the same number.
-    for (s, _, min, max, ..) in SLIDES {
-        let mut v = min;
-        while v <= max {
-            assert_eq!(typed_number(s, &slide_label(s, v)), Some(v), "{s:?} {v}");
-            v += 1.0;
-        }
-    }
-}
-
-#[test]
-fn defaults_are_what_a_skin_without_the_line_shows() {
-    for fit in ["fill", "whole", "stretch", "tile", "actual"] {
-        let text = format!("wallpaper-fit: {fit}\n");
-        let t = skin::parse(&text, "x").theme;
-        for (s, ..) in SLIDES {
-            assert_eq!(slide_default(s, &t), shown(&text, s), "{s:?} with {fit}");
-        }
-    }
-    assert_eq!([Slide::Opacity, Slide::Zoom, Slide::Across, Slide::Down, Slide::Blur, Slide::Fade].map(|s| slide_default(s, &skin::parse("", "x").theme)), [50.0, 0.0, 50.0, 50.0, 0.0, 0.0]);
-}
-
-#[test]
-fn a_reset_slider_shows_its_default_and_keeps_the_rest() {
-    let reset = |text: &str, s: Slide| slide_reset(text, s, &skin::parse(text, "x").theme);
-    let text = "name: Mine\r\nwallpaper-opacity: 70 // strong\r\nwallpaper-zoom: -200\r\nwallpaper-blur: 9\r\n";
-    let t = reset(text, Slide::Opacity);
-    assert_eq!(t, "name: Mine\r\nwallpaper-zoom: -200\r\nwallpaper-blur: 9\r\n");
-    assert_eq!(shown(&t, Slide::Opacity), 50.0);
-    assert_eq!(shown(&reset(text, Slide::Zoom), Slide::Zoom), 0.0);
-    assert_eq!(shown(&reset(text, Slide::Zoom), Slide::Blur), 9.0);
-    // Across and down share a line: resetting one keeps the other.
-    let both = "wallpaper-position: 30% 70%\r\n";
-    let t = reset(both, Slide::Across);
-    assert_eq!((shown(&t, Slide::Across), shown(&t, Slide::Down)), (50.0, 70.0), "{t}");
-    let t = reset(both, Slide::Down);
-    assert_eq!((shown(&t, Slide::Across), shown(&t, Slide::Down)), (30.0, 50.0), "{t}");
-    let t = reset("wallpaper-position: left bottom\r\n", Slide::Down);
-    assert_eq!(t.trim(), "wallpaper-position: left");
-    // Both at their defaults: the line goes.
-    let t = reset(&reset(both, Slide::Across), Slide::Down);
-    assert!(!t.contains("wallpaper-position"), "{t}");
-    // Nothing to reset: nothing changes.
-    assert_eq!(reset("name: a\r\n", Slide::Blur), "name: a\r\n");
-}
-
-#[test]
-fn each_square_of_the_3x3_writes_its_words() {
-    let words = ["left top", "middle top", "right top", "left middle", "middle middle", "right middle", "left bottom", "middle bottom", "right bottom"];
-    for (i, w) in words.iter().enumerate() {
-        let (x, y) = grid_place(i);
-        assert_eq!(position_text(x / 100.0, Some(y / 100.0), WallpaperFit::Fill), *w);
-        let text = format!("wallpaper-position: {w}\n");
-        assert!(skin::parse(&text, "x").notes.is_empty(), "{w}");
-        assert_eq!((shown(&text, Slide::Across), shown(&text, Slide::Down)), (x, y), "{w}");
-    }
-}
-
-#[test]
 fn small_pictures_are_cut_to_shape_not_squashed() {
     // Wide into square: its middle.
     assert_eq!(cover_src((200.0, 100.0), (50.0, 50.0)), Rect::new(50.0, 0.0, 100.0, 100.0));
@@ -556,208 +73,6 @@ fn small_pictures_are_cut_to_shape_not_squashed() {
         let r = cover_src(pic, dest);
         assert!(r.w.is_finite() && r.h.is_finite() && r.w >= 0.0 && r.h >= 0.0, "{r:?}");
     }
-}
-
-#[test]
-fn nearby_pictures_are_the_skin_folders_pictures_newest_first() {
-    let dir = std::env::temp_dir().join(format!("glint-nearby-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("inner")).unwrap();
-    let now = std::time::SystemTime::now();
-    for (name, age) in [("old.jpg", 300), ("new.PNG", 10), ("mid.webp", 100), ("notes.txt", 0), ("skin.glint", 0)] {
-        let f = std::fs::File::create(dir.join(name)).unwrap();
-        f.set_modified(now - std::time::Duration::from_secs(age)).unwrap();
-    }
-    std::fs::File::create(dir.join("inner").join("deep.jpg")).unwrap();
-    let names = |v: Vec<PathBuf>| v.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
-    assert_eq!(names(nearby_pictures(&dir, 8)), ["new.PNG", "mid.webp", "old.jpg"]);
-    assert_eq!(names(nearby_pictures(&dir, 2)), ["new.PNG", "mid.webp"]);
-    assert!(nearby_pictures(&dir.join("not there"), 8).is_empty());
-    // Read small in the background: these aren't real pictures, so none, but the list stays.
-    let (list, current, too_big) = read_nearby(&dir, &dir.join("old.jpg").to_string_lossy());
-    assert_eq!(list.len(), 3);
-    assert!(list.iter().all(|(_, pic)| pic.is_none()) && current.is_none() && !too_big);
-    // A picture on another computer isn't read for the pad.
-    assert!(read_nearby(&dir, r"\\nowhere\share\a.jpg").1.is_none());
-    let _ = std::fs::remove_dir_all(&dir);
-    // Which one is in use, whatever the capitals or slashes.
-    assert!(same_path(std::path::Path::new(r"C:\Skins\Sea.JPG"), "c:/skins/sea.jpg"));
-    assert!(!same_path(std::path::Path::new(r"C:\Skins\sea.jpg"), ""));
-    assert!(!same_path(std::path::Path::new(r"C:\Skins\sea.jpg"), r"C:\Skins\sea.jpeg"));
-}
-
-#[test]
-fn the_picture_on_the_pad_moves_with_the_mouse() {
-    // Smaller than the pad (room to move): dragged right, it goes right.
-    let d = (50.0, 50.0);
-    assert_eq!(pan_place((0.0, 0.0), (30.0, 0.0), (60.0, 40.0), d), (50.0, 0.0));
-    assert_eq!(pan_place((50.0, 50.0), (-15.0, 10.0), (60.0, 40.0), d), (25.0, 75.0));
-    // Bigger than the pad (it fills it): dragged right, its left side comes into view.
-    assert_eq!(pan_place((100.0, 0.0), (30.0, 0.0), (-60.0, -40.0), d), (50.0, 0.0));
-    // Past the ends: the end.
-    assert_eq!(pan_place((10.0, 90.0), (-1000.0, 1000.0), (60.0, 40.0), d), (0.0, 100.0));
-    // No room (as wide as the pad), or nonsense: it stays.
-    assert_eq!(pan_place((30.0, 70.0), (25.0, 25.0), (0.4, -0.2), d), (30.0, 70.0));
-    assert_eq!(pan_place((30.0, 70.0), (f32::NAN, f32::INFINITY), (60.0, 40.0), d), (30.0, 70.0));
-    // Very near the default: exactly it; a bit further: where it was dragged.
-    assert_eq!(pan_place((0.0, 0.0), (29.6, 0.0), (60.0, 40.0), d), (50.0, 0.0));
-    assert_eq!(pan_place((0.0, 0.0), (28.8, 0.0), (60.0, 40.0), d), (48.0, 0.0));
-}
-
-/// Popped out, every setting is on exactly one page.
-#[test]
-fn popped_out_every_setting_is_on_one_page() {
-    let hints = vec![String::new(); COLOURS.len()];
-    for (title, rows) in cards(&hints) {
-        for (ctl, name, _) in rows {
-            let on: Vec<_> = POP_PAGES.iter().filter(|(p, _)| pop_page_has(*p, title, ctl)).map(|(_, n)| *n).collect();
-            assert_eq!(on.len(), 1, "{title} > {name} is on {on:?}");
-        }
-    }
-    let m = Metrics::popped();
-    assert_eq!((m.width, m.min_width, m.list_w, m.header_h), (POP_W, POP_MIN_W, NAV_W, 0.0));
-}
-
-/// Docked it's one column, 420 wide, with no list and 32-tall rows. The menu of the rest has
-/// what the popped-out Skins page's buttons do. At first only the wallpaper and the main
-/// colours are open. (An old "SkinsWindow" in settings.json is ignored.)
-#[test]
-fn docked_is_one_column_and_has_every_button() {
-    let c = Metrics::docked();
-    assert_eq!((c.width, c.list_w, c.row_h, c.header_h, c.row_pad), (420.0, 0.0, 32.0, 96.0, 10.0));
-    assert!(c.min_width <= c.width);
-    assert!(serde_json::to_value(crate::settings::Settings::default()).unwrap().get("SkinsWindow").is_none());
-    let old: crate::settings::Settings = serde_json::from_str(r#"{"SkinsWindow":"wide"}"#).unwrap();
-    assert!(!old.skins_popped);
-    let buttons: Vec<Btn> = BUTTONS.iter().map(|(b, _)| *b).collect();
-    assert_eq!(MORE.iter().map(|(b, _)| *b).collect::<Vec<_>>(), buttons[2..].to_vec());
-    let folded = first_folded();
-    assert!(!folded.contains(&"Wallpaper") && !folded.contains(&"Main colours"));
-    assert!(!folded.contains(&"Overall look") && folded.contains(&"Tabs") && folded.contains(&"3D edges"));
-    assert_eq!(folded.len(), CARDS.len() - 3);
-}
-
-#[test]
-fn boxes_and_lines_grow_for_what_they_show() {
-    // A value that fits keeps the standard box; a longer one takes what the name leaves.
-    assert_eq!((grown(124.0, 60.0, 150.0), grown(124.0, 140.0, 150.0), grown(124.0, 300.0, 150.0)), (124.0, 140.0, 150.0));
-    // A long name: the box gives it room while its own value fits.
-    assert_eq!((grown(124.0, 60.0, 100.0), grown(124.0, 110.0, 100.0), grown(124.0, 300.0, 100.0)), (100.0, 110.0, 124.0));
-    // Columns: the same, one wider when the others can spare it, or not at all.
-    assert_eq!(share_widths(&[200.0, 250.0, 100.0], 804.0), Some(vec![268.0; 3]));
-    assert_eq!(share_widths(&[255.0, 280.0, 100.0], 804.0), Some(vec![262.0, 280.0, 262.0]));
-    assert_eq!(share_widths(&[262.0, 280.0, 100.0], 800.0), Some(vec![262.0, 280.0, 258.0]));
-    assert_eq!(share_widths(&[300.0, 280.0, 260.0], 804.0), None);
-}
-
-/// What a page cuts short: names, notes and values (those of any length too with `all`).
-fn cuts(w: &mut SkinWindow, all: bool) -> Vec<String> {
-    let m = w.m();
-    let mut out = Vec::new();
-    for row in w.rows.clone() {
-        let (name, note) = (TextStyle::new(Color::hex(0)), TextStyle::new(Color::hex(0)).size(ksize::NOTE_FONT));
-        if w.popped {
-            let (_, room) = w.pop_title_room(&row, row.rect, &m);
-            let title = w.renderer.measure(row.title, &name);
-            if title > room {
-                out.push(format!("name {} ({title} in {room})", row.title));
-            }
-        } else {
-            let controls = match row.ctl {
-                Ctl::Place => 3.0 * GRID_CELL + 2.0 * GRID_GAP + 22.0 + w.pad_w(),
-                Ctl::Thumbs => row.rect.w - 2.0 * m.row_pad - m.thumbs_title,
-                c => controls_w(&m, c, row.value_w),
-            };
-            let room = row.rect.w - 2.0 * m.row_pad - controls - 8.0;
-            let mut used = 0.0;
-            for line in &row.name_lines {
-                used = w.renderer.measure(line, &name);
-                if used > room {
-                    out.push(format!("name {line} ({used} in {room})"));
-                }
-            }
-            let room = if row.inline { room - used.ceil() - 8.0 } else { room };
-            for line in &row.note_lines {
-                let wide = w.renderer.measure(line, &note);
-                if wide > room {
-                    out.push(format!("note {} > {line} ({wide} in {room})", row.title));
-                }
-            }
-            assert!(row.name_lines.join(" ") == row.title && row.note.is_empty() == row.note_lines.is_empty(), "{row:?}");
-            let tall = row.name_lines.len() as f32 * NAME_H + if row.inline { 0.0 } else { row.note_lines.len() as f32 * NOTE_H };
-            assert!(tall <= row.rect.h, "{row:?}");
-        }
-        if let Ctl::Slide(s) = row.ctl {
-            let (_, min, max, ..) = slide_spec(s);
-            for v in [min, max] {
-                let number = slide_label(s, v);
-                if w.renderer.measure(&number, &TextStyle::new(Color::hex(0))) > m.value_w - 16.0 {
-                    out.push(format!("number {} > {number}", row.title));
-                }
-            }
-        }
-        if matches!(row.ctl, Ctl::Colour(_)) && !w.popped && w.renderer.measure("Gradient", &TextStyle::new(Color::hex(0))) > row.value_w - 16.0 {
-            out.push(format!("value {} > Gradient", row.title));
-        }
-        if all || !any_length(row.ctl) {
-            let need = value_need(&mut w.renderer, row.ctl, &row.value);
-            if need > row.value_w + 1.0 {
-                out.push(format!("value {} > {} ({need} in {})", row.title, row.value, row.value_w));
-            }
-        }
-    }
-    out
-}
-
-/// No name, note or value is cut on any page, in a thin, a plain and a wide font, at every
-/// width the window can have. (Not shown: the windows are only measured.)
-#[test]
-fn nothing_is_cut_on_any_page() {
-    let mut said = Vec::new();
-    for font in ["Segoe UI Light, Segoe UI Semilight, Segoe UI", "Segoe UI Variable Text, Segoe UI", "Segoe UI", "Verdana, Tahoma, Segoe UI"] {
-        let mut app = AppState::for_tests(crate::settings::Settings::default());
-        for popped in [true, false] {
-            app.theme = skin::built_in_theme(skin::DEFAULT);
-            app.theme.font = font.into();
-            let mut w = create(HWND::default(), &app.theme, popped, None).expect("a window");
-            w.folded.clear();
-            // Every choice of every drop-down.
-            for n in 0..8 {
-                let mut text = String::new();
-                for p in crate::skin::parts::ALL {
-                    let choices: Vec<_> = crate::skin::parts::choices(p).into_iter().filter_map(|(_, v)| v).collect();
-                    text += &format!("{}: {}\n", crate::skin::parts::SPECS[p as usize].key, choices[n % choices.len()]);
-                }
-                fn word<T>(choices: &[(T, &'static str, &'static str)], n: usize) -> &'static str {
-                    choices[n % choices.len()].1
-                }
-                text += &format!("era: {}\nicons: {}\nlogo-style: {}\ncaption-buttons: {}\n", word(&ERAS, n), word(&ICON_SETS, n), word(&LOGOS, n), word(&CAPTION_STYLES, n));
-                text += &format!("wallpaper-fit: {}\nwallpaper-area: {}\nwaves: {}\ntitle-bar-across: {}\n", word(&FITS, n), word(&AREAS, n), word(&WAVES, n), word(&RUNS, n));
-                text += &format!("font-size: {}pt\nslant: {}\nrow-height: {}\n", FONT_SIZES[n], SLANTS[n], ROW_HEIGHTS[n % 7]);
-                app.theme = skin::parse(&text, "x").theme;
-                app.theme.font = font.into();
-                w.apply_theme(&app.theme);
-                let widths: Vec<f32> = if popped { (704..=1040).step_by(12).chain([998, 1300, 1900]).map(|w| w as f32).collect() } else { vec![344.0, 360.0, 404.0, 420.0, 600.0] };
-                for width in widths {
-                    w.size = (width, 900.0);
-                    for page in [PopPage::Colours, PopPage::Shapes, PopPage::Wallpaper].into_iter().take(if popped { 3 } else { 1 }) {
-                        w.pop_page = page;
-                        w.layout(&app);
-                        assert!(w.rows.len() > 10 && w.rows.iter().all(|r| r.rect.right() <= width), "{width} {page:?}");
-                        // (As wide as it opens, it keeps its three columns in Glint's own font.)
-                        if width == 998.0 && page != PopPage::Wallpaper && !font.starts_with("Verdana") {
-                            let mut lefts: Vec<i32> = w.blocks.iter().map(|b| b.rect().x as i32).collect();
-                            lefts.sort_unstable();
-                            lefts.dedup();
-                            assert_eq!(lefts.len(), 3, "{font} {n} {page:?}");
-                        }
-                        said.extend(cuts(&mut w, false).into_iter().map(|c| format!("{font} {n} {width} {popped} {page:?}: {c}")));
-                    }
-                }
-            }
-        }
-    }
-    assert!(said.is_empty(), "{} cut:\n{}", said.len(), said.join("\n"));
 }
 
 #[test]
@@ -776,7 +91,7 @@ fn the_pad_shows_the_wallpaper_as_the_list_does_only_smaller() {
     }
 }
 
-/// An import that finishes after its Skins window closed is still taken in (by the window open now
+/// An import that finishes after its skin editor closed is still taken in (by the window open now
 /// or the main window), never dropped; the open window's own results stay for it.
 #[test]
 fn an_import_finished_after_its_window_closed_is_still_taken() {
@@ -795,9 +110,9 @@ fn an_import_finished_after_its_window_closed_is_still_taken() {
     assert!(matches!(results.as_slice(), [(3, Bg::Open(_))]));
 }
 
-/// A popped-out Skins window saved mostly off screen comes back fully on the nearest screen.
+/// A skin editor saved mostly off screen comes back fully on the nearest screen.
 #[test]
-fn a_popped_out_window_comes_back_fully_on_screen() {
+fn the_window_comes_back_fully_on_screen() {
     let work = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
     let r = pull_onto(RECT { left: 1900, top: -500, right: 2700, bottom: 100 }, work);
     assert_eq!((r.left, r.top, r.right, r.bottom), (1120, 0, 1920, 600));
@@ -806,4 +121,593 @@ fn a_popped_out_window_comes_back_fully_on_screen() {
     assert_eq!((r.left, r.top, r.right, r.bottom), (100, 100, 900, 700), "already on screen: where it was");
     let r = pull_onto(RECT { left: -3000, top: 0, right: 0, bottom: 2000 }, work);
     assert_eq!((r.left, r.top, r.right, r.bottom), (0, 0, 1920, 1040), "too big: made to fit");
+}
+
+fn theme(text: &str) -> Theme {
+    skin::parse(text, "x").theme
+}
+
+/// The skin's text after number `key` is moved to `v`, as the editor does it.
+fn slid(text: &str, key: &'static str, v: f32) -> String {
+    number_changes(key, v, &theme(text)).iter().fold(text.to_string(), |t, (k, val)| skin::with_value(&t, k, val))
+}
+
+fn shown(text: &str, key: &str) -> f32 {
+    number_of(key, &theme(text))
+}
+
+/// Every slider: its name in the skin, its ends and its steps.
+fn sliders() -> Vec<(&'static str, f32, f32, f32)> {
+    rows::all()
+        .filter_map(|at| match rows::get(at).kind {
+            Kind::Slider(min, max, step) => Some((rows::get(at).key, min, max, step)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn every_colour_and_setting_of_a_skin_has_its_row_once() {
+    let colours: Vec<&str> = rows::all().flat_map(|at| colours_in(rows::get(at))).map(|c| c.0).collect();
+    for (key, _) in skin::COLOURS {
+        assert_eq!(colours.iter().filter(|k| *k == key).count(), 1, "{key}");
+    }
+    assert_eq!(colours.len(), skin::COLOURS.len());
+    let written: Vec<&str> = rows::all().map(|at| written_key(rows::get(at).key)).collect();
+    for s in parts::SPECS.iter().filter(|s| s.key != "filter-width") {
+        assert_eq!(written.iter().filter(|k| **k == s.key).count(), 1, "{}", s.key);
+    }
+    // (path-slant goes with the slant; the skin's name and who made it are on its card.)
+    for (key, _) in skin::OTHERS.iter().filter(|(k, _)| !["path-slant", "name", "author", "description"].contains(k)) {
+        assert!(written.contains(key) || PARTS.iter().any(|p| p.rows.iter().any(|r| r.key == *key)), "{key} has no row");
+    }
+    assert_eq!(rows::simple().len(), rows::SIMPLE.len());
+}
+
+/// No two rows of a part have one name, no colour of a row either, and nothing says "in a box".
+#[test]
+fn names_are_told_apart() {
+    for p in &PARTS {
+        for (i, r) in p.rows.iter().enumerate() {
+            assert!(p.rows[..i].iter().all(|o| o.name != r.name || o.when.is_some() || r.when.is_some()), "{}: {}", p.name, r.name);
+            let list = colours_in(r);
+            assert!(list.len() == 1 || list.iter().enumerate().all(|(n, c)| !c.1.is_empty() && list[..n].iter().all(|o| o.1 != c.1)), "{}", r.name);
+            assert!(!r.name.is_empty() && !choices(r).iter().any(|c| c.1.is_empty() || c.1.eq_ignore_ascii_case("in a box")), "{}", r.name);
+        }
+    }
+}
+
+/// The search finds a row by its name, its old name, its name in the skin and what's in it.
+#[test]
+fn the_search_finds_every_row() {
+    for at in rows::all() {
+        let r = rows::get(at);
+        for t in [r.name, r.was, r.key, PARTS[at.0].name] {
+            assert!(t.starts_with(|_| true) == !t.is_empty());
+            if !["across", "down", "move-across", "move-down", "where", "side-panel"].contains(&t) {
+                assert!(rows::found(at, &t.to_uppercase()), "{t}");
+            }
+        }
+        for c in colours_in(r).iter().chain(choices(r)) {
+            assert!([c.0, c.1, c.2].iter().all(|t| rows::found(at, t)), "{c:?}");
+        }
+    }
+    let names = |typed: &str| -> Vec<&str> { rows::all().filter(|a| rows::found(*a, typed)).map(|a| rows::get(a).name).collect() };
+    assert!(names("in a box").contains(&"Logo"));
+    assert!(names("marbles").contains(&"Round button colour"));
+    assert!(names("wallpaper-position").contains(&"Left or right"));
+    assert!(names("can't be clicked").contains(&"Text colour"), "a plain apostrophe finds the curly one");
+    assert!(names("zzz").is_empty());
+}
+
+/// Every choice, list and switch writes what the skin reads back.
+#[test]
+fn every_choice_writes_what_the_skin_reads() {
+    for at in rows::all() {
+        let r = rows::get(at);
+        let words: Vec<&str> = match r.kind {
+            Kind::Switch => vec!["true", "false"],
+            _ => choices(r).iter().map(|c| c.0).collect(),
+        };
+        for w in words {
+            let t = word_changes(r.key, w, &theme("")).iter().fold("name: x\n".to_string(), |t, (k, v)| skin::with_value(&t, k, v));
+            let p = skin::parse(&t, "x");
+            assert!(p.notes.is_empty(), "{t}: {:?}", p.notes);
+            assert_eq!(word_of(r.key, &p.theme), w, "{t}");
+        }
+    }
+}
+
+/// What a choice would leave invisible it makes visible; what shared a line stays as it was.
+#[test]
+fn a_choice_shows_what_it_says() {
+    let set = |text: &str, key: &'static str, word: &str| theme(&word_changes(key, word, &theme(text)).iter().fold(text.to_string(), |t, (k, v)| skin::with_value(&t, k, v)));
+    assert!(set("slant: 0\n", "shape", "slanted").slant >= 1.0);
+    assert!(set("radius: 0\n", "shape", "rounded").radius >= 4.0);
+    assert!(set("selection-edge-width: 0\n", "selection-lines", "true").select_edge_w >= 1.0);
+    let t = set("", "scrollbar-show", "never");
+    assert_eq!((word_of("scrollbar-show", &t).as_str(), word_of("sidebar-scrollbar-show", &t).as_str()), ("never", "always"));
+}
+
+#[test]
+fn rows_show_and_work_only_when_they_do_something() {
+    let row = |name: &str| rows::all().map(rows::get).find(|r| r.name == name).unwrap();
+    assert!(shows(row("Corner roundness"), &theme("shape: rounded")) && !shows(row("Corner roundness"), &theme("shape: slanted")));
+    assert!(!shows(row("Wave colour"), &theme("")) && shows(row("Wave colour"), &theme("waves: still")));
+    let pictured = theme("wallpaper: C:\\a.png\n");
+    assert!(!works(row("Blur"), &theme("")) && works(row("Blur"), &pictured) && works(row("Picture"), &theme("")));
+    assert!(!works(row("Picture width"), &theme("wallpaper: C:\\a.png\nwallpaper-fit: stretch\n")));
+    assert!(!works(row("Drive space bar thickness"), &theme("drive-bars: never")));
+}
+
+#[test]
+fn every_slider_value_is_written_and_read_back_the_same() {
+    for (key, min, max, step) in sliders() {
+        let mut v = min;
+        while v <= max {
+            let text = slid("dark: true\n", key, v);
+            let p = skin::parse(&text, "x");
+            assert!(p.notes.is_empty(), "{key} {v}: {:?}\n{text}", p.notes);
+            assert!((shown(&text, key) - v).abs() < 0.01, "{key} at {v}:\n{text}");
+            // What its box shows, typed back, is the same number.
+            assert_eq!(typed_number(key, &label(key, v), step), Some(v), "{key} {v}");
+            v += step;
+        }
+        let (low, high) = ends(key);
+        assert!(low <= min && high >= max, "{key}: the skin takes {low} to {high}");
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(number_changes(key, bad, &theme("")).is_empty(), "{key} {bad}");
+        }
+    }
+}
+
+#[test]
+fn numbers_typed_in_the_box_are_understood_or_waited_for() {
+    let n = |key, t| typed_number(key, t, 1.0);
+    assert_eq!((n("wallpaper-zoom", "50%"), n("wallpaper-zoom", "+120"), n("wallpaper-zoom", " 300 ")), (Some(-100.0), Some(20.0), Some(200.0)));
+    assert_eq!([-100.0, 0.0, 100.0].map(|v| label("wallpaper-zoom", v)), ["50%", "100%", "200%"]);
+    assert_eq!((n("across", "30%"), n("across", "30 %"), n("wallpaper-opacity", "7,4")), (Some(30.0), Some(30.0), Some(7.0)));
+    assert_eq!((n("list-text-size", "Same"), n("list-text-size", "+1")), (Some(0.0), Some(1.0)));
+    assert_eq!((n("wallpaper-opacity", "-5"), n("wallpaper-blur", "51"), n("radius", "1e9")), (Some(0.0), Some(50.0), Some(ends("radius").1)));
+    assert_eq!(typed_number("font-size", "9.5", 0.5), Some(9.5));
+    for half in ["", " ", "-", "+", "%", "abc", "1-", "--5", "NaN", "inf", "-inf", "5 5"] {
+        assert_eq!(n("wallpaper-zoom", half), None, "{half:?}");
+    }
+}
+
+#[test]
+fn a_reset_slider_shows_its_standard_and_keeps_the_rest() {
+    for (key, _, max, _) in sliders() {
+        let text = slid("dark: true\n", key, max);
+        let back = reset(&text, key, &theme(&text));
+        assert_eq!(shown(&back, key), shown("dark: true\n", key), "{key}: {back}");
+        assert_eq!(standard(&text, key, &theme(&text)), shown("dark: true\n", key), "{key}");
+    }
+    let again = |text: &str, key: &str| reset(text, key, &theme(text));
+    assert_eq!(again("name: Mine\r\nwallpaper-opacity: 70 // strong\r\nwallpaper-zoom: -200\r\n", "wallpaper-opacity"), "name: Mine\r\nwallpaper-zoom: -200\r\n");
+    // Across and down share a line: putting one back keeps the other.
+    let both = "wallpaper-position: 30% 70%\r\n";
+    let t = again(both, "across");
+    assert_eq!((shown(&t, "across"), shown(&t, "down")), (50.0, 70.0), "{t}");
+    let t = again(both, "down");
+    assert_eq!((shown(&t, "across"), shown(&t, "down")), (30.0, 50.0), "{t}");
+    assert!(!again(&again(both, "across"), "down").contains("wallpaper-position"));
+    let moved = slid(&slid("", "move-across", -20.0), "move-down", 35.0);
+    assert_eq!(moved.trim(), "wallpaper-offset: -20 35");
+    assert_eq!(again(&moved, "move-across").trim(), "wallpaper-offset: 0 35");
+    assert_eq!(again(&again(&moved, "move-across"), "move-down").trim(), "");
+    assert_eq!(again("name: a\r\n", "wallpaper-blur"), "name: a\r\n");
+    // "Auto" is on until the skin says a number.
+    assert_eq!((auto("row-radius", &theme("")), auto("row-radius", &theme("row-radius: 4")), auto("radius", &theme(""))), (Some(true), Some(false), None));
+}
+
+#[test]
+fn position_uses_words_when_it_can_and_keeps_the_other_half() {
+    assert_eq!(slid("", "across", 0.0).trim(), "wallpaper-position: left");
+    assert_eq!(slid("wallpaper-position: left\n", "down", 0.0).trim(), "wallpaper-position: left top");
+    assert_eq!(slid("wallpaper-position: middle\n", "down", 100.0).trim(), "wallpaper-position: middle bottom");
+    assert_eq!(slid("wallpaper-position: left bottom\n", "across", 30.0).trim(), "wallpaper-position: 30% 100%");
+    assert_eq!(slid("wallpaper-position: 30% 70%\n", "down", 20.0).trim(), "wallpaper-position: 30% 20%");
+    for x in (0..=100).step_by(5) {
+        for y in (0..=100).step_by(5) {
+            let t = slid(&slid("", "across", x as f32), "down", y as f32);
+            assert_eq!((shown(&t, "across"), shown(&t, "down")), (x as f32, y as f32), "{t}");
+        }
+    }
+    let words = ["left top", "middle top", "right top", "left middle", "middle middle", "right middle", "left bottom", "middle bottom", "right bottom"];
+    for (i, w) in words.iter().enumerate() {
+        let (x, y) = grid_place(i);
+        assert_eq!(position_text(x / 100.0, Some(y / 100.0)), *w);
+        let text = format!("wallpaper-position: {w}\n");
+        assert_eq!((shown(&text, "across"), shown(&text, "down")), (x, y), "{w}");
+    }
+}
+
+#[test]
+fn what_else_is_in_the_skins_text_is_kept() {
+    let mut text = "name: Mine\r\nwallpaper-opacity: 10 // my note\r\naccent: #ff0000\r\n".to_string();
+    for v in [20.0, 35.0, 90.0] {
+        text = slid(&text, "wallpaper-opacity", v);
+        assert!(text.contains(&format!("wallpaper-opacity: {} // my note", number(v))), "{text}");
+    }
+    assert!(text.contains("accent: #ff0000") && text.matches("wallpaper-opacity").count() == 1);
+    // Something the text has wrong: the slider shows the standard, and moving it puts it right.
+    assert_eq!(shown("wallpaper-zoom: lots\r\n", "wallpaper-zoom"), 0.0);
+    let fixed = slid("wallpaper-zoom: lots\r\n", "wallpaper-zoom", 50.0);
+    assert!(skin::parse(&fixed, "x").notes.is_empty(), "{fixed}");
+    // The same setting twice: the last line counts, and is the one moved.
+    let twice = slid("wallpaper-blur: 3\r\nwallpaper-blur: 4\r\n", "wallpaper-blur", 9.0);
+    assert_eq!(shown(&twice, "wallpaper-blur"), 9.0, "{twice}");
+}
+
+#[test]
+fn a_slider_maps_the_mouse_to_values_and_pulls_to_its_standard() {
+    for (key, min, max, step) in sliders() {
+        let mid = (min + max) / 2.0;
+        for (x, v) in [(-1e6, min), (1e6, max), (107.0, min), (307.0, max)] {
+            assert_eq!(slide_at(107.0, 200.0, x, (min, max, step), mid), v, "{key}");
+        }
+    }
+    let zoom = (-500.0, 500.0, 1.0);
+    assert_eq!(slide_at(107.0, 200.0, 208.5, zoom, 0.0), 0.0, "very near: exactly it");
+    assert_eq!(slide_at(107.0, 200.0, 212.0, zoom, 0.0), 25.0, "5 away doesn't pull");
+    assert!(slide_at(0.0, 0.0, 5.0, zoom, 0.0).is_finite(), "squashed to nothing");
+}
+
+#[test]
+fn the_picture_on_the_pad_moves_with_the_mouse() {
+    // Smaller than the pad (room to move): dragged right, it goes right.
+    assert_eq!(pan_place((0.0, 0.0), (30.0, 0.0), (60.0, 40.0)), (50.0, 0.0));
+    assert_eq!(pan_place((50.0, 50.0), (-15.0, 10.0), (60.0, 40.0)), (25.0, 75.0));
+    // Bigger than the pad: dragged right, its left side comes into view.
+    assert_eq!(pan_place((100.0, 0.0), (30.0, 0.0), (-60.0, -40.0)), (50.0, 0.0));
+    assert_eq!(pan_place((10.0, 90.0), (-1000.0, 1000.0), (60.0, 40.0)), (0.0, 100.0));
+    // No room, or nonsense: it stays.
+    assert_eq!(pan_place((30.0, 70.0), (25.0, 25.0), (0.4, -0.2)), (30.0, 70.0));
+    assert_eq!(pan_place((30.0, 70.0), (f32::NAN, f32::INFINITY), (60.0, 40.0)), (30.0, 70.0));
+}
+
+#[test]
+fn colours_are_shown_and_typed_as_a_skin_writes_them() {
+    let lib = skin::Library::new();
+    let chrome = skin::built_in_theme("chrome");
+    let all = colours(&lib.find("chrome").unwrap().text);
+    let bar = "#fdfdfd, #c3cddb 45%, #8d9db8 55%, #dfe6f0";
+    assert_eq!(all[colour_at("title-bar")].text, bar);
+    assert_eq!(all[colour_at("title-bar")].paint, chrome.titlebar_paint);
+    assert_eq!(all[colour_at("tab-line")].follows.as_deref().map(follows_words).as_deref(), Some("Same as Accent colour"));
+    assert_eq!(follows_words("accent 20%"), "Accent colour at 20%");
+    assert_eq!(typed_value("title-bar", bar).as_deref(), Some(bar));
+    assert_eq!(typed_value("toolbar", " #ABCDEF; ").as_deref(), Some("#abcdef"));
+    assert_eq!(typed_value("toolbar", "ABCDEF").as_deref(), Some("#abcdef"), "pasted without its #");
+    assert_eq!(typed_value("tab-line", "Accent 50%").as_deref(), Some("accent 50%"));
+    assert_eq!(typed_value("tab", "none").as_deref(), Some("none"));
+    for bad in ["#fdfdfd, #c3", "#fdfdfd,", "red, blue", "#fdfdfd, #c3cddb 4x%", "", "#12", "acc", "tab-line", "#fff // x"] {
+        assert_eq!(typed_value("tab-line", bad), None, "{bad:?}");
+    }
+    // One of a gradient's colours changes alone.
+    let red = Color::hex(0xff0000);
+    assert_eq!(paint_text(&with_stop(&chrome.titlebar_paint, 1, red)), "#fdfdfd, #ff0000 45%, #8d9db8 55%, #dfe6f0");
+    assert_eq!(with_stop(&Color::hex(0x010203).into(), 0, red), Paint::from(red));
+}
+
+/// A menu's colours count only with a background of its own: changing one gives it that, and nothing
+/// else about the menu changes.
+#[test]
+fn a_menu_colour_shows_at_once() {
+    let set = |text: &str, key: &'static str, v: &str| colour_changes(key, v.into(), &theme(text)).iter().fold(text.to_string(), |t, (k, v)| skin::with_value(&t, k, v));
+    let start = "dark: true\npanel: #202020\n";
+    let t = theme(&set(start, "menu-text", "#ff0000"));
+    let look = crate::kit::droplist::DropLook::menu(&t);
+    assert_eq!((skin::hex_of(look.text), skin::hex_of(look.back)), ("#ff0000".into(), "#202020".into()));
+    assert_eq!((word_of("menu-pick", &t), word_of("menu-pick", &theme(start))), ("tint".into(), "tint".into()));
+    assert_eq!(word_of("menu-pick", &theme("dark: true\nmenu: #303030\n")), "accent", "skins from before stay as they were");
+    assert!(!set("dark: true\nmenu: #303030\n", "menu-text", "#ff0000").contains("menu-pick"));
+}
+
+/// "Light" makes a dark skin light, its accent kept, and "Dark" puts it back as it was.
+#[test]
+fn a_skin_turns_light_and_back() {
+    let lib = skin::Library::new();
+    for id in [skin::DEFAULT, skin::DEFAULT_LIGHT, "chrome"] {
+        let start = skin::with_value(&lib.find(id).unwrap().text, "name", "Mine");
+        let was = theme(&start).dark;
+        let turn = |text: &str, dark: bool| {
+            let text = skin::with_value(text, "dark", if dark { "true" } else { "false" });
+            turned(&text, &colours(&text), dark).iter().fold(text.clone(), |t, (k, v)| skin::with_value(&t, k, v))
+        };
+        let other = turn(&start, !was);
+        let (a, b) = (theme(&start), theme(&other));
+        assert!(skin::parse(&other, "x").notes.is_empty(), "{id}: {:?}", skin::parse(&other, "x").notes);
+        assert_eq!(a.accent, b.accent, "{id}");
+        assert!((a.window.r < 0.5) != (b.window.r < 0.5) && (a.text.r < 0.5) != (b.text.r < 0.5), "{id}");
+        assert!(a.window.r < 0.5 || b.window.r < 0.25, "{id}");
+        assert!(!hard_to_read("text", &colours(&other)) && !hard_to_read("sidebar-text", &colours(&other)), "{id}");
+        assert!(turned(&other, &colours(&other), !was).is_empty(), "{id}: once is enough");
+        let back = theme(&turn(&other, was));
+        for (x, y) in [(a.window, back.window), (a.text, back.text), (a.panel, back.panel)] {
+            assert!((x.r - y.r).abs() < 0.04 && (x.g - y.g).abs() < 0.04 && (x.b - y.b).abs() < 0.04, "{id}");
+        }
+    }
+}
+
+#[test]
+fn words_that_are_hard_to_read_are_said_and_made_readable() {
+    let bad = colours("dark: true\nbackground: #101010\npanel: #101010\ntext: #181818\naccent: #ffffff\naccent-text: #ffffff\n");
+    assert!(hard_to_read("text", &bad) && hard_to_read("accent-text", &bad));
+    for key in ["text", "accent-text"] {
+        let better = readable(key, &bad).unwrap();
+        let mut fixed = bad.clone();
+        fixed[colour_at(key)].paint = better.into();
+        assert!(!hard_to_read(key, &fixed), "{key}");
+    }
+    assert!(!hard_to_read("accent", &bad), "only words are looked at");
+    for (text, on) in TEXT_ON {
+        assert!(skin::COLOURS.iter().any(|c| c.0 == text) && skin::COLOURS.iter().any(|c| c.0 == on), "{text} on {on}");
+    }
+    // Glint's own skins read well.
+    let lib = skin::Library::new();
+    for id in [skin::DEFAULT, skin::DEFAULT_LIGHT] {
+        let all = colours(&lib.find(id).unwrap().text);
+        for (key, _) in TEXT_ON {
+            assert!(!hard_to_read(key, &all), "{id}: {key}");
+        }
+    }
+}
+
+#[test]
+fn the_picker_keeps_its_hue_and_goes_through_every_shade() {
+    for c in [0xff0000, 0x00ff00, 0x3366cc, 0x808080, 0xffffff, 0x000000, 0x123456] {
+        let c = Color::hex(c);
+        assert_eq!(skin::hex_of(picker::Hsv::of(c).color(1.0)), skin::hex_of(c));
+    }
+    let now = |text: &str| colours(text)[colour_at("accent")].clone();
+    let blue = now("accent: #0000ff\n");
+    let mut p = Picker::new((0, 2), "accent", &blue);
+    let b = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let black = p.drag(Pick::Shade, b, Point::new(100.0, 500.0), &blue);
+    assert_eq!(skin::hex_of(black), "#000000");
+    let shown = now("accent: #000000\n");
+    p.follow(&shown);
+    let back = p.drag(Pick::Shade, b, Point::new(100.0, 0.0), &shown);
+    assert_eq!(skin::hex_of(back), "#0000ff", "black didn't lose the blue");
+    assert!(p.drag(Pick::SeeThrough, b, Point::new(50.0, 0.0), &blue).a < 0.6);
+    assert!(picker::follows("accent").all(|i| picker::FOLLOW[i].0 != "accent"));
+}
+
+#[test]
+fn esc_puts_back_the_text_from_before_the_drag() {
+    let mut d = Dragging::new(Grab::Slide((0, 0), 0.0));
+    assert_eq!(d.put_back("mine"), None, "nothing changed yet");
+    d.changing("mine", "before");
+    d.changing("mine", "during");
+    assert_eq!(d.put_back("MINE"), Some(("mine", "before")));
+    assert_eq!(d.put_back("other"), None, "another skin in use now");
+}
+
+#[test]
+fn the_wallpaper_is_named_as_glint_finds_it() {
+    use std::path::Path;
+    let picture_of = |t: &str| skin::value_in(t, "wallpaper").unwrap_or_default();
+    let skins = Path::new(r"C:\Users\x\AppData\Roaming\Glint\skins");
+    let pack = Path::new(r"C:\Users\x\AppData\Roaming\Glint\skins\beach");
+    assert_eq!(written_picture(Path::new(r"C:\Users\x\AppData\Roaming\Glint\skins\beach\sea.jpg"), Some(pack), skins), "sea.jpg");
+    // In the skins folder, for a skin in a folder of its own: its full path (a bg.png next to
+    // the skin would be found first by its name).
+    assert_eq!(written_picture(Path::new(r"C:\Users\x\AppData\Roaming\Glint\skins\sun.png"), Some(pack), skins), r"C:\Users\x\AppData\Roaming\Glint\skins\sun.png");
+    assert_eq!(written_picture(Path::new(r"c:\users\X\appdata\roaming\glint\SKINS\sun.png"), Some(skins), skins), "sun.png");
+    assert_eq!(written_picture(Path::new(r"c:\users\X\appdata\roaming\glint\SKINS\sun.png"), None, skins), "sun.png");
+    assert_eq!(written_picture(Path::new(r"D:\Pictures\cat.jpg"), Some(pack), skins), r"D:\Pictures\cat.jpg");
+    // Names that start with a quote or a space, or a network path, come back as written.
+    for name in ["'90s.png", " sea.png", "sea.png ", "\"x\".png", "//server/share/a.png", r"\\server\share\a.png", "a;", r"D:\My Pictures\a b.jpg"] {
+        let t = skin::with_value("name: a\r\n", "wallpaper", name);
+        assert_eq!(picture_of(&t), name, "{t}");
+    }
+}
+
+#[test]
+fn nearby_pictures_are_the_skin_folders_pictures_newest_first() {
+    let dir = std::env::temp_dir().join(format!("glint-nearby-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("inner")).unwrap();
+    let now = std::time::SystemTime::now();
+    for (name, age) in [("old.jpg", 300), ("new.PNG", 10), ("mid.webp", 100), ("notes.txt", 0), ("skin.glint", 0)] {
+        let f = std::fs::File::create(dir.join(name)).unwrap();
+        f.set_modified(now - std::time::Duration::from_secs(age)).unwrap();
+    }
+    std::fs::File::create(dir.join("inner").join("deep.jpg")).unwrap();
+    let names = |v: Vec<PathBuf>| v.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+    assert_eq!(names(nearby_pictures(&dir, 8)), ["new.PNG", "mid.webp", "old.jpg"]);
+    assert_eq!(names(nearby_pictures(&dir, 2)), ["new.PNG", "mid.webp"]);
+    assert!(nearby_pictures(&dir.join("not there"), 8).is_empty());
+    // Not a real picture: none, and not "too big".
+    let (pic, too_big) = read_small(&dir.join("old.jpg").to_string_lossy(), 320);
+    assert!(pic.is_none() && !too_big);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(same_path(std::path::Path::new(r"C:\Skins\Sea.JPG"), "c:/skins/sea.jpg"));
+    assert!(!same_path(std::path::Path::new(r"C:\Skins\sea.jpg"), "") && !same_path(std::path::Path::new(r"C:\Skins\sea.jpg"), r"C:\Skins\sea.jpeg"));
+}
+
+/// An editor (not shown: only its state is used) with a skin of one's own in use.
+fn editor(text: &str) -> (SkinWindow, AppState) {
+    let mut app = AppState::for_tests(Settings::default());
+    app.skins.add_for_tests("file:Mine", text);
+    app.settings.skin = "file:Mine".into();
+    app.theme = theme(text);
+    let mut w = create(HWND::default(), &app.theme, None).expect("a window");
+    w.size = (1120.0, 660.0);
+    w.edit = true;
+    w.layout(&app);
+    (w, app)
+}
+
+fn text_of(app: &AppState) -> String {
+    app.skins.find("file:Mine").unwrap().text.clone()
+}
+
+fn row(key: &str) -> At {
+    rows::all().find(|a| rows::get(*a).key == key).unwrap()
+}
+
+#[test]
+fn changes_are_undone_redone_and_shown_as_before() {
+    let start = "name: Mine\ndark: true\n";
+    let (mut w, mut app) = editor(start);
+    w.change_text(&mut app, |t| skin::with_value(t, "radius", "9"));
+    w.change_text(&mut app, |t| skin::with_value(t, "shape", "straight"));
+    let end = text_of(&app);
+    assert!(end.contains("radius: 9") && end.contains("shape: straight"));
+    w.undo_step(&mut app, false);
+    assert!(text_of(&app).contains("radius: 9") && !text_of(&app).contains("straight"));
+    w.undo_step(&mut app, false);
+    assert_eq!(text_of(&app), start);
+    w.undo_step(&mut app, true);
+    w.undo_step(&mut app, true);
+    assert_eq!(text_of(&app), end);
+    // "Before" shows the first text, and letting go brings the changes back.
+    w.show_before(&mut app);
+    w.end_before(&mut app);
+    assert_eq!(text_of(&app), end);
+    assert!(w.before.is_none());
+}
+
+#[test]
+fn a_drag_is_one_step_and_esc_puts_it_back() {
+    let (mut w, mut app) = editor("name: Mine\ndark: true\nshape: rounded\nradius: 3\n");
+    app.settings.skins_all = true;
+    w.layout(&app);
+    let at = row("radius");
+    let before = text_of(&app);
+    w.start_dragging(Grab::Slide(at, 0.0));
+    for v in [5.0, 8.0, 12.0] {
+        w.slide_to(at, v, &mut app);
+    }
+    w.end_dragging();
+    assert!(text_of(&app).contains("radius: 12"));
+    w.undo_step(&mut app, false);
+    assert_eq!(text_of(&app), before, "one undo for the whole drag");
+    w.start_dragging(Grab::Slide(at, 0.0));
+    w.slide_to(at, 7.0, &mut app);
+    w.cancel_dragging(&mut app);
+    assert_eq!(text_of(&app), before);
+}
+
+/// Tab goes through everything and comes round; choices side by side are one stop.
+#[test]
+fn tab_reaches_every_setting() {
+    let (mut w, mut app) = editor("name: Mine\ndark: true\n");
+    app.settings.skins_all = true;
+    for part in 0..PARTS.len() {
+        w.part = part;
+        w.focus = None;
+        w.layout(&app);
+        let mut been: Vec<Hot> = Vec::new();
+        for _ in 0..300 {
+            w.move_focus(1, &app);
+            let f = w.focus.unwrap();
+            if been.contains(&f) {
+                break;
+            }
+            been.push(f);
+        }
+        for s in w.page.spots.iter().filter(|s| s.scrolls && w.enabled(s.hot, &app)) {
+            let same = |f: &Hot| match (*f, s.hot) {
+                (Hot::Choice(a, _), Hot::Choice(b, _)) | (Hot::Grid(a, _), Hot::Grid(b, _)) => a == b,
+                (Hot::Thumb(a, _) | Hot::Browse(a), Hot::Thumb(b, _) | Hot::Browse(b)) => a == b,
+                (a, b) => a == b,
+            };
+            assert!(been.iter().any(same), "{}: {:?}", PARTS[part].name, s.hot);
+        }
+    }
+}
+
+/// Everything fits at every size the window can have, in a thin, a plain and a wide font, with
+/// buttons and with drop-downs: nothing overlaps, nothing is outside, no word is cut.
+#[test]
+fn nothing_is_cut_on_any_page() {
+    let mut said = Vec::new();
+    for font in ["Segoe UI Light, Segoe UI", "Segoe UI Variable Text, Segoe UI", "Verdana, Tahoma, Segoe UI"] {
+        for era in ["none", "98", "xp", "7"] {
+            let text = format!("name: Mine\ndark: true\nera: {era}\nwallpaper: C:\\a.png\nwaves: still\nlogo-style: box\ncaption-buttons: marbles\nsidebar-style: panels\nselection-lines: true\nscrollbar-grip: true\nbevels: true\ntext: #101010\n");
+            let (mut w, mut app) = editor(&text);
+            app.theme.font = font.into();
+            w.apply_theme(&app.theme);
+            for style in [OptionStyle::Buttons, OptionStyle::DropDowns] {
+                app.settings.option_style = style;
+                for all in [false, true] {
+                    app.settings.skins_all = all;
+                    for width in [MIN_W, 1000.0, 1120.0, 1500.0, 2200.0] {
+                        for part in 0..if all { PARTS.len() } else { 1 } {
+                            (w.size, w.part, w.edit) = ((width, MIN_H), part, true);
+                            w.layout(&app);
+                            said.extend(wrong(&mut w, &app).into_iter().map(|s| format!("{font} {era} {style:?} {all} {width}: {s}")));
+                        }
+                    }
+                }
+            }
+            w.edit = false;
+            for width in [MIN_W, 1300.0] {
+                w.size = (width, MIN_H);
+                w.layout(&app);
+                assert!(w.page.spots.iter().all(|s| s.rect.x >= 0.0 && s.rect.right() <= width), "{font} {era} {width}");
+            }
+        }
+    }
+    said.sort();
+    assert!(said.is_empty(), "{} wrong:\n{}", said.len(), said[..said.len().min(40)].join("\n"));
+}
+
+/// What is wrong with the page as it's laid out.
+fn wrong(w: &mut SkinWindow, app: &AppState) -> Vec<String> {
+    let mut out = Vec::new();
+    let page = w.page.clone();
+    for (i, a) in page.spots.iter().enumerate() {
+        let room = if a.scrolls { page.view.w } else { w.size.0 };
+        let left = if a.scrolls { page.view.x } else { 0.0 };
+        if a.rect.x < left || a.rect.right() > left + room + 0.5 || a.rect.w < 1.0 {
+            out.push(format!("{:?} is outside: {:?}", a.hot, a.rect));
+        }
+        for b in &page.spots[..i] {
+            let (x, y) = (a.rect.right().min(b.rect.right()) - a.rect.x.max(b.rect.x), a.rect.bottom().min(b.rect.bottom()) - a.rect.y.max(b.rect.y));
+            let inside = matches!((a.hot, b.hot), (Hot::SearchClear, Hot::Search));
+            if a.scrolls == b.scrolls && x > 1.0 && y > 1.0 && !inside {
+                out.push(format!("{:?} lies on {:?}", a.hot, b.hot));
+            }
+        }
+    }
+    if page.picture.w < 300.0 || page.picture.h < 150.0 {
+        out.push(format!("the picture is {:?}", page.picture));
+    }
+    let style = crate::render::TextStyle::new(Color::hex(0));
+    for l in &page.lines {
+        for (text, b) in &l.name {
+            if w.renderer.measure(text, &style) > b.w + 0.5 {
+                out.push(format!("the name {text} is cut"));
+            }
+        }
+        let small = style.clone().size(kit::size::NOTE_FONT);
+        for (text, b) in &l.note {
+            if w.renderer.measure(text, &small) > b.w + 0.5 {
+                out.push(format!("the note {text} is cut"));
+            }
+        }
+        for s in page.spots.iter().filter(|s| s.scrolls) {
+            for (text, b) in &l.name {
+                let wide = w.renderer.measure(text, &style);
+                if s.rect.y < b.bottom() - 1.0 && s.rect.bottom() > b.y + 1.0 && s.rect.x < b.x + wide {
+                    out.push(format!("{:?} lies on the name {text}", s.hot));
+                }
+            }
+        }
+    }
+    let _ = app;
+    out
+}
+
+/// "Simple" is what a new person sees; a settings file from before is read as ever.
+#[test]
+fn the_editor_opens_simple() {
+    assert!(!Settings::default().skins_all);
+    let old: Settings = serde_json::from_str(r#"{"SkinsPopped":true,"SkinsWindow":"wide"}"#).unwrap();
+    assert!(!old.skins_all);
 }

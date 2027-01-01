@@ -857,7 +857,7 @@ impl Theme {
     }
 
     /// A see-through `input` laid over `under` (solid): how a field looks on a surface of that
-    /// colour, for Windows' text box in it (the Settings and Skins windows' fields lie on `window`).
+    /// colour, for Windows' text box in it (the Settings window's and the skin editor's fields lie on `window`).
     pub fn input_over(&self, under: Color) -> Color {
         under.with_alpha(1.0).mix(self.input.with_alpha(1.0), self.input.a).with_alpha(1.0)
     }

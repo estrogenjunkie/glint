@@ -1168,9 +1168,9 @@ pub struct Settings {
     pub settings_new_look: bool,
     /// "Option style": buttons | dropdowns.
     pub option_style: OptionStyle,
-    /// The Skins window is popped out (its own big window, not beside the main window), and
-    /// where it was last: left, top, width, height in screen pixels.
-    pub skins_popped: bool,
+    /// The skin editor shows every setting ("Everything"), not only the main ones; and where its
+    /// window was last: left, top, width, height in screen pixels.
+    pub skins_all: bool,
     pub skins_bounds: Option<[i32; 4]>,
     /// Show hidden files and folders (greyed). Ctrl+H.
     pub show_hidden: bool,
@@ -1413,7 +1413,7 @@ impl Default for Settings {
             settings_opens: SettingsOpens::Tab,
             settings_new_look: true,
             option_style: OptionStyle::Buttons,
-            skins_popped: false,
+            skins_all: false,
             skins_bounds: None,
             show_hidden: false,
             show_system: false,

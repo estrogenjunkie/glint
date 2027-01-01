@@ -108,7 +108,7 @@ fn the_logo_is_the_glint_box_unless_a_skin_names_another_word() {
     assert_eq!(p.theme.logo_text, "MOSS");
     assert_eq!((p.theme.logo, p.theme.logo_ink), (Color::hex(0x3a7d44), Color::hex(0x000000)));
     assert_eq!(parse("logo-text: Glint Dark", "x").theme.logo_text, "Glint Dark");
-    // What the Skins window writes for a word typed in its Logo box.
+    // What the skin editor writes for a word typed in its Logo box.
     assert_eq!(logo_word("   "), DEFAULT_LOGO_TEXT);
     assert_eq!(logo_word(""), DEFAULT_LOGO_TEXT);
     assert_eq!(logo_word(" Moss "), "Moss");
@@ -434,7 +434,7 @@ fn files_are_written_atomically_and_listed() {
     lib.take_own(listed.clone());
     assert_eq!(lib.find("file:Rose\\Pink").map(|e| e.name.as_str()), Some("Rose"));
     assert_eq!(lib.theme("file:Pink", true).wallpaper, dir.join("Pink").join("pink.png").to_string_lossy());
-    // Its picture next to it is found for the Skins window's notes too.
+    // Its picture next to it is found for the skin editor's notes too.
     assert!(lib.notes("file:Pink").is_empty() && lib.notes("file:Rose\\Pink").is_empty(), "{:?}", lib.notes("file:Pink"));
     assert_eq!(lib.theme("file:Rose\\Pink", true).wallpaper, dir.join("Rose").join("pink.png").to_string_lossy());
     assert!(listed[0].text.contains("#654321"));
@@ -1639,7 +1639,7 @@ fn the_logo_word_is_cut_at_whole_letters() {
     assert_eq!(take_letters("plain", 3), "pla");
 }
 
-/// A bare wallpaper name is looked up on disk once, not at every slider step in the Skins window;
+/// A bare wallpaper name is looked up on disk once, not at every slider step in the skin editor;
 /// a change in the skins folder (refresh) makes it look again.
 #[test]
 fn a_bare_wallpaper_name_is_looked_up_once_until_the_folder_changes() {

@@ -984,6 +984,141 @@ impl Toolbar {
     }
 }
 
+/// A small picture of the toolbar in `rect` for the skin editor, as `paint` draws it: the arrows, the
+/// path `steps` (the last one is the folder you're in), Sort, View and Commands. `title_h` is how tall
+/// the title bar over it is.
+pub(crate) fn sample(r: &mut Renderer, theme: &Theme, rect: Rect, title_h: f32, steps: &[&str]) {
+    let old = theme.era.old();
+    if old {
+        retrotool::band(r, theme, rect, Rect::new(rect.x, rect.y - title_h, rect.w, rect.h + title_h), true);
+    } else {
+        r.fill_paint(rect, 0.0, &theme.through(&theme.toolbar_paint));
+        r.fill_rect(Rect::new(rect.x, rect.bottom() - theme.toolbar_line_w, rect.w, theme.toolbar_line_w), theme.toolbar_line);
+    }
+    let liquid = theme.buttons == ButtonStyle::Liquid;
+    let side = size::NAV_BUTTON;
+    let (mid, mut x) = (rect.y + rect.h / 2.0, rect.x + 8.0);
+    for part in [Part::Sidebar, Part::Back, Part::Forward, Part::Up, Part::Refresh] {
+        let b = Rect::new(x, (mid - side / 2.0).round(), side, side);
+        x += side + 2.0;
+        let on = part != Part::Forward;
+        if old {
+            let tool = match part {
+                Part::Sidebar => Tool::Folders,
+                Part::Back => Tool::Back,
+                Part::Forward => Tool::Forward,
+                Part::Up => Tool::Up,
+                _ => Tool::Refresh,
+            };
+            retrotool::nav_button(r, theme, b, tool, Look { enabled: on, hot: false, pressed: false, checked: part == Part::Sidebar });
+        } else if liquid {
+            Toolbar::paint_liquid_button(r, theme, part, b, on, false, false, true);
+        } else if matches!(part, Part::Back | Part::Forward) && !theme.back_button.is_clear() {
+            Toolbar::paint_back_button(r, theme, part, b, on, false, false);
+        } else if part == Part::Sidebar {
+            Toolbar::paint_sidebar_switch(r, b, true, theme.muted);
+        } else {
+            Toolbar::paint_glyph(r, part, b, if on { theme.muted } else { theme.disabled });
+        }
+    }
+
+    // Sort, View and Commands, from the right.
+    let show = theme.parts.tool_buttons();
+    let era_show = theme.parts.get(P::ToolButtons).map(|_| show);
+    let caps = theme.parts.on(P::ButtonCaps) || old;
+    let style = TextStyle::new(theme.muted).semibold();
+    let mut right = rect.right() - 8.0;
+    for (part, word) in [(Part::Commands, ""), (Part::View, "View"), (Part::Sort, "Sort")] {
+        let label = if caps { word.to_uppercase() } else { word.to_string() };
+        let show = if part == Part::Commands { ToolButtons::Icons } else { show };
+        let words = r.measure(&label, &style);
+        let w = match show {
+            // (Old Windows' own buttons are as wide as the real toolbar's.)
+            _ if old && part != Part::Commands => {
+                let words = if part == Part::Sort { SORT_W } else { VIEW_W };
+                match era_show {
+                    Some(ToolButtons::Icons) => ICON_ONLY_W,
+                    Some(ToolButtons::Both) => words + ICON_ROOM,
+                    _ => words,
+                }
+            }
+            ToolButtons::Icons => side,
+            ToolButtons::Words => words + 24.0,
+            ToolButtons::Both => words + ICON_ROOM + 20.0,
+        };
+        let b = Rect::new(right - w, (mid - size::INPUT_H / 2.0).round(), w, size::INPUT_H);
+        right -= w + 4.0;
+        if old {
+            if part == Part::Commands {
+                retrotool::commands_button(r, theme, b, false);
+            } else {
+                retrotool::word_button(r, theme, b, &word.to_uppercase(), false, era_show);
+            }
+            continue;
+        }
+        let boxed = liquid || theme.bevels || crate::kit::old_windows(theme);
+        if liquid {
+            Toolbar::paint_capsule(r, theme, b, &label, false);
+        } else if boxed {
+            crate::kit::push_button(r, theme, b.inset(1.0, 1.0), &label, crate::kit::Look::enabled(), false);
+        }
+        let c = Point::new(b.x + b.w / 2.0, mid);
+        match show {
+            ToolButtons::Icons if !boxed || part == Part::Commands => Toolbar::face_icon(r, part, c, if boxed { theme.button_text } else { theme.muted }),
+            ToolButtons::Words if !boxed => r.text(&label, b, &style.align(Align::Center)),
+            ToolButtons::Both if !boxed => {
+                let left = (b.x + (b.w - words - ICON_ROOM) / 2.0).round();
+                Toolbar::face_icon(r, part, Point::new(left + 7.0, mid), theme.muted);
+                r.text(&label, Rect::new(left + ICON_ROOM, b.y, words + 2.0, b.h), &style);
+            }
+            _ => {}
+        }
+    }
+
+    // The address bar.
+    let field = Rect::new(x + 6.0, (mid - size::INPUT_H / 2.0).round(), (right - x - 10.0).max(20.0), size::INPUT_H);
+    let plain = TextStyle::new(theme.text);
+    if old {
+        let field = field.center(field.w, ERA_FIELD_H);
+        retrotool::field(r, theme, field, false);
+        let words = steps.join(if theme.era == Era::Win7 { "  \u{25b8}  " } else { "\\" });
+        r.text(&words, field.inset(8.0, 0.0), &plain);
+        return;
+    }
+    fill_field(r, theme, field, false);
+    let current = theme.parts.path_current();
+    let boxed = !liquid && current == crate::skin::parts::PathCurrent::Box;
+    let lean = theme.path_lean();
+    r.push_clip(field);
+    let mut x = field.x + 4.0;
+    for (i, step) in steps.iter().enumerate() {
+        let last = i + 1 == steps.len();
+        let style = match last {
+            true if !boxed && current != crate::skin::parts::PathCurrent::Plain => plain.color(theme.text_strong).bold(),
+            true => plain.color(theme.text_strong),
+            false => plain.color(if boxed { theme.muted } else { theme.text }),
+        };
+        let inset = 8.0 + if last { lean } else { 0.0 };
+        let w = r.measure(step, &style).ceil() + 2.0 * inset;
+        let b = Rect::new(x, field.y + 3.0, w, field.h - 6.0);
+        if last && boxed {
+            pathbar::fill_box_paint(r, theme, b, lean, &theme.through(&theme.chip_paint));
+        }
+        r.text(step, Rect::new(b.x + inset, b.y, w - 2.0 * inset + 1.0, b.h), &style);
+        x += w;
+        if !last {
+            let ink = theme.muted.with_alpha(0.8);
+            match theme.parts.path_sep() {
+                None => pathbar::chevron_right(r, Point::new(x + 6.0, mid), 3.5, ink),
+                Some(sign) => r.text(sign, Rect::new(x, b.y, 12.0, b.h), &TextStyle::new(ink).align(Align::Center)),
+            }
+            x += 12.0;
+        }
+    }
+    r.pop_clip();
+    lucide::draw_at(r, lucide::SEARCH, Point::new(field.right() - 16.0, mid), 15.0, theme.muted);
+}
+
 /// The shadow under white words and signs on liquid buttons: the glass's darkest colour, darker.
 fn text_shadow(theme: &Theme) -> Color {
     theme.chip_paint.last().darker(0.5).with_alpha(0.8)

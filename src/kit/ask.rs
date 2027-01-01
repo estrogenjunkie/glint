@@ -123,7 +123,7 @@ impl AskBox {
     }
 
     /// Draws a question over `area`: `id` tells questions apart, `yes` is the yes button's label
-    /// ("DELETE"). The Skins window asks this way too.
+    /// ("DELETE"). The skin editor asks this way too.
     #[allow(clippy::too_many_arguments)]
     pub fn paint_question(&mut self, r: &mut Renderer, theme: &Theme, id: u64, title: &str, text: &str, yes: &str, area: Rect) {
         if id != self.seen {

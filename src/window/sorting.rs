@@ -1,6 +1,6 @@
 //! The main window's side of the custom sort order's editor (sortwin.rs): opening it beside the
 //! window (closing Settings), keeping it there as the window moves and changes size, and handing it
-//! its messages under the window's guard, as for the Skins window.
+//! its messages under the window's guard, as for the skin editor.
 
 use super::*;
 use crate::sortwin;
@@ -25,12 +25,8 @@ pub(super) fn open_sort(hwnd: HWND, ptr: *mut Window) {
             BUSY.with(|b| b.set(false));
             return;
         }
-        // The editor takes over from Settings and the Skins window (one docked window at a time).
-        // (Settings as a tab isn't docked: it stays.)
+        // The editor takes over from Settings (as a tab, that stays).
         if let Some(s) = (*ptr).settings_win.as_ref().filter(|s| !s.is_tab()) {
-            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(s.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
-        }
-        if let Some(s) = (*ptr).skin_win.as_ref() {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(s.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
         BUSY.with(|b| b.set(true));

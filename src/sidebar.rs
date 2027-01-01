@@ -151,7 +151,7 @@ const PICK_PIN_HERE: u32 = 14;
 const PICK_DISK_SPACE: u32 = 15;
 const PICK_HIDE_WORKSPACES: u32 = 16;
 const PICK_SHOW_WORKSPACES: u32 = 17;
-/// Settings' own right-click menu: what the Settings window doesn't have, the Skins window and
+/// Settings' own right-click menu: what the Settings window doesn't have, the skin editor and
 /// Folder rules a click away, its About page, and Exit.
 const PICK_SETTINGS: u32 = 20;
 const PICK_SKINS: u32 = 21;
@@ -1958,7 +1958,7 @@ impl Component for Sidebar {
 /// panel's round corners at the top (lighter when `lit`), a shine along its top, and the title in
 /// bold with a slight shadow. Outlined in the accent while something dragged would go into it. `open`:
 /// its group isn't folded.
-fn paint_panel_header(r: &mut Renderer, theme: &Theme, row: Rect, title: &str, lit: bool, dropping: bool, open: bool) {
+pub(crate) fn paint_panel_header(r: &mut Renderer, theme: &Theme, row: Rect, title: &str, lit: bool, dropping: bool, open: bool) {
     let radius = theme.corner(row.h);
     let paint = if lit { theme.panel_header.lighter(if theme.dark { 0.1 } else { 0.3 }) } else { theme.through(&theme.panel_header) };
     // The bar reaches on below its bottom, out of sight, so only its top corners are round.
@@ -2073,7 +2073,7 @@ fn draw_drive_glyph(r: &mut Renderer, icon: Rect, outline: Color, light: Color) 
 /// 98 / 2000's progress bar for a drive's use in `bar`: a thin sunken frame, the skin's
 /// `usage-bar` inside it and `usage-fill` blocks with gaps of the face between them, as far as
 /// `used` (0 to 1) reaches.
-fn classic_usage(r: &mut Renderer, theme: &Theme, bar: Rect, used: f32) {
+pub(crate) fn classic_usage(r: &mut Renderer, theme: &Theme, bar: Rect, used: f32) {
     let bar = Rect::new(r.snap(bar.x), r.snap(bar.y), r.snap(bar.w), r.snap(bar.h));
     let (hl, _, sh, _) = crate::retro::bevel_colours(theme, theme.toolbar);
     r.fill_paint(bar, 0.0, &theme.bar_track_paint);
