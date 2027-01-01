@@ -1,6 +1,7 @@
 //! Disk space (Ctrl+Shift+U): what fills a drive.
 //!
-//! A look goes through every folder on the drive on a thread of its own and keeps:
+//! A look goes through every folder on the drive in the background (with several threads at once on a
+//! solid-state drive) and keeps:
 //! - the folders and files big enough to matter, as a tree (Big ring, Tree and map and All drives
 //!   draw it), each with its kind and when it last changed; smaller ones are folded into their
 //!   folder's total;
@@ -13,18 +14,24 @@
 //!
 //! As everywhere else in Glint, every file counts (hidden or not), junctions and symbolic links are
 //! never followed, and a folder that can't be read counts as empty. A file with several names (hard
-//! links) counts once.
+//! links) counts once: under the name that comes first when the folders are gone through one by one,
+//! whichever thread comes upon it first.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use windows::core::PCWSTR;
-use windows::Win32::Storage::FileSystem::{GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetVolumeInformationW, WIN32_FIND_DATAW};
+use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, HANDLE};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetFileInformationByHandleEx, GetVolumeInformationW,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, WIN32_FIND_DATAW,
+};
 use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
 
-use crate::folder;
-use crate::search;
+use crate::{fastbin, folder, search, shell};
 
 const ATTR_DIRECTORY: u32 = 0x10;
 const ATTR_SPARSE: u32 = 0x200;
@@ -47,6 +54,8 @@ const GREW_MAX: usize = 30;
 const HIDDEN_AT_LEAST: u64 = 1024 * 1024;
 /// Files smaller than this aren't checked for a second name (`Links`).
 const LINKS_AT_LEAST: u64 = 1024 * 1024;
+/// How much of a folder's listing a thread takes in at a time (`list_with_ids`), in bytes.
+const LISTING: usize = 64 * 1024;
 /// The first line of a remembered look.
 const FILE_HEAD: &str = "glint disk space 1";
 
@@ -415,55 +424,461 @@ fn packed_size(path: &str) -> Option<u64> {
 }
 
 /// Finds files that have more than one name on the drive (hard links), so their space counts once.
-/// Two names of one file say the same size and date: only files that do are opened to ask, so a
-/// scan of a slow disk stays as fast as it was.
+/// Two names of one file say the same size and date: only then does it matter which file each is,
+/// and only files whose folder's listing didn't say so are opened to ask.
 #[derive(Default)]
 struct Links {
     /// The first file seen of each size and date; None once its id is in `ids`.
-    seen: HashMap<(u64, u64), Option<Box<str>>>,
-    ids: std::collections::HashSet<(u64, u128)>,
+    seen: HashMap<(u64, u64), Option<First>>,
+    ids: std::collections::HashSet<u128>,
+}
+
+/// Which file it is: by its id, or, where the listing gave none, its path (to ask if need be).
+enum First {
+    Id(u64),
+    Path(Box<str>),
 }
 
 impl Links {
-    /// Whether the file at `path` was counted before, under another name.
-    fn counted(&mut self, path: &str, size: u64, date: u64) -> bool {
+    /// Whether the file at `path` was counted before, under another name. `id`: which file it is,
+    /// 0 when the listing didn't say.
+    fn counted(&mut self, size: u64, date: u64, id: u64, path: impl FnOnce() -> String) -> bool {
         use std::collections::hash_map::Entry;
         match self.seen.entry((size, date)) {
             Entry::Vacant(e) => {
-                e.insert(Some(path.into()));
+                e.insert(Some(if id != 0 { First::Id(id) } else { First::Path(path().into()) }));
                 false
             }
             Entry::Occupied(mut e) => {
-                if let Some(id) = e.get_mut().take().and_then(|first| id_of(&first)) {
-                    self.ids.insert(id);
-                }
-                id_of(path).is_some_and(|id| !self.ids.insert(id))
+                let first = match e.get_mut().take() {
+                    Some(First::Id(id)) => Some(u128::from(id)),
+                    Some(First::Path(p)) => id_of(&p),
+                    None => None,
+                };
+                self.ids.extend(first);
+                let id = if id != 0 { Some(u128::from(id)) } else { id_of(&path()) };
+                id.is_some_and(|id| !self.ids.insert(id))
             }
         }
     }
 }
 
 /// Which file `path` is, asked without opening it for reading.
-fn id_of(path: &str) -> Option<(u64, u128)> {
+/// (Its drive isn't said: a look stays on one.)
+fn id_of(path: &str) -> Option<u128> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::ffi::OsStringExt;
     use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     let w = folder::wide_path(path);
     let path = std::ffi::OsString::from_wide(w.strip_suffix(&[0]).unwrap_or(&w));
     let f = std::fs::OpenOptions::new().access_mode(0).share_mode(7).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path).ok()?;
-    crate::dupes::file_id(&f)
+    crate::dupes::file_id(&f).map(|(_, id)| id)
 }
 
-/// A folder on the way down, while it is being added up.
+/// One item of a folder, as its listing gives it.
+struct Item<'a> {
+    attributes: u32,
+    size: u64,
+    /// When it last changed: a FILETIME.
+    date: u64,
+    /// A junction, symbolic link or mount point (search.rs `is_link`).
+    link: bool,
+    name: &'a [u16],
+    /// Which file on the drive it is (0: not known).
+    id: u64,
+}
+
+/// Lists one folder, calling `each` for every item. With a `buffer`, in a way that says which file
+/// each item is; otherwise, or where that doesn't work, as search.rs `list` does. False when
+/// cancelled. A folder that can't be read is simply skipped.
+fn list(dir: &str, buffer: Option<&mut Vec<u64>>, cancel: &AtomicBool, each: &mut dyn FnMut(&Item)) -> bool {
+    if let Some(done) = buffer.and_then(|b| list_with_ids(dir, b, cancel, each)) {
+        return done;
+    }
+    search::list(dir, cancel, &mut |data: &WIN32_FIND_DATAW| {
+        let len = data.cFileName.iter().position(|&c| c == 0).unwrap_or(data.cFileName.len());
+        each(&Item {
+            attributes: data.dwFileAttributes,
+            size: ((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64,
+            date: ((data.ftLastWriteTime.dwHighDateTime as u64) << 32) | data.ftLastWriteTime.dwLowDateTime as u64,
+            link: search::is_link(data),
+            name: &data.cFileName[..len],
+            id: 0,
+        });
+        true
+    })
+}
+
+/// `list` for a folder on an NTFS drive, by the same question Windows' own FindNextFile asks the drive,
+/// with each file's id in the answer. None when the folder can't be listed this way (nothing was
+/// given to `each` then).
+fn list_with_ids(dir: &str, buffer: &mut Vec<u64>, cancel: &AtomicBool, each: &mut dyn FnMut(&Item)) -> Option<bool> {
+    const NAME_AT: usize = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
+    struct Close(HANDLE);
+    impl Drop for Close {
+        fn drop(&mut self) {
+            // SAFETY: the handle opened below, closed once.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+    if dir.as_bytes().get(1..3) != Some(b":\\") || dir.contains('/') {
+        return None;
+    }
+    // (With "\\?\" every name is taken as it is: long ones, "aux", "notes.".)
+    let bare = if dir.len() > 3 { dir.trim_end_matches('\\') } else { dir };
+    let w = folder::wide(&format!("\\\\?\\{bare}"));
+    // SAFETY: `w` is NUL-terminated and outlives the call; the handle is closed by `Close`.
+    let handle = unsafe {
+        CreateFileW(PCWSTR(w.as_ptr()), FILE_LIST_DIRECTORY.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None)
+    };
+    let handle = Close(handle.ok()?);
+    buffer.resize(LISTING / 8, 0);
+    let mut ask = FileIdBothDirectoryRestartInfo;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Some(false);
+        }
+        // SAFETY: a live folder handle, and a buffer of the size given (of u64s, as the answer has
+        // to start at a multiple of 8).
+        if let Err(e) = unsafe { GetFileInformationByHandleEx(handle.0, ask, buffer.as_mut_ptr().cast(), LISTING as u32) } {
+            // (The first question answered with an error: not a way to list this folder.)
+            let first = ask == FileIdBothDirectoryRestartInfo && e.code() != ERROR_NO_MORE_FILES.to_hresult();
+            return (!first).then_some(true);
+        }
+        ask = FileIdBothDirectoryInfo;
+        let start: *const u8 = buffer.as_ptr().cast();
+        let mut at = 0;
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Some(false);
+            }
+            if at + std::mem::size_of::<FILE_ID_BOTH_DIR_INFO>() > LISTING {
+                break; // (Windows never answers so)
+            }
+            // SAFETY: the whole item, without its name, is inside the buffer (looked at just above),
+            // and any bytes make a valid one, as it only holds numbers.
+            let item: FILE_ID_BOTH_DIR_INFO = unsafe { std::ptr::read_unaligned(start.add(at).cast()) };
+            let bytes = (item.FileNameLength as usize).min(LISTING - at - NAME_AT);
+            // SAFETY: the name follows the item's numbers, inside the buffer (`bytes` sees to that),
+            // which nothing writes to while the slice is in use. Items start at multiples of 8, so
+            // the name is aligned.
+            let name = unsafe { std::slice::from_raw_parts(start.add(at + NAME_AT).cast::<u16>(), bytes / 2) };
+            let attributes = item.FileAttributes;
+            each(&Item {
+                attributes,
+                size: item.EndOfFile as u64,
+                date: item.LastWriteTime as u64,
+                // (For a reparse point this field has its tag, where FindNextFile takes it from too.)
+                link: search::is_link(&WIN32_FIND_DATAW { dwFileAttributes: attributes, dwReserved0: item.EaSize, ..Default::default() }),
+                name,
+                id: item.FileId as u64,
+            });
+            if item.NextEntryOffset == 0 {
+                break;
+            }
+            at += item.NextEntryOffset as usize;
+        }
+    }
+}
+
+/// A file big enough that it is looked into whether it was counted already under another name
+/// (`Links`): only once every folder has been listed, as the threads come upon the names in any order.
+struct Big {
+    name: Box<str>,
+    /// What it takes on the disk.
+    bytes: u64,
+    /// Its size as listed.
+    size: u64,
+    date: u64,
+    id: u64,
+    kind: Kind,
+}
+
+/// What a folder that has been gone through holds, but for the `Big` files in it.
+#[derive(Default)]
+struct Part {
+    name: Box<str>,
+    /// Its place among the folders in the one it is in, as they were listed.
+    place: usize,
+    size: u64,
+    date: u64,
+    /// Bytes per kind, in `Kind::ALL`'s order.
+    kinds: [u64; 9],
+    big: Vec<Big>,
+    /// The folders in it that may be big enough to keep, or have `Big` files in them. (Not counted
+    /// in the numbers above; all the other ones are.)
+    kids: Vec<Part>,
+}
+
+/// A folder being gone through.
+struct Open {
+    parent: Option<Arc<Open>>,
+    path: String,
+    zone: Zone,
+    depth: usize,
+    /// How many of its folders aren't done yet.
+    left: AtomicUsize,
+    part: Mutex<Part>,
+}
+
+/// A folder still to go through.
+struct Next {
+    parent: Option<Arc<Open>>,
+    name: Box<str>,
+    place: usize,
+}
+
+#[derive(Default)]
+struct Waiting {
+    /// The last one goes first, so only the folders beside the ones on the way down wait.
+    folders: Vec<Next>,
+    /// Threads going through a folder: while any is, more may come.
+    busy: usize,
+}
+
+/// One drive's scan, as its threads share it.
+struct Scan<'a> {
+    root: &'a str,
+    /// The size from which folders and files are kept by name.
+    keep: u64,
+    /// List the folders with the files' ids (`list_with_ids`).
+    ids: bool,
+    cancel: &'a AtomicBool,
+    counted: &'a AtomicU64,
+    waiting: Mutex<Waiting>,
+    /// Rung when there are more folders, and when all is done.
+    ring: Condvar,
+    hidden: Mutex<Hidden>,
+    /// The drive itself, once everything in it is done.
+    whole: Mutex<Option<Part>>,
+}
+
+/// Goes through everything below `root` with `threads` threads (this one among them, which calls
+/// `tick` now and then): the tree with what is at least `keep` bytes (`LINKS_AT_LEAST` or more, as
+/// smaller files aren't looked at one by one at the end), the bytes per kind, and the
+/// files at the top that no folder shows. The same whatever the number of threads. None when
+/// cancelled; no thread has anything on the drive open any more when it returns.
+#[allow(clippy::too_many_arguments)]
+fn scan(root: &str, keep: u64, threads: usize, ids: bool, cancel: &AtomicBool, counted: &AtomicU64, tick: &mut dyn FnMut()) -> Option<(Node, [u64; 9], Hidden)> {
+    let first = Next { parent: None, name: root.trim_end_matches('\\').into(), place: 0 };
+    let scan = Scan {
+        root,
+        keep,
+        ids,
+        cancel,
+        counted,
+        waiting: Mutex::new(Waiting { folders: vec![first], busy: 0 }),
+        ring: Condvar::new(),
+        hidden: Mutex::default(),
+        whole: Mutex::default(),
+    };
+    std::thread::scope(|s| {
+        for _ in 1..threads {
+            // (One that can't be had: the others do its part.)
+            let _ = std::thread::Builder::new().name("disk space".into()).spawn_scoped(s, || {
+                shell::quiet_thread();
+                scan.work(&mut || {});
+            });
+        }
+        scan.work(tick);
+    });
+    let whole = scan.whole.into_inner().unwrap_or_else(|e| e.into_inner());
+    let (tree, kinds) = settle(whole?, root, keep, cancel, tick)?;
+    Some((tree, kinds, scan.hidden.into_inner().unwrap_or_else(|e| e.into_inner())))
+}
+
+impl Scan<'_> {
+    /// One thread's part: goes through folders until there are none left, or it is cancelled.
+    fn work(&self, tick: &mut dyn FnMut()) {
+        let mut buffer = self.ids.then(Vec::new);
+        while let Some(next) = self.take(tick) {
+            let Some(more) = self.go_through(next, buffer.as_mut()) else { return };
+            tick();
+            let mut w = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+            w.busy -= 1;
+            let ring = more.len() > 1 || (w.busy == 0 && w.folders.is_empty() && more.is_empty());
+            w.folders.extend(more);
+            drop(w);
+            // (One more folder is for this thread itself.)
+            if ring {
+                self.ring.notify_all();
+            }
+        }
+    }
+
+    /// The next folder to go through, waiting for one while other threads may still find some. None
+    /// when everything is done, or it was cancelled.
+    fn take(&self, tick: &mut dyn FnMut()) -> Option<Next> {
+        let mut w = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if self.cancel.load(Ordering::SeqCst) {
+                return None;
+            }
+            if let Some(next) = w.folders.pop() {
+                w.busy += 1;
+                return Some(next);
+            }
+            if w.busy == 0 {
+                return None;
+            }
+            // (The time limit is so that a thread with nothing to do notices cancelling, and still
+            // says how far it got.)
+            drop(self.ring.wait_timeout(w, Duration::from_millis(30)));
+            tick();
+            w = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Lists one folder and adds up its files. Gives the folders in it, to go through next; None
+    /// when cancelled.
+    fn go_through(&self, next: Next, buffer: Option<&mut Vec<u64>>) -> Option<Vec<Next>> {
+        let (path, zone, depth) = match &next.parent {
+            Some(p) => (folder::join(&p.path, &next.name), p.zone.inside(&next.name, p.depth + 1), p.depth + 1),
+            None => (self.root.to_string(), Zone::Any, 0),
+        };
+        let mut part = Part { name: next.name, place: next.place, ..Part::default() };
+        let mut folders: Vec<Box<str>> = Vec::new();
+        let listed = list(&path, buffer, self.cancel, &mut |item: &Item| {
+            let name = String::from_utf16_lossy(item.name);
+            if item.attributes & ATTR_DIRECTORY != 0 {
+                // The Recycle Bin is counted as a whole (other people's parts can't be read).
+                if !item.link && name != "." && name != ".." && !(depth == 0 && name.eq_ignore_ascii_case("$Recycle.Bin")) {
+                    folders.push(name.into());
+                }
+                return;
+            }
+            let bytes = on_disk(item.attributes, item.size, || packed_size(&folder::join(&path, &name)));
+            if depth == 0 {
+                let lower = name.to_lowercase();
+                if lower == "hiberfil.sys" {
+                    self.hidden.lock().unwrap_or_else(|e| e.into_inner()).hibernation += bytes;
+                    return;
+                }
+                if lower == "pagefile.sys" || lower == "swapfile.sys" {
+                    self.hidden.lock().unwrap_or_else(|e| e.into_inner()).page_file += bytes;
+                    return;
+                }
+            }
+            let kind = match zone {
+                Zone::Windows => Kind::Windows,
+                Zone::Games => Kind::Games,
+                Zone::Any => Kind::of_extension(&folder::extension(&name)),
+            };
+            self.counted.fetch_add(bytes, Ordering::Relaxed);
+            if bytes >= LINKS_AT_LEAST {
+                part.big.push(Big { name: name.into(), bytes, size: item.size, date: item.date, id: item.id, kind });
+                return;
+            }
+            part.kinds[kind.index()] += bytes;
+            part.size += bytes;
+            part.date = part.date.max(item.date);
+        });
+        if !listed {
+            return None;
+        }
+        part.big.shrink_to_fit();
+        let open = Arc::new(Open { parent: next.parent, path, zone, depth, left: AtomicUsize::new(folders.len()), part: Mutex::new(part) });
+        if folders.is_empty() {
+            self.done(open);
+            return Some(Vec::new());
+        }
+        Some(folders.into_iter().enumerate().map(|(place, name)| Next { parent: Some(open.clone()), name, place }).collect())
+    }
+
+    /// Everything in `open` is gone through: it goes into the folder it is in, which may be done with
+    /// that too, and so on.
+    fn done(&self, mut open: Arc<Open>) {
+        loop {
+            let part = std::mem::take(&mut *open.part.lock().unwrap_or_else(|e| e.into_inner()));
+            let Some(parent) = open.parent.clone() else {
+                *self.whole.lock().unwrap_or_else(|e| e.into_inner()) = Some(part);
+                return;
+            };
+            {
+                let mut p = parent.part.lock().unwrap_or_else(|e| e.into_inner());
+                if part.size >= self.keep || !part.big.is_empty() || !part.kids.is_empty() {
+                    p.kids.push(part);
+                } else {
+                    p.size += part.size;
+                    p.date = p.date.max(part.date);
+                    for (sum, k) in p.kinds.iter_mut().zip(part.kinds) {
+                        *sum += k;
+                    }
+                }
+            }
+            if parent.left.fetch_sub(1, Ordering::SeqCst) > 1 {
+                return;
+            }
+            open = parent;
+        }
+    }
+}
+
+/// A folder of the finished scan on the way down, while the big files in it are added.
 struct Frame {
     path: String,
     node: Node,
-    zone: Zone,
-    depth: usize,
-    /// Its folders still to go through.
-    todo: Vec<String>,
-    /// Bytes per kind inside it, in `Kind::ALL`'s order.
     kinds: [u64; 9],
+    /// Its folders still to go through.
+    kids: Vec<Part>,
+}
+
+/// Adds the `Big` files to the folders they are in, each file once, and makes the tree of what is at
+/// least `keep` bytes. The folders are gone through one after another, in the order they would be by a
+/// single thread that lists and adds up at the same time: which name of a file counts doesn't
+/// depend on the threads. None when cancelled.
+fn settle(whole: Part, root: &str, keep: u64, cancel: &AtomicBool, tick: &mut dyn FnMut()) -> Option<(Node, [u64; 9])> {
+    let mut links = Links::default();
+    let mut enter = |part: Part, path: String| {
+        let mut node = Node { name: part.name.into(), size: part.size, date: part.date, ..Node::default() };
+        let (mut kinds, mut kids) = (part.kinds, part.kids);
+        for b in part.big {
+            if cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            if links.counted(b.size, b.date, b.id, || folder::join(&path, &b.name)) {
+                continue;
+            }
+            kinds[b.kind.index()] += b.bytes;
+            node.size += b.bytes;
+            node.date = node.date.max(b.date);
+            if b.bytes >= keep {
+                node.kids.push(Node { name: b.name.into(), size: b.bytes, what: What::File, kind: b.kind, date: b.date, kids: Vec::new() });
+            }
+        }
+        // (Taken from the end: the last one listed goes first.)
+        kids.sort_unstable_by_key(|k| k.place);
+        Frame { path, node, kinds, kids }
+    };
+    let mut stack = vec![enter(whole, root.to_string())];
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        let top = stack.last_mut()?;
+        if let Some(part) = top.kids.pop() {
+            let path = folder::join(&top.path, &part.name);
+            stack.push(enter(part, path));
+            tick();
+            continue;
+        }
+        // All its folders are added up: it is done.
+        let mut done = stack.pop()?;
+        done.node.kind = Kind::most(&done.kinds);
+        by_size(&mut done.node.kids);
+        done.node.kids.shrink_to_fit();
+        let Some(parent) = stack.last_mut() else { return Some((done.node, done.kinds)) };
+        parent.node.size += done.node.size;
+        parent.node.date = parent.node.date.max(done.node.date);
+        for (sum, k) in parent.kinds.iter_mut().zip(done.kinds) {
+            *sum += k;
+        }
+        if done.node.size >= keep {
+            parent.node.kids.push(done.node);
+        }
+    }
 }
 
 /// Looks at the whole drive `root` ("C:\\"). `counted` goes up as files are added up (for "312 GB
@@ -482,103 +897,10 @@ pub fn look(root: &str, cancel: &AtomicBool, counted: &AtomicU64, used_out: &Ato
     let serial = serial_of(&root);
     tick();
     let keep = (used / KEEP_PART).max(KEEP_AT_LEAST);
-    let mut hidden = Hidden { recycle_bin: bin_bytes(&root), ..Hidden::default() };
-    let mut stack = vec![Frame { path: root.clone(), node: Node { name: root.trim_end_matches('\\').to_string(), ..Node::default() }, zone: Zone::Any, depth: 0, todo: Vec::new(), kinds: [0; 9] }];
-    let mut tree = None;
-    let mut links = Links::default();
-    // The root is listed first, then each folder as it comes up.
-    let mut fresh = true;
-    while let Some(top) = stack.last_mut() {
-        if fresh {
-            fresh = false;
-            let (path, zone, depth) = (top.path.clone(), top.zone, top.depth);
-            let (mut size, mut newest) = (0u64, 0u64);
-            let (mut kinds, mut files) = ([0u64; 9], Vec::new());
-            let mut todo = Vec::new();
-            let listed = search::list(&path, cancel, &mut |data: &WIN32_FIND_DATAW| {
-                let len = data.cFileName.iter().position(|&c| c == 0).unwrap_or(data.cFileName.len());
-                let name = String::from_utf16_lossy(&data.cFileName[..len]);
-                if data.dwFileAttributes & ATTR_DIRECTORY != 0 {
-                    if search::is_link(data) || name == "." || name == ".." {
-                        return true;
-                    }
-                    // The Recycle Bin is counted as a whole above (other people's parts can't be read).
-                    if depth == 0 && name.eq_ignore_ascii_case("$Recycle.Bin") {
-                        return true;
-                    }
-                    todo.push(name);
-                    return true;
-                }
-                let logical = ((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64;
-                let bytes = on_disk(data.dwFileAttributes, logical, || packed_size(&folder::join(&path, &name)));
-                if depth == 0 {
-                    let lower = name.to_lowercase();
-                    if lower == "hiberfil.sys" {
-                        hidden.hibernation += bytes;
-                        return true;
-                    }
-                    if lower == "pagefile.sys" || lower == "swapfile.sys" {
-                        hidden.page_file += bytes;
-                        return true;
-                    }
-                }
-                let date = ((data.ftLastWriteTime.dwHighDateTime as u64) << 32) | data.ftLastWriteTime.dwLowDateTime as u64;
-                if bytes >= LINKS_AT_LEAST && links.counted(&folder::join(&path, &name), logical, date) {
-                    return true;
-                }
-                let kind = match zone {
-                    Zone::Windows => Kind::Windows,
-                    Zone::Games => Kind::Games,
-                    Zone::Any => Kind::of_extension(&folder::extension(&name)),
-                };
-                kinds[kind.index()] += bytes;
-                size += bytes;
-                newest = newest.max(date);
-                if bytes >= keep {
-                    files.push(Node { name, size: bytes, what: What::File, kind, date, kids: Vec::new() });
-                }
-                counted.fetch_add(bytes, Ordering::Relaxed);
-                true
-            });
-            tick();
-            if !listed {
-                return None;
-            }
-            let top = stack.last_mut().expect("the frame just listed");
-            top.node.size += size;
-            top.node.date = newest;
-            top.node.kids = files;
-            top.kinds = kinds;
-            top.todo = todo;
-            continue;
-        }
-        if let Some(name) = top.todo.pop() {
-            let path = folder::join(&top.path, &name);
-            let (zone, depth) = (top.zone.inside(&name, top.depth + 1), top.depth + 1);
-            stack.push(Frame { path, node: Node { name, ..Node::default() }, zone, depth, todo: Vec::new(), kinds: [0; 9] });
-            fresh = true;
-            continue;
-        }
-        // All its folders are added up: it is done.
-        let mut done = stack.pop().expect("the frame on top");
-        done.node.kind = Kind::most(&done.kinds);
-        by_size(&mut done.node.kids);
-        done.node.kids.shrink_to_fit();
-        match stack.last_mut() {
-            Some(parent) => {
-                parent.node.size += done.node.size;
-                parent.node.date = parent.node.date.max(done.node.date);
-                for (sum, k) in parent.kinds.iter_mut().zip(done.kinds) {
-                    *sum += k;
-                }
-                if done.node.size >= keep {
-                    parent.node.kids.push(done.node);
-                }
-            }
-            None => tree = Some((done.node, done.kinds)),
-        }
-    }
-    let (mut tree, mut kinds) = tree?;
+    let recycle_bin = bin_bytes(&root);
+    let (threads, ids) = (search::threads_for(&root, 1), fastbin::ntfs_drive_of(&root).is_some());
+    let (mut tree, mut kinds, mut hidden) = scan(&root, keep, threads, ids, cancel, counted, tick)?;
+    hidden.recycle_bin = recycle_bin;
     hidden.other = used.saturating_sub(tree.size + hidden.recycle_bin + hidden.hibernation + hidden.page_file);
     if serial_of(&root) != serial {
         return None; // not one volume's look: the drive went (or changed) while it was scanned
@@ -1046,6 +1368,244 @@ mod tests {
         assert_eq!(Zone::Games.inside("bin", 5), Zone::Games);
         assert_eq!(drive_of("c:\\users"), Some("C:\\".into()));
         assert_eq!(drive_of("\\\\server\\share"), None);
+    }
+
+    /// A made-up drive under the temporary folder, removed afterwards.
+    struct Drive(PathBuf);
+
+    impl Drive {
+        fn new(name: &str) -> Drive {
+            let dir = std::env::temp_dir().join(format!("glint-scan-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Drive(dir)
+        }
+        fn root(&self) -> String {
+            format!("{}\\", self.0.to_string_lossy())
+        }
+        /// A file of `bytes` (nothing in it but zeros), changed at a time of its own (`day`).
+        fn file(&self, name: &str, bytes: u64, day: u64) {
+            let p = self.0.join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let f = std::fs::File::create(&p).unwrap();
+            f.set_len(bytes).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000 + day * 86_400)).unwrap();
+        }
+        fn link(&self, from: &str, to: &str) {
+            let to = self.0.join(to);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::hard_link(self.0.join(from), to).unwrap();
+        }
+    }
+
+    impl Drop for Drive {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// What `scan` should give, worked out the plainest way: one folder after another, the files in
+    /// it first, then its folders from the last one listed, and every big file asked which one it is.
+    fn plainly(path: &str, name: &str, zone: Zone, depth: usize, keep: u64, seen: &mut std::collections::HashSet<u128>, hidden: &mut Hidden) -> (Node, [u64; 9]) {
+        let mut items = Vec::new();
+        assert!(search::list(path, &AtomicBool::new(false), &mut |d: &WIN32_FIND_DATAW| {
+            items.push(*d);
+            true
+        }));
+        let mut node = Node { name: name.into(), ..Node::default() };
+        let mut kinds = [0u64; 9];
+        let mut folders = Vec::new();
+        for d in items {
+            let len = d.cFileName.iter().position(|&c| c == 0).unwrap();
+            let name = String::from_utf16_lossy(&d.cFileName[..len]);
+            if d.dwFileAttributes & ATTR_DIRECTORY != 0 {
+                if !search::is_link(&d) && name != "." && name != ".." && (depth > 0 || name != "$Recycle.Bin") {
+                    folders.push(name);
+                }
+                continue;
+            }
+            let bytes = ((d.nFileSizeHigh as u64) << 32) | d.nFileSizeLow as u64;
+            match name.as_str() {
+                "hiberfil.sys" if depth == 0 => hidden.hibernation += bytes,
+                "pagefile.sys" | "swapfile.sys" if depth == 0 => hidden.page_file += bytes,
+                _ if bytes >= LINKS_AT_LEAST && !seen.insert(id_of(&folder::join(path, &name)).expect("an id")) => {}
+                _ => {
+                    let kind = match zone {
+                        Zone::Windows => Kind::Windows,
+                        Zone::Games => Kind::Games,
+                        Zone::Any => Kind::of_extension(&folder::extension(&name)),
+                    };
+                    let date = ((d.ftLastWriteTime.dwHighDateTime as u64) << 32) | d.ftLastWriteTime.dwLowDateTime as u64;
+                    kinds[kind.index()] += bytes;
+                    node.size += bytes;
+                    node.date = node.date.max(date);
+                    if bytes >= keep {
+                        node.kids.push(Node { name, size: bytes, what: What::File, kind, date, kids: Vec::new() });
+                    }
+                }
+            }
+        }
+        for name in folders.iter().rev() {
+            let (kid, more) = plainly(&folder::join(path, name), name, zone.inside(name, depth + 1), depth + 1, keep, seen, hidden);
+            node.size += kid.size;
+            node.date = node.date.max(kid.date);
+            (0..9).for_each(|i| kinds[i] += more[i]);
+            if kid.size >= keep {
+                node.kids.push(kid);
+            }
+        }
+        node.kind = Kind::most(&kinds);
+        by_size(&mut node.kids);
+        (node, kinds)
+    }
+
+    /// The first item in which two trees differ, without what is in it.
+    fn differs(a: &Node, b: &Node, path: &str) -> Option<String> {
+        let own = |n: &Node| (n.name.clone(), n.size, n.what, n.kind, n.date, n.kids.len());
+        let path = format!("{path}\\{}", b.name);
+        let names = |n: &Node| n.kids.iter().map(|k| k.name.clone()).collect::<Vec<_>>();
+        if own(a) != own(b) || names(a) != names(b) {
+            return Some(format!("{path}: {:?} with {:?}, not {:?} with {:?}", own(a), names(a), own(b), names(b)));
+        }
+        a.kids.iter().zip(&b.kids).find_map(|(a, b)| differs(a, b, &path))
+    }
+
+    /// Any number of threads, with and without file ids in the listings, gives exactly what going
+    /// through the folders one by one does: the tree, the dates and kinds, and which name of a file
+    /// with several counts.
+    #[test]
+    fn any_number_of_threads_gives_the_same_look() {
+        const MB: u64 = 1024 * 1024;
+        let d = Drive::new("threads");
+        // Many small folders in a few bigger ones, some of them big enough to keep only together.
+        for i in 0..240u64 {
+            d.file(&format!("Users/{}/{}/note {i}.txt", i % 7, i % 31), 40_000 + i, i);
+        }
+        for i in 0..12u64 {
+            d.file(&format!("Clips/{}/film {i}.mkv", i % 5), MB + i * 300_000, i);
+            d.file(&format!("Program Files/steamapps/game {}/{i}.dll", i % 3), 900_000 + i * 50_000, 50 + i);
+            d.file(&format!("Windows/WinSxS/part {i}/thing {i}.dll"), MB + (i % 4) * 700_000, 100 + i % 4);
+        }
+        // Files with several names, in folders far apart; each only counts where it is met first, and
+        // whether its folder is big enough to be kept depends on it.
+        for i in 0..12u64 {
+            d.link(&format!("Windows/WinSxS/part {i}/thing {i}.dll"), &format!("Windows/System32/thing {i}.dll"));
+        }
+        d.file("Archive/a/once.iso", 4 * MB, 7);
+        d.link("Archive/a/once.iso", "Zebra/deep/er/once again.iso");
+        d.link("Archive/a/once.iso", "Middle/and again.mkv");
+        d.link("Archive/a/once.iso", "at the top.zip");
+        // Two files of the same size and date are two files.
+        d.file("Twins/a/one.bin", 2 * MB, 9);
+        d.file("Twins/b/two.bin", 2 * MB, 9);
+        // What the top of a drive has.
+        d.file("pagefile.sys", 3 * MB, 1);
+        d.file("swapfile.sys", MB, 1);
+        d.file("hiberfil.sys", 5 * MB, 1);
+        d.file("$Recycle.Bin/gone.bin", 6 * MB, 1);
+        d.file("Users/pagefile.sys", 2 * MB, 1);
+        std::fs::create_dir_all(d.0.join("Empty/er")).unwrap();
+        // (Not gone into. Where one can't be made, the rest is still looked at.)
+        let _ = std::process::Command::new("cmd").args(["/C", "mklink", "/J", &format!("{}Users\\junction", d.root()), &format!("{}Clips", d.root())]).output();
+        let root = d.root();
+        let never = AtomicBool::new(false);
+        for keep in [MB, 3 * MB, 5 * MB, 1_000 * MB] {
+            let mut hidden = Hidden::default();
+            let (tree, kinds) = plainly(&root, root.trim_end_matches('\\'), Zone::Any, 0, keep, &mut Default::default(), &mut hidden);
+            assert_eq!((hidden.page_file, hidden.hibernation), (4 * MB, 5 * MB));
+            assert_eq!(kinds.iter().sum::<u64>(), tree.size);
+            for (threads, ids) in [(1, false), (1, true), (2, true), (8, false), (8, true), (8, true), (8, true)] {
+                let (counted, mut ticks) = (AtomicU64::new(0), 0);
+                let got = scan(&root, keep, threads, ids, &never, &counted, &mut || ticks += 1).unwrap();
+                assert_eq!(differs(&got.0, &tree, ""), None, "keep {keep}, {threads} threads, ids {ids}");
+                assert!(got.0 == tree);
+                assert_eq!((got.1, got.2), (kinds, hidden), "keep {keep}, {threads} threads, ids {ids}");
+                assert!(counted.load(Ordering::Relaxed) >= tree.size && ticks > 0, "it says how far it got");
+            }
+        }
+        let _ = std::fs::remove_dir(d.0.join("Users").join("junction"));
+    }
+
+    /// Cancelled (the drive is ejected, the tab closed): no look, whatever each thread was at.
+    #[test]
+    fn a_cancelled_scan_gives_nothing() {
+        let d = Drive::new("cancel");
+        for i in 0..200u64 {
+            d.file(&format!("{}/{}/{i}.txt", i % 9, i % 20), 10, i);
+        }
+        let counted = AtomicU64::new(0);
+        assert!(scan(&d.root(), LINKS_AT_LEAST, 8, true, &AtomicBool::new(true), &counted, &mut || {}).is_none());
+        for after in [1, 5, 30] {
+            let cancel = AtomicBool::new(false);
+            let mut ticks = 0;
+            let got = scan(&d.root(), LINKS_AT_LEAST, 4, true, &cancel, &counted, &mut || {
+                ticks += 1;
+                if ticks == after {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            });
+            assert!(got.is_none() || ticks < after, "cancelled at the {after}. tick");
+        }
+    }
+
+    /// The listing with file ids says the same as the usual one, for ordinary folders and odd ones,
+    /// and its ids are those the files themselves give.
+    #[test]
+    fn listing_with_ids_says_the_same() {
+        let d = Drive::new("ids");
+        let root = d.root();
+        if fastbin::ntfs_drive_of(&root).is_none() {
+            return;
+        }
+        // Enough names to fill the buffer a few times, a long path, and names Windows trims.
+        for i in 0..1_500u64 {
+            d.file(&format!("many/a file with quite a long name so that it takes some room {i}.txt"), i, i % 300);
+        }
+        let long = format!("{root}{}", ["a folder with a longish name"; 12].join("\\"));
+        std::fs::create_dir_all(crate::fileops::std_path(&long)).unwrap();
+        std::fs::write(crate::fileops::std_path(&format!("{long}\\end.txt")), b"12345").unwrap();
+        std::fs::create_dir_all(crate::fileops::std_path(&format!("{root}draft."))).unwrap();
+        std::fs::write(crate::fileops::std_path(&format!("{root}draft.\\notes.")), b"123").unwrap();
+        std::fs::create_dir_all(d.0.join("nothing")).unwrap();
+        let _ = std::process::Command::new("cmd").args(["/C", "mklink", "/J", &format!("{root}junction"), &format!("{root}many")]).output();
+        let windows = std::env::var("windir").unwrap_or("C:\\Windows".into());
+        let never = AtomicBool::new(false);
+        let mut buffer = Vec::new();
+        let dirs = [root.clone(), format!("{root}many"), long, format!("{root}draft."), format!("{root}nothing"), windows[..3].to_string(), format!("{windows}\\System32"), format!("{windows}\\System32\\drivers")];
+        for dir in &dirs {
+            let mut all = |ids: bool| {
+                let (mut items, mut which) = (Vec::new(), Vec::new());
+                let listed = if ids {
+                    list_with_ids(dir, &mut buffer, &never, &mut |i| {
+                        items.push((String::from_utf16_lossy(i.name), i.attributes, i.size, i.date, i.link));
+                        which.push(i.id);
+                    })
+                } else {
+                    Some(list(dir, None, &never, &mut |i| items.push((String::from_utf16_lossy(i.name), i.attributes, i.size, i.date, i.link))))
+                };
+                assert_eq!(listed, Some(true), "{dir}");
+                (items, which)
+            };
+            // (Something may change in Windows' own folders between the two: then once more.)
+            let (mut usual, mut other) = (all(false).0, all(true));
+            for _ in 0..5 {
+                if usual != other.0 {
+                    (usual, other) = (all(false).0, all(true));
+                }
+            }
+            assert!(usual == other.0, "{dir}: {} items and {}", usual.len(), other.0.len());
+            for (item, id) in other.0.iter().zip(&other.1).filter(|(i, _)| i.1 & ATTR_DIRECTORY == 0).take(40) {
+                if let Some(asked) = id_of(&folder::join(dir, &item.0)) {
+                    assert_eq!(asked, u128::from(*id), "{dir}: {}", item.0);
+                }
+            }
+        }
+        // A folder that isn't there, and one of another kind of path: listed the usual way.
+        assert_eq!(list_with_ids(&format!("{root}nope"), &mut buffer, &never, &mut |_| panic!("nothing there")), None);
+        assert_eq!(list_with_ids("\\\\server\\share", &mut buffer, &never, &mut |_| panic!("not asked")), None);
+        assert_eq!(list_with_ids(&root, &mut buffer, &AtomicBool::new(true), &mut |_| panic!("cancelled")), Some(false));
+        let _ = std::fs::remove_dir(d.0.join("junction"));
+        let _ = std::fs::remove_dir_all(crate::fileops::std_path(root.trim_end_matches('\\')));
     }
 
     /// How long looking at a whole drive takes. Only when asked for: GLINT_DISK_ROOT is the drive
