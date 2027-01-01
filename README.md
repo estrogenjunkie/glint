@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/estrogenjunkie/glint/releases/latest"><img src="https://img.shields.io/badge/Download-Glint.exe-7c5ce0?style=for-the-badge&labelColor=3b3648" alt="Download Glint.exe"></a><br>
-  Free for everyone, at home and at work · 10&nbsp;MB
+  Free for everyone, at home and at work · 13&nbsp;MB
 </p>
 
 <p align="center">
@@ -83,13 +83,14 @@ Requires Windows 10 or 11, 64-bit.
 <summary><b>All features</b></summary>
 
 - **Navigation:** tabs, workspaces, split view, sidebar, path bar, Home and a command box
-- **Viewing files:** icons, list, details and tree, grouping by date or type, preview (also the first page of a PDF), details panel, folder sizes and colour tags
-- **File management:** copy, move, rename and delete through Windows, drag and drop, undo and redo, a copy queue, Rename all, Find duplicates, and an eject button for USB drives and discs
+- **Viewing files:** icons, list, details and tree, grouping by date or type, preview (also the first page of a PDF), details panel, folder sizes, colour tags, and Git status (which files changed)
+- **File management:** copy, move, rename and delete through Windows, drag and drop, undo and redo, a copy queue, Rename all, Find duplicates, Convert for pictures (right-click, or middle-click one), and an eject button for USB drives and discs
 - **Disk space:** four views, Big ring, Tree and map, All drives and Changes. Pick one in **Settings > Tools > Disk space view**
 - **Checking a download:** the details panel shows the MD5, SHA-1 and SHA-256 of a file
 - **Archives:** zip, 7z and rar open like folders, also with a password. Zip and 7z can be created, edited and split. Packing options, such as Zstandard, are in **Settings > Tools > Compress**
-- **Customisation:** skins (Lilac, dark and light, and Chrome are built in, and AMD Radeon, NVIDIA and Gunmetal are there to [download](more-skins)), [folder rules](DOCUMENTATION.md), and keyboard shortcuts you can change in **Settings > Keyboard shortcuts**. Make or import a skin in **Settings > Appearance > EDIT SKINS…**
+- **Customisation:** skins (Lilac, dark and light, and Chrome are built in, and AMD Radeon, NVIDIA and Gunmetal are there to [download](more-skins)), [folder rules](DOCUMENTATION.md), and keyboard shortcuts you can change in **Settings > Keyboard shortcuts**. Make or import a skin in **Settings > Appearance > Edit skins**
 - **Windows:** default file explorer, if you turn it on. Glint keeps running in the background when you close it, so it opens again instantly. You can turn that off in **Settings > Startup**
+- **Drawing:** with the graphics card, or the processor while the card is busy, like in a game. Pick one in **Settings > Tools > Draw with**
 
 </details>
 

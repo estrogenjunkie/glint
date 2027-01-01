@@ -23,7 +23,7 @@ That's a whole set of rules: folders at the top, then everything newest first.
 
 ## Start here
 
-**1. Open the editor.** Click **SORT > Edit folder rules…**
+**1. Open the editor.** Click **SORT > Edit folder rules**
 
 **2. Turn the rules on.** Click the **Sort rules** switch at the top. They're off until you do.
 
