@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use windows::core::PCWSTR;
 use windows::Win32::Storage::FileSystem::{
-    FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, FIND_FIRST_EX_LARGE_FETCH, WIN32_FIND_DATAW,
+    FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, GetDriveTypeW, FIND_FIRST_EX_LARGE_FETCH, WIN32_FIND_DATAW,
 };
 
 use crate::folder::{self, Entry, Folder, NameFilter};
@@ -50,6 +50,8 @@ pub const LIMIT: usize = 20_000;
 const MAX_WAITING_FOLDERS: usize = 50_000;
 /// Threads one search lists folders with at most (more mostly just queue up at the disk).
 const MAX_THREADS: usize = 4;
+/// Threads that go through the folders of a solid-state drive together, at most.
+const MAX_QUICK_THREADS: usize = 8;
 /// Results go to the window at most this often while a search runs.
 const BATCH_EVERY: Duration = Duration::from_millis(100);
 /// A search started by typing waits this long first, so each key doesn't start a new walk through
@@ -687,6 +689,49 @@ pub fn has_inside(path: &str, words: &[String], any_kind: bool, cancel: &AtomicB
         // The end of this piece goes in front of the next, so words cut in two are still found.
         let keep = hay.char_indices().rev().nth(longest.saturating_sub(1)).map_or(0, |(i, _)| i);
         carry = hay[keep..].to_string();
+    }
+}
+
+/// How many threads should go through folders on the drive `path` is on: several on this PC's own
+/// solid-state drives, which answer many questions at a time; `otherwise` on hard disks (whose arm
+/// would only go back and forth between them), network and removable drives, and where Windows
+/// can't say. May touch the drive: call it on a background thread.
+pub(crate) fn threads_for(path: &str, otherwise: usize) -> usize {
+    if quick_drive(path) {
+        std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, MAX_QUICK_THREADS)
+    } else {
+        otherwise
+    }
+}
+
+/// What Windows said about each drive letter: whether it is a solid-state drive (asked once).
+static QUICK: Mutex<[Option<bool>; 26]> = Mutex::new([None; 26]);
+
+fn quick_drive(path: &str) -> bool {
+    /// Windows' `DRIVE_FIXED`.
+    const FIXED: u32 = 3;
+    let b = path.as_bytes();
+    if b.len() < 2 || b[1] != b':' || !b[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let letter = b[0].to_ascii_uppercase();
+    let at = usize::from(letter - b'A');
+    if let Some(quick) = QUICK.lock().unwrap_or_else(|e| e.into_inner())[at] {
+        return quick;
+    }
+    let root = format!("{}:\\", letter as char);
+    let w = folder::wide(&root);
+    // SAFETY: `w` is NUL-terminated and outlives the call.
+    let quick = unsafe { GetDriveTypeW(PCWSTR(w.as_ptr())) } == FIXED && crate::fastcopy::solid_state(&root);
+    QUICK.lock().unwrap_or_else(|e| e.into_inner())[at] = Some(quick);
+    quick
+}
+
+/// Other drives may be on these letters now (one was plugged in or taken out): asked again.
+pub(crate) fn forget_drives(letters: &[char]) {
+    let mut known = QUICK.lock().unwrap_or_else(|e| e.into_inner());
+    for c in letters.iter().map(|c| c.to_ascii_uppercase()).filter(|c| c.is_ascii_uppercase()) {
+        known[c as usize - 'A' as usize] = None;
     }
 }
 

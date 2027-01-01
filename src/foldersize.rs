@@ -5,26 +5,34 @@
 //!   twice).
 //! - Folders that can't be read (no permission) count as empty.
 //!
-//! A [`Sizer`] works through the folders on screen on one thread of its own and sends each total
-//! as soon as it has it, so the biggest folder doesn't hold up the others. Totals are remembered
-//! for a minute, so going back to a folder shows its sizes at once; a file job that changes a
-//! folder makes it forget that folder (and the ones above it, which hold it).
+//! A [`Sizer`] works through the folders on screen and sends each total as soon as it has it. On a
+//! solid-state drive several threads do it together, also on one big folder; on a spinning disk (or
+//! when Windows can't say) it is one, as more would only make its arm go back and forth. The
+//! folders take turns, so a huge one doesn't hold up the small ones after it. The threads end with
+//! the work. Totals are remembered for a minute, those of the folders right inside a sized one too,
+//! so going into it, or back to it, shows its sizes at once; a file job that changes a folder makes
+//! it forget that folder (and the ones above it, which hold it).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
 
-use crate::folder;
-use crate::search;
+use crate::{folder, search, shell};
 
 /// How long a total is trusted. Files change behind Glint's back too, so not forever.
 const KEEP_FOR: Duration = Duration::from_secs(60);
 /// Totals remembered at most (about 100 bytes each).
 const MAX_KEPT: usize = 4_096;
+/// A folder on screen has this many folders in it listed before it is the next one's turn.
+const TURN: usize = 64;
+/// Folders waiting to be listed, at most (about 150 bytes each), before the one whose turn it is
+/// keeps its turn until it is done.
+const MAX_WAITING: usize = 20_000;
+/// How long a drive being ejected waits for the threads to let go of it.
+const EJECT_WAIT: Duration = Duration::from_millis(500);
 
 const ATTR_DIRECTORY: u32 = 0x10;
 
@@ -35,27 +43,32 @@ pub fn size_of(dir: &str, cancel: &AtomicBool) -> Option<u64> {
     let mut folders = vec![dir.to_string()];
     let mut total = 0u64;
     while let Some(dir) = folders.pop() {
-        let listed = search::list(&dir, cancel, &mut |data: &WIN32_FIND_DATAW| {
-            let attrs = data.dwFileAttributes;
-            if attrs & ATTR_DIRECTORY == 0 {
-                total = total.saturating_add(((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64);
-                return true;
-            }
-            if search::is_link(data) {
-                return true;
-            }
-            let len = data.cFileName.iter().position(|&c| c == 0).unwrap_or(data.cFileName.len());
-            let name = &data.cFileName[..len];
-            if name != [b'.' as u16] && name != [b'.' as u16, b'.' as u16] {
-                folders.push(folder::join(&dir, &String::from_utf16_lossy(name)));
-            }
-            true
-        });
-        if !listed {
-            return None;
-        }
+        total = total.saturating_add(files_in(&dir, &mut folders, cancel)?);
     }
     Some(total)
+}
+
+/// The size of the files right in `dir`, whose folders go to `folders` (full paths; no junctions or
+/// symbolic links). None if cancelled.
+fn files_in(dir: &str, folders: &mut Vec<String>, cancel: &AtomicBool) -> Option<u64> {
+    let mut total = 0u64;
+    let listed = search::list(dir, cancel, &mut |data: &WIN32_FIND_DATAW| {
+        let attrs = data.dwFileAttributes;
+        if attrs & ATTR_DIRECTORY == 0 {
+            total = total.saturating_add(((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64);
+            return true;
+        }
+        if search::is_link(data) {
+            return true;
+        }
+        let len = data.cFileName.iter().position(|&c| c == 0).unwrap_or(data.cFileName.len());
+        let name = &data.cFileName[..len];
+        if name != [b'.' as u16] && name != [b'.' as u16, b'.' as u16] {
+            folders.push(folder::join(dir, &String::from_utf16_lossy(name)));
+        }
+        true
+    });
+    listed.then_some(total)
 }
 
 /// Where a result goes: (the asker's key, the folder, its total). Returns false when the results
@@ -70,32 +83,60 @@ struct Job {
     cancel: Arc<AtomicBool>,
 }
 
+/// A remembered total.
+struct Total {
+    bytes: u64,
+    at: Instant,
+    /// Nobody asked for it: it came along with the folder it is in, and is the first to go when
+    /// there are too many.
+    along: bool,
+}
+
 /// Totals already worked out, by lower-case path.
 #[derive(Default)]
 struct Kept {
-    totals: HashMap<String, (u64, Instant)>,
+    totals: HashMap<String, Total>,
+    /// When the ones too old were last taken out to make room for some that came along.
+    tidied: Option<Instant>,
 }
 
 impl Kept {
     fn get(&self, key: &str) -> Option<u64> {
-        self.totals.get(key).filter(|(_, at)| at.elapsed() < KEEP_FOR).map(|&(bytes, _)| bytes)
+        self.totals.get(key).filter(|t| t.at.elapsed() < KEEP_FOR).map(|t| t.bytes)
     }
 
     fn put(&mut self, key: String, bytes: u64) {
         if self.totals.len() >= MAX_KEPT && !self.totals.contains_key(&key) {
-            self.totals.retain(|_, (_, at)| at.elapsed() < KEEP_FOR);
+            self.totals.retain(|_, t| t.at.elapsed() < KEEP_FOR);
             // Still full: the oldest goes. (A walk through 4,096 items, only now and then.)
             if self.totals.len() >= MAX_KEPT {
-                if let Some(oldest) = self.totals.iter().min_by_key(|(_, (_, at))| *at).map(|(k, _)| k.clone()) {
+                if let Some(oldest) = self.totals.iter().min_by_key(|(_, t)| (!t.along, t.at)).map(|(k, _)| k.clone()) {
                     self.totals.remove(&oldest);
                 }
             }
         }
-        self.totals.insert(key, (bytes, Instant::now()));
+        self.totals.insert(key, Total { bytes, at: Instant::now(), along: false });
+    }
+
+    /// The totals of the folders right inside one that was sized: as many as there is room for.
+    fn put_along(&mut self, inside: Vec<(String, u64)>) {
+        let now = Instant::now();
+        // (Not each time, as it goes through all of them.)
+        if self.totals.len() + inside.len() > MAX_KEPT && self.tidied.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            self.totals.retain(|_, t| t.at.elapsed() < KEEP_FOR);
+            self.tidied = Some(now);
+        }
+        for (key, bytes) in inside {
+            if let Some(t) = self.totals.get_mut(&key) {
+                (t.bytes, t.at) = (bytes, now);
+            } else if self.totals.len() < MAX_KEPT {
+                self.totals.insert(key, Total { bytes, at: now, along: true });
+            }
+        }
     }
 }
 
-/// What the Sizer and its thread share.
+/// What the Sizer and its threads share.
 #[derive(Default)]
 struct Shared {
     kept: Mutex<Kept>,
@@ -103,46 +144,57 @@ struct Shared {
     changes: AtomicU64,
 }
 
-/// Works out folder sizes on a thread of its own (see the top of this file). Dropping it stops
-/// the thread.
+impl Shared {
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The ask under way.
+struct Running {
+    cancel: Arc<AtomicBool>,
+    /// Its threads have ended (and let go of the drive).
+    ended: Arc<AtomicBool>,
+}
+
+/// Sets a flag when dropped (the thread has ended, however it ended).
+struct SetOnDrop(Arc<AtomicBool>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Works out folder sizes in the background (see the top of this file). Dropping it stops the work.
 #[derive(Default)]
 pub struct Sizer {
     shared: Arc<Shared>,
-    /// Jobs go to the thread this way (None until the first ask starts it).
-    jobs: Option<Sender<Job>>,
-    /// The ask under way, to cancel it when a new one comes.
-    current: Option<Arc<AtomicBool>>,
+    /// The last ask, to cancel it when a new one comes.
+    current: Option<Running>,
 }
 
 impl Sizer {
-    /// Sizes `dirs`, sending each total to `send` (on the Sizer's thread) as it's done; totals
-    /// remembered from earlier come first, at once. Replaces (cancels) any earlier ask. `key` comes
-    /// back with every result, to tell them from an older ask's.
+    /// Sizes `dirs`, sending each total to `send` (on a thread of the Sizer's, one at a time) as
+    /// it's done; totals remembered from earlier come first, at once. Replaces (cancels) any earlier
+    /// ask. `key` comes back with every result, to tell them from an older ask's.
     pub fn ask(&mut self, key: u64, dirs: Vec<String>, send: impl FnMut(u64, String, u64) -> bool + Send + 'static) {
         self.cancel();
-        if self.jobs.is_none() {
-            let (tx, rx) = channel::<Job>();
-            let shared = self.shared.clone();
-            let started = crate::shell::quiet_background("folder sizes", move || {
-                while let Ok(job) = rx.recv() {
-                    work(&shared, job);
-                }
-            });
-            if !started {
-                return; // no thread to be had: folders just show no size
-            }
-            self.jobs = Some(tx);
-        }
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.current = Some(cancel.clone());
-        if let Some(jobs) = &self.jobs {
-            let _ = jobs.send(Job { key, dirs, send: Box::new(send), cancel });
+        let running = Running { cancel: Arc::default(), ended: Arc::default() };
+        let job = Job { key, dirs, send: Box::new(send), cancel: running.cancel.clone() };
+        let (shared, ended) = (self.shared.clone(), SetOnDrop(running.ended.clone()));
+        // (No thread to be had: folders just show no size.)
+        if shell::quiet_background("folder sizes", move || {
+            let _ended = ended;
+            work(&shared, job, |dir| search::threads_for(dir, 1));
+        }) {
+            self.current = Some(running);
         }
     }
 
     /// A remembered total for `dir`, if there is one still fresh.
     pub fn known(&self, dir: &str) -> Option<u64> {
-        self.shared.kept.lock().unwrap_or_else(|e| e.into_inner()).get(&dir.to_lowercase())
+        self.shared.kept().get(&dir.to_lowercase())
     }
 
     /// Forgets the totals of `path`, everything under it and everything above it (a file job
@@ -154,34 +206,42 @@ impl Sizer {
             let outer = outer.trim_end_matches('\\');
             inner.len() > outer.len() && inner.starts_with(outer) && inner.as_bytes()[outer.len()] == b'\\'
         };
-        let mut kept = self.shared.kept.lock().unwrap_or_else(|e| e.into_inner());
-        kept.totals.retain(|k, _| {
+        self.shared.kept().totals.retain(|k, _| {
             let k = k.trim_end_matches('\\');
             !(k == path || inside(&path, k) || inside(k, &path))
         });
     }
 
-    /// Stops the ask under way (the thread waits for the next).
+    /// Stops the ask under way (its threads notice before their next item).
     pub fn cancel(&mut self) {
-        if let Some(c) = self.current.take() {
-            c.store(true, Ordering::SeqCst);
+        if let Some(r) = &self.current {
+            r.cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Stops the ask under way and waits a moment for its threads to let go of the drive, which is
+    /// about to be ejected (Windows says it is in use otherwise).
+    pub fn let_go(&mut self) {
+        self.cancel();
+        let until = Instant::now() + EJECT_WAIT;
+        while self.current.as_ref().is_some_and(|r| !r.ended.load(Ordering::SeqCst)) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 }
 
 impl Drop for Sizer {
     fn drop(&mut self) {
-        // Cancelling stops the job; with the sender gone the thread then ends.
         self.cancel();
-        self.jobs = None;
     }
 }
 
-/// Goes through one ask: remembered totals first, then the rest one by one.
-fn work(shared: &Shared, mut job: Job) {
+/// Goes through one ask: remembered totals first, then the rest, with as many threads as `threads`
+/// says for the first folder left (they are all on one drive). Returns when all of them have ended.
+fn work(shared: &Shared, mut job: Job, threads: impl FnOnce(&str) -> usize) {
     let mut left = Vec::new();
     for dir in std::mem::take(&mut job.dirs) {
-        let known = shared.kept.lock().unwrap_or_else(|e| e.into_inner()).get(&dir.to_lowercase());
+        let known = shared.kept().get(&dir.to_lowercase());
         match known {
             Some(bytes) => {
                 if job.cancel.load(Ordering::SeqCst) || !(job.send)(job.key, dir, bytes) {
@@ -191,14 +251,201 @@ fn work(shared: &Shared, mut job: Job) {
             None => left.push(dir),
         }
     }
-    for dir in left {
-        let changes = shared.changes.load(Ordering::SeqCst);
-        let Some(bytes) = size_of(&dir, &job.cancel) else { return };
-        if shared.changes.load(Ordering::SeqCst) == changes {
-            shared.kept.lock().unwrap_or_else(|e| e.into_inner()).put(dir.to_lowercase(), bytes);
+    let threads = match left.first() {
+        Some(first) if !job.cancel.load(Ordering::SeqCst) => threads(first),
+        _ => return,
+    };
+    let walk = Walk {
+        shared,
+        key: job.key,
+        cancel: &job.cancel,
+        send: Mutex::new(job.send),
+        todo: Mutex::new(Todo { fresh: left.into_iter(), begun: 0, open: HashMap::new(), now: VecDeque::new(), later: VecDeque::new(), waiting: 0 }),
+        ring: Condvar::new(),
+    };
+    std::thread::scope(|s| {
+        for _ in 1..threads {
+            // (One that can't be had: the others do its part.)
+            let _ = std::thread::Builder::new().name("folder sizes".into()).spawn_scoped(s, || {
+                shell::quiet_thread();
+                walk.work();
+            });
         }
-        if job.cancel.load(Ordering::SeqCst) || !(job.send)(job.key, dir, bytes) {
-            return;
+        walk.work();
+    });
+}
+
+/// One of the folders asked for, while it is being added up.
+struct Sizing {
+    dir: String,
+    total: u64,
+    /// The folders in it still to be listed: their paths, and which of `inside` each is (in).
+    waiting: Vec<(String, Option<usize>)>,
+    /// How many of its folders are being listed right now.
+    listing: usize,
+    /// How many were listed since its turn began.
+    turn: usize,
+    /// Its own listing has come in.
+    begun: bool,
+    /// The folders right inside it, with their totals so far.
+    inside: Vec<(String, u64)>,
+    /// `Shared::changes` when it was begun.
+    changes: u64,
+}
+
+/// What is still to do.
+struct Todo {
+    /// The folders asked for that nobody has begun with.
+    fresh: std::vec::IntoIter<String>,
+    /// How many were begun (the number the next one gets).
+    begun: usize,
+    /// The ones begun and not done, by their number.
+    open: HashMap<usize, Sizing>,
+    /// Those whose turn it is, and those that had one: they go on after the fresh ones.
+    now: VecDeque<usize>,
+    later: VecDeque<usize>,
+    /// Folders waiting in all the open ones.
+    waiting: usize,
+}
+
+impl Todo {
+    fn has_waiting(&self, id: &usize) -> bool {
+        self.open.get(id).is_some_and(|f| !f.waiting.is_empty())
+    }
+
+    /// The next folder to list: the number of the one asked for that it belongs to, its path, and
+    /// which of that one's `inside` it is (in). None when there is nothing to list right now.
+    fn next(&mut self, changes: &AtomicU64) -> Option<(usize, String, Option<usize>)> {
+        loop {
+            // (Those without anything waiting have a folder being listed, so there are no more of
+            // them to skip than there are threads.)
+            if let Some(at) = self.now.iter().position(|id| self.has_waiting(id)) {
+                let id = self.now[at];
+                let others = self.fresh.len() > 0 || !self.later.is_empty();
+                let room = self.waiting < MAX_WAITING;
+                let f = self.open.get_mut(&id)?;
+                if f.turn >= TURN && others && room {
+                    f.turn = 0;
+                    self.now.remove(at);
+                    self.later.push_back(id);
+                } else {
+                    let (dir, part) = f.waiting.pop()?;
+                    f.turn += 1;
+                    f.listing += 1;
+                    self.waiting -= 1;
+                    return Some((id, dir, part));
+                }
+            }
+            if self.now.iter().any(|id| self.has_waiting(id)) {
+                continue;
+            }
+            if let Some(dir) = self.fresh.next() {
+                let waiting = vec![(dir.clone(), None)];
+                self.open.insert(self.begun, Sizing { dir, total: 0, waiting, listing: 0, turn: 0, begun: false, inside: Vec::new(), changes: changes.load(Ordering::SeqCst) });
+                self.now.push_back(self.begun);
+                self.begun += 1;
+                self.waiting += 1;
+                continue;
+            }
+            let at = self.later.iter().position(|id| self.has_waiting(id))?;
+            let id = self.later.remove(at)?;
+            self.now.push_back(id);
+        }
+    }
+
+    /// A folder of `id` was listed: `bytes` in its files, and `folders`. Gives the folder asked for
+    /// back when that was the last of it.
+    fn listed(&mut self, id: usize, part: Option<usize>, bytes: u64, folders: Vec<String>) -> Option<Sizing> {
+        let f = self.open.get_mut(&id)?;
+        f.listing -= 1;
+        f.total = f.total.saturating_add(bytes);
+        if let Some((_, total)) = part.and_then(|p| f.inside.get_mut(p)) {
+            *total = total.saturating_add(bytes);
+        }
+        self.waiting += folders.len();
+        let itself = !std::mem::replace(&mut f.begun, true);
+        if itself && folders.len() <= MAX_KEPT {
+            f.inside = folders.iter().map(|d| (d.clone(), 0)).collect();
+            f.waiting.extend(folders.into_iter().enumerate().map(|(i, d)| (d, Some(i))));
+        } else {
+            f.waiting.extend(folders.into_iter().map(|d| (d, part)));
+        }
+        if f.listing > 0 || !f.waiting.is_empty() {
+            return None;
+        }
+        self.now.retain(|n| *n != id);
+        self.later.retain(|n| *n != id);
+        self.open.remove(&id)
+    }
+}
+
+/// One ask as its threads go through it.
+struct Walk<'a> {
+    shared: &'a Shared,
+    key: u64,
+    cancel: &'a AtomicBool,
+    send: Mutex<Results>,
+    todo: Mutex<Todo>,
+    /// Rung when there are more folders to list, and when all is done.
+    ring: Condvar,
+}
+
+impl Walk<'_> {
+    /// One thread's part: lists folders until there are none left, or it is cancelled.
+    fn work(&self) {
+        while let Some((id, dir, part)) = self.take() {
+            let mut folders = Vec::new();
+            let Some(bytes) = files_in(&dir, &mut folders, self.cancel) else { return };
+            let more = folders.len();
+            let mut todo = self.todo.lock().unwrap_or_else(|e| e.into_inner());
+            let done = todo.listed(id, part, bytes, folders);
+            let over = todo.open.is_empty() && todo.fresh.len() == 0;
+            drop(todo);
+            // (This thread takes one of them itself.)
+            if more > 1 || over {
+                self.ring.notify_all();
+            }
+            if let Some(f) = done {
+                self.finish(f);
+            }
+        }
+    }
+
+    /// The next folder to list, waiting for one while other threads may still find some. None when
+    /// everything is done, or it was cancelled.
+    fn take(&self) -> Option<(usize, String, Option<usize>)> {
+        let mut todo = self.todo.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if self.cancel.load(Ordering::SeqCst) {
+                return None;
+            }
+            if let Some(next) = todo.next(&self.shared.changes) {
+                return Some(next);
+            }
+            if todo.open.is_empty() {
+                return None;
+            }
+            // (The time limit is only so that a thread with nothing to do notices cancelling.)
+            todo = self.ring.wait_timeout(todo, Duration::from_millis(30)).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
+    /// One of the folders asked for is added up: remembered (unless something changed meanwhile),
+    /// and sent.
+    fn finish(&self, f: Sizing) {
+        let key = f.dir.to_lowercase();
+        let inside: Vec<(String, u64)> = f.inside.into_iter().map(|(d, bytes)| (d.to_lowercase(), bytes)).collect();
+        {
+            // (Looked at with the lock held: a `forget` from now on finds what is put here.)
+            let mut kept = self.shared.kept();
+            if self.shared.changes.load(Ordering::SeqCst) == f.changes {
+                kept.put(key, f.total);
+                kept.put_along(inside);
+            }
+        }
+        let mut send = self.send.lock().unwrap_or_else(|e| e.into_inner());
+        if self.cancel.load(Ordering::SeqCst) || !send(self.key, f.dir, f.total) {
+            self.cancel.store(true, Ordering::SeqCst); // not wanted any more: the other threads stop too
         }
     }
 }
@@ -400,8 +647,147 @@ mod tests {
         assert!(kept.get("c:\\dir0").is_none(), "the oldest went");
         assert!(kept.get("c:\\dir5").is_some());
         // A total that is too old is not trusted.
-        kept.totals.insert("c:\\old".into(), (5, Instant::now() - KEEP_FOR - Duration::from_secs(1)));
+        kept.totals.insert("c:\\old".into(), Total { bytes: 5, at: Instant::now() - KEEP_FOR - Duration::from_secs(1), along: false });
         assert_eq!(kept.get("c:\\old"), None);
+    }
+
+    /// Totals that came along with the folder they are in never push out one that was asked for,
+    /// and make room for those.
+    #[test]
+    fn totals_nobody_asked_for_go_first() {
+        let mut kept = Kept::default();
+        kept.put("c:\\a".into(), 1);
+        kept.put_along((0..MAX_KEPT + 50).map(|i| (format!("c:\\a\\{i}"), i as u64)).collect());
+        assert_eq!(kept.totals.len(), MAX_KEPT);
+        assert_eq!((kept.get("c:\\a"), kept.get("c:\\a\\0"), kept.get("c:\\a\\7")), (Some(1), Some(0), Some(7)));
+        for i in 0..10 {
+            kept.put(format!("c:\\new{i}"), i);
+        }
+        assert_eq!(kept.totals.len(), MAX_KEPT);
+        assert_eq!(kept.get("c:\\a"), Some(1), "older than the ones that came along, but asked for");
+        assert!((0..10).all(|i| kept.get(&format!("c:\\new{i}")) == Some(i)));
+        // One that was asked for stays one of those when it comes along later, with the new total.
+        kept.put_along(vec![("c:\\a".into(), 9)]);
+        assert_eq!(kept.get("c:\\a"), Some(9));
+        assert!(!kept.totals["c:\\a"].along);
+        // Full: nothing is pushed out for one that only comes along.
+        kept.put_along(vec![("c:\\more".into(), 1)]);
+        assert_eq!((kept.totals.len(), kept.get("c:\\more")), (MAX_KEPT, None));
+    }
+
+    /// What `dir` holds, added up the plainest way there is. (No links in the test trees.)
+    fn plainly(dir: &std::path::Path) -> u64 {
+        std::fs::read_dir(dir).unwrap().flatten().map(|e| if e.file_type().unwrap().is_dir() { plainly(&e.path()) } else { e.metadata().unwrap().len() }).sum()
+    }
+
+    /// A tree with a big folder first, small ones, a deep one, an empty one and files.
+    fn uneven(name: &str) -> Tree {
+        let mut files: Vec<(String, usize)> = Vec::new();
+        for i in 0..300 {
+            files.push((format!("a big/{}/{i}/file.bin", i % 13), i));
+            files.push((format!("a big/{}/beside {i}.bin", i % 13), 3));
+        }
+        for i in 0..20 {
+            files.push((format!("small {i:02}/one/two/f.bin"), 1_000 + i));
+            files.push((format!("small {i:02}/g.bin"), 7));
+        }
+        files.push((format!("zz deep/{}/f.bin", ["d"; 40].join("/")), 77));
+        let refs: Vec<(&str, usize)> = files.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+        let t = Tree::new(name, &refs);
+        std::fs::create_dir_all(t.0.join("empty/er")).unwrap();
+        t
+    }
+
+    fn folders_of(t: &Tree) -> Vec<String> {
+        let mut dirs: Vec<String> = std::fs::read_dir(&t.0).unwrap().flatten().map(|e| folder::join(&t.path(), &e.file_name().to_string_lossy())).collect();
+        dirs.sort();
+        dirs
+    }
+
+    /// Runs an ask with this many threads, to its end: the totals in the order they came.
+    fn run(shared: &Shared, dirs: &[String], threads: usize) -> Vec<(String, u64)> {
+        let (tx, rx) = channel();
+        let send = Box::new(move |_: u64, dir: String, bytes: u64| tx.send((dir, bytes)).is_ok());
+        work(shared, Job { key: 1, dirs: dirs.to_vec(), send, cancel: Arc::default() }, |_| threads);
+        rx.try_iter().collect()
+    }
+
+    #[test]
+    fn any_number_of_threads_gives_the_same_totals() {
+        let t = uneven("threads");
+        let dirs = folders_of(&t);
+        let mut want: Vec<(String, u64)> = dirs.iter().map(|d| (d.clone(), plainly(d.as_ref()))).collect();
+        want.sort();
+        for threads in [1, 2, 8, 8, 8] {
+            let shared = Shared::default();
+            let mut got = run(&shared, &dirs, threads);
+            got.sort();
+            assert_eq!(got, want, "{threads} threads");
+            // The folders right inside each are remembered too, with their own totals; the ones
+            // further in aren't.
+            let kept = shared.kept();
+            for d in &dirs {
+                for e in std::fs::read_dir(d).unwrap().flatten().filter(|e| e.path().is_dir()) {
+                    assert_eq!(kept.get(&e.path().to_string_lossy().to_lowercase()), Some(plainly(&e.path())), "{:?}", e.path());
+                }
+            }
+            assert_eq!(kept.get(&format!("{}\\small 01\\one\\two", t.path()).to_lowercase()), None);
+        }
+        // One big folder on its own, on several threads.
+        assert_eq!(run(&Shared::default(), &[t.path()], 8), [(t.path(), plainly(&t.0))]);
+    }
+
+    /// The big folder comes first in the list, and still the small ones are done before it.
+    #[test]
+    fn a_big_folder_doesnt_hold_up_the_small_ones() {
+        let t = uneven("turns");
+        let dirs = folders_of(&t);
+        assert!(dirs[0].ends_with("a big"));
+        let got = run(&Shared::default(), &dirs, 1);
+        assert_eq!(got.len(), dirs.len());
+        assert!(got.last().unwrap().0.ends_with("a big"), "{:?}", got.iter().map(|g| &g.0).collect::<Vec<_>>());
+        assert_eq!(got[0].0, dirs[1], "the others in the order they were asked for");
+    }
+
+    /// A junction to another folder counts for nothing in the folder it is in, and isn't
+    /// remembered as empty: going into the folder, it is asked for on its own.
+    #[test]
+    fn a_junction_is_not_gone_into_nor_remembered() {
+        let t = Tree::new("junction", &[("in/plain/a.bin", 10), ("elsewhere/b.bin", 500)]);
+        let link = format!("{}\\in\\link", t.path());
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J", &link, &format!("{}\\elsewhere", t.path())]).output().is_ok_and(|o| o.status.success());
+        if !made {
+            return;
+        }
+        let shared = Shared::default();
+        let dir = format!("{}\\in", t.path());
+        assert_eq!(run(&shared, &[dir.clone()], 4), [(dir.clone(), 10)]);
+        assert_eq!(shared.kept().get(&format!("{dir}\\plain").to_lowercase()), Some(10));
+        assert_eq!(shared.kept().get(&link.to_lowercase()), None);
+        let _ = std::fs::remove_dir(&link);
+    }
+
+    /// The threads end when all is done, and soon after a cancel (a drive that is ejected).
+    #[test]
+    fn the_threads_end_with_the_work() {
+        let t = uneven("ends");
+        let ended = |sizer: &Sizer| sizer.current.as_ref().unwrap().ended.load(Ordering::SeqCst);
+        let mut sizer = Sizer::default();
+        ask_and_wait(&mut sizer, 1, folders_of(&t));
+        let until = Instant::now() + Duration::from_secs(5);
+        while !ended(&sizer) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(ended(&sizer), "nothing left to do");
+        // Stopped at once.
+        let mut sizer = Sizer::default();
+        sizer.ask(2, vec![t.path(); 200], |_, _, _| true);
+        std::thread::sleep(Duration::from_millis(5));
+        sizer.let_go();
+        assert!(ended(&sizer), "let go in time");
+        // The next ask works as ever.
+        let got = ask_and_wait(&mut sizer, 3, vec![t.path()]);
+        assert_eq!(got[0].2, plainly(&t.0));
     }
 
     #[test]
@@ -423,7 +809,7 @@ mod tests {
             }),
             cancel: Arc::new(AtomicBool::new(false)),
         };
-        work(&shared, job);
+        work(&shared, job, |_| 1);
         let got: Vec<_> = rx.try_iter().collect();
         assert_eq!(got.len(), 2);
         let kept = shared.kept.lock().unwrap();
@@ -433,14 +819,14 @@ mod tests {
         // The results aren't wanted any more (the window closed): the rest isn't sized.
         let shared = Arc::new(Shared::default());
         let job = Job { key: 2, dirs: vec![a.clone(), b.clone()], send: Box::new(|_, _, _| false), cancel: Arc::new(AtomicBool::new(false)) };
-        work(&shared, job);
+        work(&shared, job, |_| 1);
         let kept = shared.kept.lock().unwrap();
         assert_eq!(kept.totals.len(), 1, "only the first was sized");
         drop(kept);
         // Cancelled before it began: nothing sized, nothing sent.
         let shared = Arc::new(Shared::default());
         let job = Job { key: 3, dirs: vec![a, b], send: Box::new(|_, _, _| panic!("sent")), cancel: Arc::new(AtomicBool::new(true)) };
-        work(&shared, job);
+        work(&shared, job, |_| 1);
         assert!(shared.kept.lock().unwrap().totals.is_empty());
     }
 

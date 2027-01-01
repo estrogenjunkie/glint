@@ -251,7 +251,7 @@ fn room(dir: &str) -> Option<u64> {
 
 /// Whether Windows says that drive `root` ("C:\") has no arm to move. A spinning disk is slower with
 /// several files at once, so "don't know" counts as spinning.
-fn solid_state(root: &str) -> bool {
+pub(crate) fn solid_state(root: &str) -> bool {
     /// IOCTL_STORAGE_QUERY_PROPERTY, asked for StorageDeviceSeekPenaltyProperty.
     const QUERY: u32 = 0x002D_1400;
     const SEEK_PENALTY: u32 = 7;

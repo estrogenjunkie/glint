@@ -66,7 +66,7 @@ All code is in `src/`.
 | `list.rs` | The virtualised file list in every view: header, rows, tiles, tree arrows, selection, keys, scrolling, columns, renaming, dragging. |
 | `media.rs` | The Image dimensions and Duration columns: read in the background, kept per folder, and sorted by. |
 | `tags.rs` | Colour tags: kept in their own file, the dot by a name, the `tag:` filter, and following moves and renames. |
-| `foldersize.rs` | Folder sizes in the Size column, worked out in the background. |
+| `foldersize.rs` | Folder sizes in the Size column, worked out in the background (on several threads on a solid-state drive). |
 | `views.rs` | Where items go in each view (rows, columns, tiles) and how the arrow keys move. |
 | `groups.rs` | Group by: the list's items under Date modified or Type headings, and folded groups. |
 | `status.rs` | The status bar, the notes box when it's off, the memory figure and the red "Update needed" bar. |

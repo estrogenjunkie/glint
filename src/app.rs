@@ -2392,7 +2392,7 @@ impl AppState {
             let on = |p: &str| drive(p).is_some_and(|d| drives.contains(&d));
             for (slot, i) in [(0, Some(self.active)), (1, self.split_index())] {
                 if i.and_then(|i| self.tabs.get(i)).is_some_and(|t| on(&t.folder.path)) {
-                    self.sizer[slot].cancel();
+                    self.sizer[slot].let_go();
                 }
             }
             for i in 0..self.tabs.len() {
@@ -2403,7 +2403,9 @@ impl AppState {
             self.cancel_disk_looks(&drives);
         }
         if matches!(event, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE) {
-            // Disk space's finished looks there may be of another disk now.
+            // Disk space's finished looks there may be of another disk now, and that disk of
+            // another kind.
+            search::forget_drives(&watch::volume_letters(data));
             self.forget_disk_looks(&watch::volume_letters(data));
             self.refresh_drives(); // This PC and the sidebar update when the list arrives
         }
