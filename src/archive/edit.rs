@@ -123,7 +123,9 @@ pub fn change(archive: &str, change: &Change, stop: &AtomicBool) -> Result<Optio
         let _ = std::fs::remove_file(&new);
         return Err(why);
     }
-    let backup = put_in_place(Path::new(archive), &new)?;
+    let backup = put_in_place(Path::new(archive), &new);
+    super::forget_listing(archive);
+    let backup = backup?;
     Ok(Some(Changed { backup: backup.to_string_lossy().into_owned(), made }))
 }
 
@@ -444,6 +446,7 @@ pub fn swap(archive: &str, other: &str) -> Result<(), String> {
         let _ = move_file(&side, o);
         return Err(write_error(a, &e));
     }
+    super::forget_listing(archive);
     Ok(())
 }
 

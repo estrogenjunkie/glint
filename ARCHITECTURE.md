@@ -107,7 +107,7 @@ All code is in `src/`.
 | `undo.rs` | Undo and redo for file jobs (Ctrl+Z and Ctrl+Y). |
 | `copyqueue.rs` | The copy queue: big copies and moves run one at a time, with Pause and Cancel. |
 | `queuebox.rs` | The copy queue's list at the bottom right of the window. |
-| `archive.rs` | Zip, 7z and rar files: looking inside them like folders, extracting them, and making new zip and 7z files. |
+| `archive.rs` | Zip, 7z and rar files: looking inside them like folders (the list of the one on screen is kept), extracting them (several files at once on solid-state drives), and making new zip and 7z files. |
 | `archive/edit.rs` | Changing what's inside a zip or 7z: removing, renaming, moving and adding items, with Ctrl+Z. |
 | `dupes.rs` | Finding duplicate files by their content. |
 | `diskspace.rs` | Disk space (Ctrl+Shift+U): what fills a drive, worked out in the background. |

@@ -3279,6 +3279,7 @@ fn merge_listing(t: &mut Tab, mut folder: Folder, renamed: &[(String, String)], 
     if same {
         t.folder.space = folder.space.take();
         t.folder.read_ms = folder.read_ms;
+        t.folder.visit = folder.visit.take();
         let_go(folder);
         return false;
     }

@@ -220,6 +220,8 @@ pub struct Folder {
     pub home: Option<Box<crate::recent::Parts>>,
     /// Inside an archive that needs a password first (archive.rs): which one, to ask for it.
     pub ask: Option<crate::archive::Ask>,
+    /// Inside an archive: keeps its list in memory while a folder of it is shown (archive.rs).
+    pub visit: Option<Arc<crate::archive::Visit>>,
     /// A network folder's last seen files (lastseen.rs), not what's there now: when they were seen,
     /// as a FILETIME. Read only.
     pub last_seen: Option<u64>,

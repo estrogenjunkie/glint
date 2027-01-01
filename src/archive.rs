@@ -9,7 +9,8 @@
 //! A path like `C:\x\a.zip\sub\b.txt` is an archive file plus a path inside it ([`split`]). [`read`]
 //! lists one folder inside, [`extract`] copies items out to a real folder, [`extract_all`] unpacks a
 //! whole archive (Extract here), and [`pack`] makes a new one (Compress to zip / 7z) from what
-//! [`plan_pack`] found. Nothing is kept between calls: each one opens the archive again. That's cheap, because the list of what's inside sits in
+//! [`plan_pack`] found. Nothing is kept between calls but the list of the archive on screen ([`Visit`]): each one
+//! opens the archive again. That's cheap, because the list of what's inside sits in
 //! one place (a zip's central directory at the end, a 7z's header), so listing never unpacks any
 //! file data. The one exception is an archive inside the archive (`a.zip\sub\b.zip\docs`): it's
 //! taken out to Glint's temporary folder the first time it's looked into, and read from there
@@ -426,14 +427,12 @@ fn list_zip(archive: &str) -> Result<(ZipSet, Vec<Item>), String> {
     let set = open_zip(archive)?;
     let zip = &set.zip;
     let mut items = Vec::with_capacity(zip.len());
-    // Where each entry the zip library knows starts, and the item for it.
-    let mut known: HashMap<u64, Item> = HashMap::new();
     for index in 0..zip.len() {
         // The central directory's copy of the entry: no seeking to the data.
         let Ok(e) = zip.by_index_data(index) else { continue };
         let Some(path) = clean_name(&zip_name(e.name_raw())) else { continue };
         let is_dir = e.is_dir();
-        let item = Item {
+        items.push(Item {
             path,
             is_dir,
             size: if is_dir { 0 } else { e.size() },
@@ -441,24 +440,65 @@ fn list_zip(archive: &str) -> Result<(ZipSet, Vec<Item>), String> {
             locked: e.encrypted(),
             index,
             hidden: None,
-        };
-        known.insert(e.header_start(), item.clone());
-        items.push(item);
+        });
     }
     // The zip library keeps one entry of each name (the last), so an entry whose name comes again
     // isn't among its entries at all: the central directory is gone through again for those, in
-    // its own order (so the first of a name stays first).
-    if let Some(records) = central_records(archive, zip, &known) {
-        items = records
-            .into_iter()
-            .filter_map(|r| match r {
-                Record::Known(at) => known.remove(&at),
-                Record::Hidden(item) => Some(item),
-            })
-            .collect();
+    // its own order (so the first of a name stays first). That's rare, and quickly ruled out.
+    if has_every_entry(&set) != Some(true) {
+        // Where each entry the zip library knows starts, and the item for it.
+        let starts = |item: &Item| zip.by_index_data(item.index).map_or(u64::MAX, |e| e.header_start());
+        let mut known: HashMap<u64, Item> = items.iter().map(|item| (starts(item), item.clone())).collect();
+        if let Some(records) = central_records(archive, zip, &known) {
+            items = records
+                .into_iter()
+                .filter_map(|r| match r {
+                    Record::Known(at) => known.remove(&at),
+                    Record::Hidden(item) => Some(item),
+                })
+                .collect();
+        }
     }
     number_alike(&mut items);
     Ok((set, items))
+}
+
+/// Whether the zip library has all entries of the zip: the zip's last lines say how many there are,
+/// and no more of them follow the last one it has. A few small reads, not the whole directory
+/// again. None when those lines aren't where they should be.
+fn has_every_entry(set: &ZipSet) -> Option<bool> {
+    let zip = &set.zip;
+    let mut file = set.file.again()?;
+    let mut read = |at: u64, buf: &mut [u8]| file.seek(io::SeekFrom::Start(at)).and_then(|_| file.read_exact(buf)).ok();
+    let number = |b: &[u8]| b.iter().rev().fold(0u64, |n, &x| n << 8 | u64::from(x));
+    let mut end = [0u8; 22];
+    let end_at = set.file.len.checked_sub(22 + zip.comment().len() as u64)?;
+    read(end_at, &mut end)?;
+    if end[..4] != *b"PK\x05\x06" || number(&end[20..22]) != zip.comment().len() as u64 {
+        return None;
+    }
+    let (mut count, mut start) = (number(&end[10..12]), number(&end[16..20]));
+    if count == 0xFFFF || start == 0xFFFF_FFFF {
+        // Zip64: the real numbers are in a record of their own, and a line before this one says where.
+        let mut locator = [0u8; 20];
+        read(end_at.checked_sub(20)?, &mut locator)?;
+        let mut wide = [0u8; 56];
+        read(number(&locator[8..16]).checked_add(zip.offset())?, &mut wide)?;
+        if locator[..4] != *b"PK\x06\x07" || wide[..4] != *b"PK\x06\x06" {
+            return None;
+        }
+        (count, start) = (number(&wide[32..40]), number(&wide[48..56]));
+    }
+    // (It's the directory the library read, and none of its entries has gone.)
+    if zip.central_directory_start() != start && zip.central_directory_start() != start.checked_add(zip.offset())? || count != zip.len() as u64 {
+        return Some(false);
+    }
+    let last_at = zip.by_index_data(zip.len().checked_sub(1)?).ok()?.central_header_start();
+    let mut last = [0u8; 46];
+    read(last_at, &mut last)?;
+    let mut next = [0u8; 4];
+    read(last_at + 46 + number(&last[28..30]) + number(&last[30..32]) + number(&last[32..34]), &mut next)?;
+    Some(last[..4] == *b"PK\x01\x02" && next != *b"PK\x01\x02")
 }
 
 /// An entry of a zip's central directory: one the zip library has (where it starts), or one it
@@ -890,6 +930,7 @@ thread_local! {
 
 /// Keeps `password` for the archive file `archive` until Glint closes.
 pub fn set_password(archive: &str, password: &str) {
+    forget_listing(archive);
     let key = archive.to_lowercase();
     let Ok(mut known) = PASSWORDS.lock() else { return };
     known.retain(|(k, _)| *k != key);
@@ -905,6 +946,7 @@ fn password_for(archive: &str) -> Option<String> {
 }
 
 fn forget_password(archive: &str) {
+    forget_listing(archive);
     let key = archive.to_lowercase();
     if let Ok(mut known) = PASSWORDS.lock() {
         known.retain(|(k, _)| *k != key);
@@ -977,7 +1019,8 @@ pub fn read(archive: &str, inner: &str, full_path: &str) -> Folder {
     let start = Instant::now();
     let mut f = Folder { path: full_path.to_string(), ..Default::default() };
     let listed = resolve(archive, inner).and_then(|(real, inner)| {
-        let (_, items) = list(&real)?;
+        let (items, locked, visit) = list_for_browsing(&real)?;
+        f.visit = visit;
         // (What `change` would refuse there, noted for the menus and keys.)
         let why = if real != archive {
             Some(NESTED_NOTE)
@@ -985,7 +1028,7 @@ pub fn read(archive: &str, inner: &str, full_path: &str) -> Folder {
             Some(edit::RAR)
         } else if split_base(&real).is_some() {
             Some(edit::SPLIT)
-        } else if items.iter().any(|i| i.locked) {
+        } else if locked {
             Some(edit::LOCKED)
         } else {
             None
@@ -1000,6 +1043,76 @@ pub fn read(archive: &str, inner: &str, full_path: &str) -> Folder {
     f.ask = take_ask().filter(|_| f.error.is_some());
     f.read_ms = start.elapsed().as_secs_f64() * 1000.0;
     f
+}
+
+/// The folder of an archive a tab shows has one of these ([`Folder::visit`]): as long as there is
+/// one, the archive's list stays in memory, so going from folder to folder in it doesn't read it
+/// again each time (a second or more, for 100,000 files). Once no tab shows the archive any more,
+/// the list goes with the last of these. Only one archive's list is ever kept.
+#[derive(Debug)]
+pub struct Visit(());
+
+/// The list of the archive being looked at.
+struct Kept {
+    /// The archive file, in lower case, and its size and date when it was listed: a changed one is
+    /// listed again.
+    archive: String,
+    stamp: (u64, SystemTime),
+    items: Arc<Vec<Item>>,
+    /// Whether any of the items needs a password.
+    locked: bool,
+    visit: std::sync::Weak<Visit>,
+}
+
+static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+
+impl Drop for Visit {
+    fn drop(&mut self) {
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        let gone = kept.take_if(|k| k.visit.strong_count() == 0);
+        // (A long list takes a moment to go: nobody waits for that.)
+        drop(kept);
+        drop(gone);
+    }
+}
+
+/// Forgets the list of this archive, if it's the one kept: it was changed, or its password was.
+fn forget_listing(archive: &str) {
+    let key = archive.to_lowercase();
+    let gone = KEPT.lock().unwrap_or_else(|e| e.into_inner()).take_if(|k| k.archive == key);
+    drop(gone);
+}
+
+/// What's in the archive file `archive`, whether any of it is locked, and what keeps this list for
+/// the next folder looked at (None when it isn't kept: an archive in several files, or one that
+/// changed a moment ago and may be changing still).
+#[allow(clippy::type_complexity)]
+fn list_for_browsing(archive: &str) -> Result<(Arc<Vec<Item>>, bool, Option<Arc<Visit>>), String> {
+    /// A file's date can be up to two seconds off (on a USB stick): two changes within that look the same.
+    const SETTLED: Duration = Duration::from_secs(3);
+    let stamp = || std::fs::metadata(archive).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+    let key = archive.to_lowercase();
+    let before = stamp();
+    let known = {
+        let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        // (The visit goes out of here with the list: ended in here, it would wait for this very lock.)
+        kept.as_ref().filter(|k| k.archive == key && Some(k.stamp) == before).and_then(|k| Some((k.visit.upgrade()?, k.items.clone(), k.locked)))
+    };
+    if let Some((visit, items, locked)) = known {
+        return Ok((items, locked, Some(visit)));
+    }
+    let (opened, items) = list(archive)?;
+    let in_parts = split_base(archive).is_some() || matches!(&opened, Opened::Rar(set) if set.parts.len() > 1);
+    drop(opened);
+    let locked = items.iter().any(|i| i.locked);
+    let items = Arc::new(items);
+    let settled = |at: SystemTime| at.elapsed().is_ok_and(|age| age > SETTLED);
+    let Some(stamp) = before.filter(|b| !in_parts && settled(b.1) && stamp() == before) else { return Ok((items, locked, None)) };
+    let visit = Arc::new(Visit(()));
+    let new = Kept { archive: key, stamp, items: items.clone(), locked, visit: Arc::downgrade(&visit) };
+    let old = KEPT.lock().unwrap_or_else(|e| e.into_inner()).replace(new);
+    drop(old);
+    Ok((items, locked, Some(visit)))
 }
 
 /// Why Cut, Rename and Delete can't work in a folder of an archive in another archive (`change`
@@ -1117,7 +1230,7 @@ pub enum Contents {
 
 /// Counting gives up after this long.
 const COUNT_FOR: Duration = Duration::from_secs(3);
-/// ...or after reading this much of a zip: a list of about 100,000 files, however many gigabytes
+/// ...or after reading this much of a zip: a list of about 200,000 files, however many gigabytes
 /// they are. Listing more would take hundreds of megabytes of memory for one line of text.
 const COUNT_ZIP: u64 = 16 << 20;
 /// ...or this much of a 7z, whose list is packed itself (it unpacks to several times this).

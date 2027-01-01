@@ -3324,3 +3324,116 @@ fn a_7zs_blocks_are_unpacked_at_once_as_far_as_memory_goes() {
     let needs = block_memory(&a.blocks[0]);
     assert!((8 << 20..16 << 20).contains(&needs), "{needs}");
 }
+
+/// Whether the quick look at a zip's end finds nothing hidden in it.
+fn whole(path: &Path) -> Option<bool> {
+    has_every_entry(&open_zip(&s(path)).expect("open"))
+}
+
+#[test]
+fn a_zip_with_nothing_hidden_is_told_by_its_end() {
+    let t = Scratch::new("everyentry");
+    let plain = t.join("plain.zip");
+    zip_with(&plain, &[("a.txt", b"one"), ("docs/", b""), ("docs/b.txt", b"two")]);
+    assert_eq!(whole(&plain), Some(true));
+    // With a comment, and with a program in front (a zip that unpacks itself).
+    let mut bytes = std::fs::read(&plain).expect("read");
+    let end = bytes.len() - 2;
+    bytes[end..].copy_from_slice(&5u16.to_le_bytes());
+    bytes.extend(b"hello");
+    let noted = t.join("noted.zip");
+    std::fs::write(&noted, &bytes).expect("write");
+    assert_eq!(whole(&noted), Some(true));
+    let front = t.join("front.zip");
+    std::fs::write(&front, [b"MZ something in front".as_slice(), &std::fs::read(&plain).expect("read")].concat()).expect("write");
+    assert_eq!(whole(&front), Some(true));
+    // One name twice: the zip library has one entry fewer than the zip says.
+    let dup = t.join("dup.zip");
+    zip_with(&dup, &[("a.txt", b"one"), ("b.txt", b"two!")]);
+    patch(&dup, b"b.txt", b"a.txt");
+    assert_eq!(whole(&dup), Some(false));
+    assert_eq!(names(&read(&s(&dup), "", "")), ["a (2).txt", "a.txt"]);
+    // A zip whose end says one entry too few, with that one hidden: still found out.
+    let mut bytes = std::fs::read(&dup).expect("read");
+    let end = bytes.len() - 22;
+    bytes[end + 8..end + 12].copy_from_slice(&[1, 0, 1, 0]);
+    let short = t.join("short.zip");
+    std::fs::write(&short, &bytes).expect("write");
+    assert_eq!(whole(&short), Some(false));
+}
+
+#[test]
+fn a_zip_of_more_than_65535_files_is_told_by_its_end_too() {
+    let t = Scratch::new("everyentry64");
+    let many = t.join("many.zip");
+    let mut w = zip::ZipWriter::new(io::BufWriter::new(File::create(&many).expect("create")));
+    for i in 0..65_600 {
+        w.start_file(format!("f/{i}"), zip::write::SimpleFileOptions::default()).expect("start");
+    }
+    w.finish().expect("finish");
+    assert_eq!(whole(&many), Some(true));
+    assert_eq!(read(&s(&many), "f", "").entries.len(), 65_600);
+}
+
+/// Gives a file this date (one from a while ago: a list of an archive changed just now isn't kept).
+fn dated(path: &Path, seconds: u64) {
+    File::options().write(true).open(path).and_then(|f| f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))).expect("set the date");
+}
+
+/// Whether a click from the folder `shown` to another in its archive uses the list kept. (Tests
+/// run next to each other and only one list is kept at a time: a few tries.)
+fn list_is_kept(archive: &str) -> bool {
+    (0..20).any(|_| {
+        let shown = read(archive, "", "");
+        let next = read(archive, "docs", "");
+        matches!((&shown.visit, &next.visit), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
+    })
+}
+
+#[test]
+fn an_archives_list_is_kept_while_its_shown_and_never_outlives_a_change() {
+    let t = Scratch::new("kept");
+    let zip = t.join("kept.zip");
+    let a = s(&zip);
+    zip_with(&zip, &[("one.txt", b"1"), ("docs/a.txt", b"a"), ("docs/b.txt", b"b")]);
+    assert!(read(&a, "", "").visit.is_none(), "changed a moment ago: not kept");
+    dated(&zip, 1_600_000_000);
+    assert!(list_is_kept(&a));
+    // Written over with the same size: the date says so.
+    let shown = read(&a, "", "");
+    zip_with(&zip, &[("two.txt", b"1"), ("docs/c.txt", b"a"), ("docs/d.txt", b"b")]);
+    dated(&zip, 1_600_000_100);
+    assert_eq!(names(&read(&a, "docs", "")), ["c.txt", "d.txt"]);
+    drop(shown);
+    // Another size with the same date.
+    let shown = read(&a, "", "");
+    zip_with(&zip, &[("docs/longer name.txt", b"a")]);
+    dated(&zip, 1_600_000_100);
+    assert_eq!(names(&read(&a, "docs", "")), ["longer name.txt"]);
+    // A password typed: listed again, with the folder from before still on screen.
+    let before = read(&a, "", "");
+    set_password(&a, "x");
+    let after = read(&a, "", "");
+    assert!(!matches!((&before.visit, &after.visit), (Some(a), Some(b)) if Arc::ptr_eq(a, b)));
+    drop((shown, before, after));
+    // Left: nothing of it stays in memory.
+    let key = a.to_lowercase();
+    assert!(KEPT.lock().expect("lock").as_ref().is_none_or(|k| k.archive != key));
+}
+
+#[test]
+fn an_archive_changed_from_inside_is_listed_again() {
+    let t = Scratch::new("keptedit");
+    let zip = t.join("edit.zip");
+    let a = s(&zip);
+    zip_with(&zip, &[("docs/a.txt", b"a"), ("docs/b.txt", b"b")]);
+    dated(&zip, 1_600_000_000);
+    let shown = read(&a, "docs", "");
+    assert_eq!(names(&shown), ["a.txt", "b.txt"]);
+    let changed = change(&a, &Change::Remove(vec!["docs\\a.txt".into()]), &AtomicBool::new(false)).expect("change");
+    assert!(changed.is_some());
+    let key = a.to_lowercase();
+    assert!(KEPT.lock().expect("lock").as_ref().is_none_or(|k| k.archive != key));
+    assert_eq!(names(&read(&a, "docs", "")), ["b.txt"]);
+    drop(shown);
+}
