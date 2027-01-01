@@ -98,6 +98,30 @@ const MAX_CACHED_TEXTS: usize = 768;
 /// so the fonts scrolled past are let go.
 const MAX_FONT_LAYOUTS: usize = 48;
 
+/// A text laid out, and whether all of it lies inside its box.
+#[derive(Clone)]
+struct LaidOut {
+    layout: IDWriteTextLayout,
+    inside: bool,
+}
+
+impl LaidOut {
+    fn new(layout: IDWriteTextLayout) -> LaidOut {
+        // SAFETY: a plain query on a live layout.
+        let over = unsafe { layout.GetOverhangMetrics() };
+        LaidOut { layout, inside: over.is_ok_and(|o| [o.left, o.top, o.right, o.bottom].iter().all(|v| *v <= 0.0)) }
+    }
+
+    /// Draws it with its box's corner at `at`, cut off at the box. The processor cuts only where
+    /// something sticks out: a clip for each text was most of its work in a frame full of rows. (The
+    /// card is faster with the clips.)
+    fn draw(&self, t: &Target, at: Point) {
+        let how = if self.inside && t.on == Device::Processor { D2D1_DRAW_TEXT_OPTIONS_NONE } else { D2D1_DRAW_TEXT_OPTIONS_CLIP };
+        // SAFETY: the layout and brush live across the call.
+        unsafe { t.rt.DrawTextLayout(vec2(at), &self.layout, &t.brush, how) };
+    }
+}
+
 /// What a laid-out text depends on: the words, the style (apart from colour) and the box size.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct LayoutKey {
@@ -369,8 +393,8 @@ pub struct Renderer {
     formats: HashMap<(u32, u16, Align, bool), IDWriteTextFormat>,
     /// Texts laid out once and drawn every frame after that: shaping and line-breaking a text is the
     /// expensive part of drawing it (see `text`). The current generation and the one before.
-    layouts: HashMap<LayoutKey, IDWriteTextLayout>,
-    old_layouts: HashMap<LayoutKey, IDWriteTextLayout>,
+    layouts: HashMap<LayoutKey, LaidOut>,
+    old_layouts: HashMap<LayoutKey, LaidOut>,
     /// Measured widths, by (text, size, weight, title font).
     widths: HashMap<(String, u32, u16, bool), f32>,
     /// Names cut in the middle (`middle_of`), by (text, box width in quarter DIPs, size, weight,
@@ -379,10 +403,14 @@ pub struct Renderer {
     dpi: f32,
     /// Reused buffer for converting text to UTF-16, so drawing text doesn't allocate.
     wide: Vec<u16>,
+    /// See `set_origin`.
+    origin: Point,
     /// The clips pushed and not popped yet, outermost first.
     clips: Vec<(D2D_RECT_F, D2D1_ANTIALIAS_MODE)>,
     /// What the processor keeps of what lies behind the parts (software.rs `backdrop`).
     backdrops: Vec<software::Backdrop>,
+    /// What the processor needs for round corners, kept (software.rs).
+    corner_kits: Vec<software::CornerKit>,
     /// Round clips pushed (`push_round_clip`), popped newest first.
     round_clips: Vec<RoundClip>,
     in_frame: bool,
@@ -457,8 +485,8 @@ type MonoKey = (String, u32, i32, i32);
 struct Mono {
     family: Option<HSTRING>,
     formats: HashMap<u32, IDWriteTextFormat>,
-    layouts: HashMap<MonoKey, IDWriteTextLayout>,
-    old: HashMap<MonoKey, IDWriteTextLayout>,
+    layouts: HashMap<MonoKey, LaidOut>,
+    old: HashMap<MonoKey, LaidOut>,
 }
 
 impl Renderer {
@@ -485,8 +513,10 @@ impl Renderer {
             middles: HashMap::new(),
             dpi: dpi as f32,
             wide: Vec::with_capacity(256),
+            origin: Point::default(),
             clips: Vec::new(),
             backdrops: Vec::new(),
+            corner_kits: Vec::new(),
             round_clips: Vec::new(),
             in_frame: false,
             waited: Duration::ZERO,
@@ -714,6 +744,7 @@ impl Renderer {
         // Pictures nobody has any more (thumbs.rs dropped them) let go of their copies.
         self.drop_unused_pictures();
         self.in_frame = true;
+        self.origin = Point::default();
         self.clips.clear();
         // (None are left: `end` popped them.)
         true
@@ -873,6 +904,7 @@ impl Renderer {
     /// Moves everything drawn from now on by (`x`, `y`) DIPs, until the next call or frame (a
     /// window drawing its parts inside a frame of its own: frame.rs `paint_classic_border`).
     pub fn set_origin(&mut self, x: f32, y: f32) {
+        self.origin = Point::new(x, y);
         if let Some(t) = self.target.as_ref().filter(|_| self.in_frame) {
             // SAFETY: a plain setter on a live render target.
             unsafe { t.rt.SetTransform(&windows_numerics::Matrix3x2::translation(x, y)) };
@@ -1155,7 +1187,7 @@ impl Renderer {
         }
         let w = (self.measure(text, style) + 4.0).ceil();
         let h = (style.size * self.text_scale * 1.6).ceil();
-        let Some(layout) = self.layout(text, w, h, &TextStyle { align: Align::Center, ..*style }, false) else { return };
+        let Some(LaidOut { layout, .. }) = self.layout(text, w, h, &TextStyle { align: Align::Center, ..*style }, false) else { return };
         if let Some(t) = self.paint_with(style.color) {
             let (sin, cos) = turn.sin_cos();
             // The box's middle goes to `c`, turned round it.
@@ -1246,10 +1278,9 @@ impl Renderer {
         if text.is_empty() || r.w <= 0.0 || !self.in_frame {
             return;
         }
-        let Some(layout) = self.layout(text, r.w, r.h, style, false) else { return };
+        let Some(text) = self.layout(text, r.w, r.h, style, false) else { return };
         if let Some(t) = self.paint_with(style.color) {
-            // SAFETY: the layout and brush live across the call.
-            unsafe { t.rt.DrawTextLayout(vec2(Point::new(r.x, r.y)), &layout, &t.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP) };
+            text.draw(t, Point::new(r.x, r.y));
         }
     }
 
@@ -1306,15 +1337,14 @@ impl Renderer {
         if text.is_empty() || r.w <= 0.0 || !self.in_frame {
             return;
         }
-        let Some(layout) = self.layout(text, r.w, r.h, style, true) else { return };
+        let Some(text) = self.layout(text, r.w, r.h, style, true) else { return };
         if let Some(t) = self.paint_with(style.color) {
-            // SAFETY: the layout and brush live across the call.
-            unsafe { t.rt.DrawTextLayout(vec2(Point::new(r.x, r.y)), &layout, &t.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP) };
+            text.draw(t, Point::new(r.x, r.y));
         }
     }
 
     /// The kept layout of `text` in a `w` x `h` box, made if needed; `wrap`: in several lines.
-    fn layout(&mut self, text: &str, w: f32, h: f32, style: &TextStyle, wrap: bool) -> Option<IDWriteTextLayout> {
+    fn layout(&mut self, text: &str, w: f32, h: f32, style: &TextStyle, wrap: bool) -> Option<LaidOut> {
         let key = LayoutKey {
             text: text.to_string(),
             size: (style.size * 100.0) as u32,
@@ -1346,7 +1376,7 @@ impl Renderer {
                         let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                     }
                 }
-                layout
+                LaidOut::new(layout)
             }
         };
         if self.layouts.len() >= MAX_CACHED_TEXTS {
@@ -2269,7 +2299,7 @@ impl Renderer {
                         self.wide.clear();
                         self.wide.extend(text.encode_utf16());
                         // SAFETY: the UTF-16 buffer and the format live across the call.
-                        unsafe { self.dwrite.CreateTextLayout(&self.wide, &format, r.w, r.h) }.ok()
+                        unsafe { self.dwrite.CreateTextLayout(&self.wide, &format, r.w, r.h) }.ok().map(LaidOut::new)
                     }),
                 };
                 let Some(l) = made else { return };
@@ -2281,8 +2311,7 @@ impl Renderer {
             }
         };
         if let Some(t) = self.paint_with(color) {
-            // SAFETY: the layout and brush live across the call.
-            unsafe { t.rt.DrawTextLayout(vec2(Point::new(r.x, r.y)), &layout, &t.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP) };
+            layout.draw(t, Point::new(r.x, r.y));
         }
     }
 

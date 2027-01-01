@@ -9,7 +9,7 @@
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_FILL_MODE_ALTERNATE, D2D_POINT_2U, D2D_RECT_F, D2D_RECT_U, D2D_SIZE_U};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap, ID2D1Geometry, ID2D1GeometryGroup, D2D1_ANTIALIAS_MODE, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    ID2D1Bitmap, ID2D1BitmapBrush, ID2D1Geometry, ID2D1GeometryGroup, D2D1_ANTIALIAS_MODE, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_BITMAP_PROPERTIES, D2D1_EXTEND_MODE_CLAMP, D2D1_ROUNDED_RECT,
     D2D1_TEXT_ANTIALIAS_MODE, D2D1_TEXT_ANTIALIAS_MODE_ALIASED, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
@@ -33,11 +33,22 @@ pub(super) struct Backdrop {
     used: bool,
 }
 
-/// What `push_round_clip` saved, for `pop_round_clip` to put back.
-pub(super) struct Corners {
+/// What saving the corners of one round shape takes. Kept from frame to frame: making it costs more
+/// than using it.
+pub(super) struct CornerKit {
+    /// The box, its radius (DIPs) and its corners' squares.
+    key: (Rect, f32, [Pixels; 4]),
     /// Everything outside the round shape.
     outside: ID2D1GeometryGroup,
-    saved: Vec<(ID2D1Bitmap, Pixels)>,
+    /// Room for the pixels of each square, and a brush that paints them where they were.
+    saved: Vec<(ID2D1Bitmap, ID2D1BitmapBrush)>,
+    /// Asked for in this frame.
+    used: bool,
+}
+
+/// What `push_round_clip` saved, for `pop_round_clip` to put back.
+pub(super) struct Corners {
+    kit: CornerKit,
     /// The clips in force before.
     depth: usize,
     text: D2D1_TEXT_ANTIALIAS_MODE,
@@ -67,10 +78,10 @@ impl Renderer {
         self.in_frame && self.target.as_ref().is_some_and(|t| t.on == Device::Processor)
     }
 
-    /// Pixels `at` as a box in DIPs.
+    /// Pixels `at` as a box in DIPs, from the origin in use (`set_origin`).
     fn dips(&self, at: Pixels) -> D2D_RECT_F {
-        let s = self.scale();
-        D2D_RECT_F { left: at[0] as f32 / s, top: at[1] as f32 / s, right: at[2] as f32 / s, bottom: at[3] as f32 / s }
+        let (s, o) = (self.scale(), self.origin);
+        D2D_RECT_F { left: at[0] as f32 / s - o.x, top: at[1] as f32 / s - o.y, right: at[2] as f32 / s - o.x, bottom: at[3] as f32 / s - o.y }
     }
 
     /// Paints what lies behind a part, with `draw`: it must cover `area` with nothing see-through
@@ -107,11 +118,13 @@ impl Renderer {
     /// Lets go of the kept copies (the window is hidden or minimised).
     pub fn drop_backdrops(&mut self) {
         self.backdrops = Vec::new();
+        self.corner_kits = Vec::new();
     }
 
     /// The end of a frame: copies nothing asked for in it go.
     pub(super) fn end_backdrops(&mut self) {
         self.backdrops.retain_mut(|b| std::mem::take(&mut b.used));
+        self.corner_kits.retain_mut(|k| std::mem::take(&mut k.used));
     }
 
     /// The pixels `area` (snapped, and inside the clips in force) covers. None when there are none.
@@ -124,39 +137,80 @@ impl Renderer {
         for (c, _) in &self.clips {
             r = D2D_RECT_F { left: r.left.max(c.left), top: r.top.max(c.top), right: r.right.min(c.right), bottom: r.bottom.min(c.bottom) };
         }
-        let px = |v: f32, most: u32| ((v * s).round().max(0.0) as u32).min(most);
-        let at = [px(r.left, size.width), px(r.top, size.height), px(r.right, size.width), px(r.bottom, size.height)];
+        let (px, o) = (|v: f32, most: u32| ((v * s).round().max(0.0) as u32).min(most), self.origin);
+        let at = [px(r.left + o.x, size.width), px(r.top + o.y, size.height), px(r.right + o.x, size.width), px(r.bottom + o.y, size.height)];
         (at[2] > at[0] && at[3] > at[1]).then_some(at)
     }
 
-    /// A copy of the pixels `at` as drawn so far. The clips are taken off while it's made
-    /// (Direct2D refuses otherwise) and put back.
+    /// A copy of the pixels `at` as drawn so far.
     fn copy_of(&mut self, at: Pixels) -> Option<ID2D1Bitmap> {
+        let copy = self.bitmap_for(at)?;
+        self.copy_into(&[(&copy, at)]).then_some(copy)
+    }
+
+    /// An empty bitmap as big as the pixels `at`.
+    fn bitmap_for(&self, at: Pixels) -> Option<ID2D1Bitmap> {
         let t = self.target.as_ref()?;
-        if self.round_clips.iter().any(|c| matches!(c, super::RoundClip::Layer(..))) {
-            return None;
+        // SAFETY: a plain creation call; the struct lives across it.
+        unsafe {
+            let props = D2D1_BITMAP_PROPERTIES { pixelFormat: t.rt.GetPixelFormat(), dpiX: self.dpi, dpiY: self.dpi };
+            t.rt.CreateBitmap(D2D_SIZE_U { width: at[2] - at[0], height: at[3] - at[1] }, None, 0, &props).ok()
         }
-        let size = D2D_SIZE_U { width: at[2] - at[0], height: at[3] - at[1] };
-        let from = D2D_RECT_U { left: at[0], top: at[1], right: at[2], bottom: at[3] };
+    }
+
+    /// Copies pixels as drawn so far into bitmaps as big. The clips are taken off while it's done
+    /// (Direct2D refuses otherwise) and put back.
+    fn copy_into(&self, parts: &[(&ID2D1Bitmap, Pixels)]) -> bool {
+        let Some(t) = &self.target else { return false };
+        if self.round_clips.iter().any(|c| matches!(c, super::RoundClip::Layer(..))) {
+            return false;
+        }
         // SAFETY: the clips popped are pushed again, in their order; the structs live across the
-        // calls; the bitmap is made for this target, as big as the part copied.
+        // calls; the bitmaps are made for this target, as big as the parts copied.
         unsafe {
             for _ in &self.clips {
                 t.rt.PopAxisAlignedClip();
             }
-            let props = D2D1_BITMAP_PROPERTIES { pixelFormat: t.rt.GetPixelFormat(), dpiX: self.dpi, dpiY: self.dpi };
             // (What's drawn so far goes to the pixels first; should that fail, the copy says so.)
             let _ = t.rt.Flush(None, None);
-            let copy = t.rt.CreateBitmap(size, None, 0, &props).and_then(|bmp| {
-                let to = D2D_POINT_2U { x: 0, y: 0 };
-                bmp.CopyFromRenderTarget(Some(&to), &t.rt, Some(&from))?;
-                Ok(bmp)
+            let done = parts.iter().all(|(bmp, at)| {
+                let from = D2D_RECT_U { left: at[0], top: at[1], right: at[2], bottom: at[3] };
+                bmp.CopyFromRenderTarget(Some(&D2D_POINT_2U { x: 0, y: 0 }), &t.rt, Some(&from)).is_ok()
             });
             for (rect, mode) in &self.clips {
                 t.rt.PushAxisAlignedClip(rect, *mode);
             }
-            copy.ok()
+            done
         }
+    }
+
+    /// The kit for the corners of `r` (DIPs, from the origin in use), made if it isn't kept.
+    fn corner_kit(&mut self, r: Rect, radius: f32, squares: [Pixels; 4]) -> Option<CornerKit> {
+        let key = (r, radius, squares);
+        if let Some(i) = self.corner_kits.iter().position(|k| k.key == key) {
+            return Some(self.corner_kits.swap_remove(i));
+        }
+        let shape = D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
+        let around = D2D_RECT_F { left: r.x - 2.0, top: r.y - 2.0, right: r.right() + 2.0, bottom: r.bottom() + 2.0 };
+        // SAFETY: plain creation calls on our own factory, the structs living across them.
+        let outside = unsafe {
+            let all = self.d2d.CreateRectangleGeometry(&around).ok()?.cast::<ID2D1Geometry>().ok()?;
+            let round = self.d2d.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: shape, radiusX: radius, radiusY: radius }).ok()?;
+            self.d2d.CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &[Some(all), Some(round.cast::<ID2D1Geometry>().ok()?)]).ok()?
+        };
+        let props = D2D1_BITMAP_BRUSH_PROPERTIES { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR };
+        let mut saved = Vec::with_capacity(4);
+        for at in squares {
+            let (bmp, square) = (self.bitmap_for(at)?, self.dips(at));
+            // SAFETY: a brush of a bitmap of this target; the structs live across the calls.
+            let brush = unsafe {
+                let brush = self.target.as_ref()?.rt.CreateBitmapBrush(&bmp, Some(&props), None).ok()?;
+                brush.SetTransform(&windows_numerics::Matrix3x2::translation(square.left, square.top));
+                brush
+            };
+            saved.push((bmp, brush));
+        }
+        Some(CornerKit { key, outside, saved, used: false })
     }
 
     /// The processor's `push_round_clip`: saves the corners and clips to the box. False when it
@@ -168,21 +222,14 @@ impl Renderer {
         let Some(t) = &self.target else { return false };
         // SAFETY: a plain query on a live target.
         let size = unsafe { t.rt.GetPixelSize() };
-        let Some(squares) = corner_squares(r, radius, self.scale(), (size.width, size.height)) else { return false };
-        let shape = D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
-        let around = D2D_RECT_F { left: r.x - 2.0, top: r.y - 2.0, right: r.right() + 2.0, bottom: r.bottom() + 2.0 };
-        // SAFETY: plain creation calls on our own factory, the structs living across them.
-        let outside = unsafe {
-            let all = self.d2d.CreateRectangleGeometry(&around).and_then(|g| g.cast::<ID2D1Geometry>());
-            let round = self.d2d.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: shape, radiusX: radius, radiusY: radius }).and_then(|g| g.cast::<ID2D1Geometry>());
-            all.and_then(|all| Ok([Some(all), Some(round?)])).and_then(|both| self.d2d.CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &both))
-        };
-        let Ok(outside) = outside else { return false };
-        let mut saved = Vec::with_capacity(4);
-        for at in squares {
-            let Some(copy) = self.copy_of(at) else { return false };
-            saved.push((copy, at));
+        let Some(squares) = corner_squares(Rect::new(r.x + self.origin.x, r.y + self.origin.y, r.w, r.h), radius, self.scale(), (size.width, size.height)) else { return false };
+        let Some(mut kit) = self.corner_kit(r, radius, squares) else { return false };
+        kit.used = true;
+        let parts: Vec<_> = kit.saved.iter().zip(squares).map(|((bmp, _), at)| (bmp, at)).collect();
+        if !self.copy_into(&parts) {
+            return false;
         }
+        let shape = D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
         let depth = self.clips.len();
         self.clip_to(shape, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         let Some(t) = &self.target else { return false };
@@ -195,7 +242,7 @@ impl Renderer {
             }
             text
         };
-        self.round_clips.push(super::RoundClip::Corners(Corners { outside, saved, depth, text }));
+        self.round_clips.push(super::RoundClip::Corners(Corners { kit, depth, text }));
         true
     }
 
@@ -204,24 +251,19 @@ impl Renderer {
         while self.clips.len() > c.depth {
             self.pop_clip();
         }
-        for (bmp, at) in &c.saved {
-            let square = self.dips(*at);
-            let Some(t) = &self.target else { return };
-            let props = D2D1_BITMAP_BRUSH_PROPERTIES { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR };
-            // SAFETY: a brush of a bitmap of this target; the structs live across the calls, and
-            // the clip pushed is popped.
+        let Some(t) = &self.target else { return };
+        for ((_, brush), at) in c.kit.saved.iter().zip(c.kit.key.2) {
+            // SAFETY: the brush is of this target; the square lives across the calls, and the clip
+            // pushed is popped.
             unsafe {
-                let Ok(brush) = t.rt.CreateBitmapBrush(bmp, Some(&props), None) else { continue };
-                brush.SetTransform(&windows_numerics::Matrix3x2::translation(square.left, square.top));
-                t.rt.PushAxisAlignedClip(&square, D2D1_ANTIALIAS_MODE_ALIASED);
-                t.rt.FillGeometry(&c.outside, &brush, None);
+                t.rt.PushAxisAlignedClip(&self.dips(at), D2D1_ANTIALIAS_MODE_ALIASED);
+                t.rt.FillGeometry(&c.kit.outside, brush, None);
                 t.rt.PopAxisAlignedClip();
             }
         }
-        if let Some(t) = &self.target {
-            // SAFETY: a plain setter.
-            unsafe { t.rt.SetTextAntialiasMode(c.text) };
-        }
+        // SAFETY: a plain setter.
+        unsafe { t.rt.SetTextAntialiasMode(c.text) };
+        self.corner_kits.push(c.kit);
     }
 
     /// Pushes a clip and notes it, so `copy_of` can take it off and put it back.
@@ -333,6 +375,7 @@ mod tests {
         let got = shot(&mut r);
         assert!(r.clips.is_empty() && r.round_clips.is_empty());
         r.end();
+        assert_eq!(r.corner_kits.len(), 1, "kept for the next frame");
         let at = |x: usize, y: usize| [got[(y * 320 + x) * 4], got[(y * 320 + x) * 4 + 1], got[(y * 320 + x) * 4 + 2]];
         let (behind, panel) = ([0x20, 0x40, 0x80], [0x10, 0xc0, 0x10]);
         for (x, y) in [(20, 16), (299, 16), (20, 215), (299, 215), (10, 100)] {
@@ -340,6 +383,24 @@ mod tests {
         }
         for (x, y) in [(50, 18), (22, 40), (32, 28), (160, 100), (290, 100), (160, 215)] {
             assert_eq!(at(x, y), panel, "inside at {x},{y}");
+        }
+
+        // The same with the origin moved (Settings as a tab): the same picture, in the same place.
+        let moved = |v: Rect| Rect::new(v.x + 30.0, v.y + 12.0, v.w, v.h);
+        for _ in 0..3 {
+            assert!(r.begin());
+            r.clear(Color::hex(0x804020));
+            r.set_origin(-30.0, -12.0);
+            r.push_round_clip(moved(area), 24.0);
+            r.backdrop(moved(area), || "moved".into(), |r| {
+                r.fill_rect(moved(area), Color::hex(0x10c010));
+                true
+            });
+            r.pop_round_clip();
+            r.set_origin(0.0, 0.0);
+            let again = shot(&mut r);
+            r.end();
+            assert!(apart(&got, &again) <= 1, "moved: {}", apart(&got, &again));
         }
         drawwith::set_choice(crate::settings::DrawWith::Gpu);
     }
