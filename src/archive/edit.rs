@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{
-    dos_time, filetime_to_system, fnv, fold, free_name, inner_parts, inside, list, open_error, read_error, resolve, temp_dir_for, unpack, walk, write_error, Item, Kind,
+    dos_time, filetime_to_system, fnv, fold, free_name, inner_parts, inside, list, open_error, read_error, resolve, temp_dir_for, unpack_with, walk, write_error, Item, Kind,
     Meter, Opened, Packed, Packing, CANCELLED, ZIP64_FROM,
 };
 use crate::folder;
@@ -113,6 +113,10 @@ pub fn change(archive: &str, change: &Change, stop: &AtomicBool) -> Result<Optio
         Kind::SevenZ => write_7z(archive, &mut opened, &items, &outs, &disk, file, &new),
         Kind::Rar => Err(RAR.to_string()),
     });
+    // The archive that came from the internet is still that one.
+    if let (Ok(()), Some(mark)) = (&written, super::Mark::of(archive, &opened)) {
+        mark.put_on(&new);
+    }
     // The archive is closed before it's moved away.
     drop(opened);
     if let Err(why) = written {
@@ -745,7 +749,8 @@ fn write_7z(archive: &str, opened: &mut Opened, items: &[Item], outs: &[Out], di
         let kept_bytes: u64 = kept.iter().map(|(i, _)| items[*i].size).sum();
         // Unpacking and packing both count.
         let meter = Meter::new(kept_bytes * 2 + disk.total);
-        unpack(archive, opened, items, &kept, &meter)?;
+        // (Only to be packed again: a mark would be left behind.)
+        unpack_with(archive, opened, items, &kept, None, &meter)?;
         let unpacked: HashMap<usize, &PathBuf> = kept.iter().map(|(i, p)| (*i, p)).collect();
         let mut plan = Packing { items: Vec::with_capacity(outs.len()), total: 0 };
         for o in outs {

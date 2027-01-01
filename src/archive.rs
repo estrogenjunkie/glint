@@ -23,6 +23,9 @@
 //! out altogether, so nothing can be written outside the folder it's extracted to. Damaged
 //! archives come back as plain-words errors.
 //!
+//! Files taken out of an archive that came from the internet get Windows' mark for that, as the
+//! archive has it ([`Mark`]).
+//!
 //! Unpacking and packing report how far they are to the copy queue (copyqueue.rs) when they run in
 //! it: its list then shows them with Pause and Cancel.
 
@@ -564,7 +567,7 @@ fn open_rar(archive: &str) -> Result<RarSet, String> {
     let opened = read(archive)?;
     if !opened.is_volume() {
         let members = opened.members().collect();
-        return Ok(RarSet { parts: vec![opened], members, missing: None });
+        return Ok(RarSet { parts: vec![opened], paths: vec![archive.to_string()], members, missing: None });
     }
     let (first_path, first) = if opened.is_first_volume() == Some(false) {
         let path = first_part(archive).filter(|p| folder::is_file(p)).ok_or_else(|| "This is a later part of a split rar file. Glint can't find its first part.".to_string())?;
@@ -574,8 +577,9 @@ fn open_rar(archive: &str) -> Result<RarSet, String> {
         (archive.to_string(), opened)
     };
     let mut parts = vec![first];
+    let mut paths = vec![first_path];
     for index in 1..MOST_PARTS {
-        let Some(next) = parts[0].volume_path(Path::new(&first_path), index) else { break };
+        let Some(next) = parts[0].volume_path(Path::new(&paths[0]), index) else { break };
         let next = next.to_string_lossy().into_owned();
         if !folder::is_file(&next) {
             // The last part there says more come after it (or ends partway through a file): the
@@ -587,9 +591,10 @@ fn open_rar(archive: &str) -> Result<RarSet, String> {
             break;
         }
         parts.push(read(&next)?);
+        paths.push(next);
     }
     let members = if parts.len() == 1 { parts[0].members().collect() } else { rars::volume_members(&parts).map_err(|e| rar_error(archive, &e))? };
-    Ok(RarSet { parts, members, missing: None })
+    Ok(RarSet { parts, paths, members, missing: None })
 }
 
 /// A rar file as it's read: just the file, but [`count`] can stop it.
@@ -636,6 +641,8 @@ fn first_part(path: &str) -> Option<String> {
 /// that runs over several parts is one).
 struct RarSet {
     parts: Vec<rars::Archive>,
+    /// Each part's file.
+    paths: Vec<String>,
     members: Vec<rars::ArchiveMember>,
     /// The next part's file name, when the last part there ends partway through a file and the
     /// next one isn't there.
@@ -1161,6 +1168,14 @@ fn nested_copy(archive: &str, opened: &mut Opened, items: &[Item], at: usize) ->
     let copy = home.join(name);
     let whole = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() == item.size);
     if whole(&copy) {
+        // (Its own mark may be older than the archive's: marked, or cleared in its Properties, since.)
+        let mark = Mark::of(archive, opened);
+        if mark.as_ref().map(|m| m.text.as_slice()) != read_mark(&copy).as_ref().map(|(_, text)| text.as_slice()) {
+            match mark {
+                Some(mark) => mark.put_on(&copy),
+                None => _ = std::fs::remove_file(mark_stream(&copy)),
+            }
+        }
         return Ok(copy.to_string_lossy().into_owned());
     }
     let fresh = temp_dir_for(archive)?;
@@ -1420,9 +1435,16 @@ fn unpack_free(archive: &str, opened: &mut Opened, items: &[Item], keep: &[Optio
     unpack(archive, opened, items, &plan, &meter)
 }
 
-/// Writes the planned items (index in `items`, where it goes): folders first, then the files. A
-/// file already there is never replaced: that's an error instead.
+/// Writes the planned items (index in `items`, where it goes): folders first, then the files, each
+/// with the archive's own [`Mark`] if it has one. A file already there is never replaced: that's an
+/// error instead.
 fn unpack(archive: &str, opened: &mut Opened, items: &[Item], plan: &[(usize, PathBuf)], meter: &Meter) -> Result<(), String> {
+    let mark = Mark::of(archive, opened);
+    unpack_with(archive, opened, items, plan, mark.as_ref(), meter)
+}
+
+/// [`unpack`], with this mark for every file (or none).
+fn unpack_with(archive: &str, opened: &mut Opened, items: &[Item], plan: &[(usize, PathBuf)], mark: Option<&Mark>, meter: &Meter) -> Result<(), String> {
     // Locked files need the password typed for the archive, and it's checked before anything is
     // written, so a wrong one leaves nothing half done.
     let password = if plan.iter().any(|(i, _)| items[*i].locked && !items[*i].is_dir) {
@@ -1440,11 +1462,11 @@ fn unpack(archive: &str, opened: &mut Opened, items: &[Item], plan: &[(usize, Pa
         }
     }
     let files: Vec<(&Item, &Path)> = plan.iter().filter(|(i, _)| !items[*i].is_dir).map(|(i, out)| (&items[*i], out.as_path())).collect();
-    let password = password.as_deref();
+    let job = Job { archive, password: password.as_deref(), mark, meter };
     match opened {
-        Opened::Zip(zip) => extract_zip(archive, zip, &files, password, meter)?,
-        Opened::SevenZ(a, source) => extract_7z(archive, a, source, &files, password, meter)?,
-        Opened::Rar(a) => extract_rar(archive, a, &files, password, meter)?,
+        Opened::Zip(zip) => extract_zip(&job, zip, &files)?,
+        Opened::SevenZ(a, source) => extract_7z(&job, a, source, &files)?,
+        Opened::Rar(a) => extract_rar(&job, a, &files)?,
     }
     // Folders get the times they had in the archive, now that nothing more is written into them.
     for (i, out) in plan.iter().filter(|(i, _)| items[*i].is_dir) {
@@ -1497,7 +1519,17 @@ fn inside(dest: &str, parts: &[&str]) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-fn extract_zip(archive: &str, zip: &mut zip::ZipArchive<BufReader<Source>>, files: &[(&Item, &Path)], password: Option<&str>, meter: &Meter) -> Result<(), String> {
+/// What unpacking an archive's files needs all the way down.
+struct Job<'a> {
+    archive: &'a str,
+    password: Option<&'a str>,
+    /// For every file made.
+    mark: Option<&'a Mark>,
+    meter: &'a Meter,
+}
+
+fn extract_zip(job: &Job, zip: &mut zip::ZipArchive<BufReader<Source>>, files: &[(&Item, &Path)]) -> Result<(), String> {
+    let archive = job.archive;
     // For entries the library has no index for: the file, read from each one's own header.
     let mut direct: Option<BufReader<Source>> = None;
     for (item, out) in files {
@@ -1509,14 +1541,14 @@ fn extract_zip(archive: &str, zip: &mut zip::ZipArchive<BufReader<Source>>, file
             zip::result::ZipError::Io(e) => format!("Failed to read \u{201c}{name}\u{201d} from the archive ({e})."),
             _ => format!("\u{201c}{name}\u{201d} is damaged in this zip file."),
         };
-        let key = password.filter(|_| item.locked).map(str::as_bytes);
+        let key = job.password.filter(|_| item.locked).map(str::as_bytes);
         let Some(at) = item.hidden else {
             let opened = match key {
                 Some(key) => zip.by_index_decrypt(item.index, key),
                 None => zip.by_index(item.index),
             };
             let mut reader = opened.map_err(unreadable)?;
-            copy_item(&mut reader, out, item, archive, meter)?;
+            copy_item(&mut reader, out, item, job)?;
             continue;
         };
         if direct.is_none() {
@@ -1527,12 +1559,13 @@ fn extract_zip(archive: &str, zip: &mut zip::ZipArchive<BufReader<Source>>, file
         // (The central directory's sizes and checksum: right even when the header leaves them out.)
         let options = zip::ZipReadOptions::new().override_compressed_size(at.compressed).override_uncompressed_size(at.size).override_crc(at.crc).password(key);
         let mut reader = zip::read::read_zipfile_from_stream_with_options(source, options).map_err(unreadable)?.ok_or_else(|| format!("\u{201c}{name}\u{201d} is damaged in this zip file."))?;
-        copy_item(&mut reader, out, item, archive, meter)?;
+        copy_item(&mut reader, out, item, job)?;
     }
     Ok(())
 }
 
-fn extract_7z(archive: &str, a: &sevenz_rust2::Archive, source: &mut BufReader<Source>, files: &[(&Item, &Path)], password: Option<&str>, meter: &Meter) -> Result<(), String> {
+fn extract_7z(job: &Job, a: &sevenz_rust2::Archive, source: &mut BufReader<Source>, files: &[(&Item, &Path)]) -> Result<(), String> {
+    let archive = job.archive;
     let mut wanted: HashMap<usize, (&Item, &Path)> = HashMap::new();
     // Each block that holds a wanted file, with the last wanted file in it.
     let mut blocks: BTreeMap<usize, usize> = BTreeMap::new();
@@ -1544,12 +1577,12 @@ fn extract_7z(archive: &str, a: &sevenz_rust2::Archive, source: &mut BufReader<S
                 wanted.insert(item.index, (item, out));
             }
             // No data stored: an empty file.
-            _ => copy_out(&mut io::empty(), out, item.modified, folder::file_name(&item.path), meter)?,
+            _ => copy_out(&mut io::empty(), out, item.modified, folder::file_name(&item.path), job)?,
         }
     }
     // (Like packing, never every core: one stays free, and a PC with one or two unpacks on one.)
     let threads = cores_to_pack_on(std::thread::available_parallelism().map_or(1, |n| n.get())).min(4) as u32;
-    let password = password.map_or_else(sevenz_rust2::Password::empty, sevenz_rust2::Password::new);
+    let password = job.password.map_or_else(sevenz_rust2::Password::empty, sevenz_rust2::Password::new);
     for (b, last_wanted) in blocks {
         // (In a locked block, a file that fails to unpack means a wrong password.)
         let locked = a.blocks[b].coders.iter().any(|c| c.encoder_method_id() == SEVENZ_AES);
@@ -1564,7 +1597,7 @@ fn extract_7z(archive: &str, a: &sevenz_rust2::Archive, source: &mut BufReader<S
             index += 1;
             match wanted.get(&this) {
                 Some((item, out)) => {
-                    if let Err(e) = copy_item(reader, out, item, archive, meter) {
+                    if let Err(e) = copy_item(reader, out, item, job) {
                         failed = Some(e);
                         return Ok(false);
                     }
@@ -1591,10 +1624,10 @@ fn extract_7z(archive: &str, a: &sevenz_rust2::Archive, source: &mut BufReader<S
 }
 
 /// [`copy_out`] for an item: when it's locked, data that fails to unpack means a wrong password.
-fn copy_item(reader: &mut dyn Read, out: &Path, item: &Item, archive: &str, meter: &Meter) -> Result<(), String> {
+fn copy_item(reader: &mut dyn Read, out: &Path, item: &Item, job: &Job) -> Result<(), String> {
     let name = folder::file_name(&item.path);
     if !item.locked {
-        return copy_out(reader, out, item.modified, name, meter);
+        return copy_out(reader, out, item.modified, name, job);
     }
     /// Notes whether reading failed (rather than writing, or CANCEL).
     struct Watch<'a> {
@@ -1609,7 +1642,7 @@ fn copy_item(reader: &mut dyn Read, out: &Path, item: &Item, archive: &str, mete
         }
     }
     let mut watch = Watch { inner: reader, failed: false };
-    copy_out(&mut watch, out, item.modified, name, meter).map_err(|e| if watch.failed { needs_password(archive, true) } else { e })
+    copy_out(&mut watch, out, item.modified, name, job).map_err(|e| if watch.failed { needs_password(job.archive, true) } else { e })
 }
 
 /// Checks `password` before anything locked is unpacked: one locked file of the plan (the
@@ -1723,7 +1756,8 @@ impl Drop for RarOut {
     }
 }
 
-fn extract_rar(archive: &str, a: &RarSet, files: &[(&Item, &Path)], password: Option<&str>, meter: &Meter) -> Result<(), String> {
+fn extract_rar(job: &Job, a: &RarSet, files: &[(&Item, &Path)]) -> Result<(), String> {
+    let (archive, meter) = (job.archive, job.meter);
     let wanted: HashMap<usize, (&Item, &Path)> = files.iter().map(|&(item, out)| (item.index, (item, out))).collect();
     let Some(&last) = wanted.keys().max() else { return Ok(()) };
     // A file that runs on into a part that isn't there: said before anything is written.
@@ -1734,18 +1768,18 @@ fn extract_rar(archive: &str, a: &RarSet, files: &[(&Item, &Path)], password: Op
     let whole: std::rc::Rc<RefCell<HashSet<PathBuf>>> = std::rc::Rc::default();
     let mut made: Vec<(usize, PathBuf)> = Vec::new();
     let mut failed: Option<String> = None;
-    let result = a.run(password, &mut |index| {
+    let result = a.run(job.password, &mut |index| {
         if index > last {
             return RarStep::Stop;
         }
         match wanted.get(&index) {
-            Some(&(item, out)) => match File::create_new(out) {
+            Some(&(item, out)) => match new_file(out, job.mark) {
                 Ok(file) => {
                     made.push((index, out.to_path_buf()));
                     RarStep::Take(Box::new(RarOut { file, path: out.to_path_buf(), modified: item.modified, size: item.size, written: 0, meter: local.clone(), whole: whole.clone() }))
                 }
-                Err(e) => {
-                    failed = Some(write_error(out, &e));
+                Err(why) => {
+                    failed = Some(why);
                     RarStep::Stop
                 }
             },
@@ -1780,9 +1814,8 @@ fn extract_rar(archive: &str, a: &RarSet, files: &[(&Item, &Path)], password: Op
 
 /// Copies one file's data out of the archive to `out`, then gives it the time it had in the
 /// archive. A half-written file is removed again.
-fn copy_out(reader: &mut dyn Read, out: &Path, modified: u64, name: &str, meter: &Meter) -> Result<(), String> {
-    let made = File::create_new(out);
-    let mut file = made.map_err(|e| write_error(out, &e))?;
+fn copy_out(reader: &mut dyn Read, out: &Path, modified: u64, name: &str, job: &Job) -> Result<(), String> {
+    let mut file = new_file(out, job.mark)?;
     let mut buf = vec![0u8; 256 * 1024];
     let result = loop {
         let n = match reader.read(&mut buf) {
@@ -1794,7 +1827,7 @@ fn copy_out(reader: &mut dyn Read, out: &Path, modified: u64, name: &str, meter:
         if let Err(e) = file.write_all(&buf[..n]) {
             break Err(write_error(out, &e));
         }
-        if !meter.add(n as u64) {
+        if !job.meter.add(n as u64) {
             break Err(CANCELLED.to_string());
         }
     };
@@ -1807,6 +1840,91 @@ fn copy_out(reader: &mut dyn Read, out: &Path, modified: u64, name: &str, meter:
         let _ = file.set_modified(t);
     }
     Ok(())
+}
+
+/// Makes the file `out`, which isn't there yet, with `mark`: before anything is in it, so it's never
+/// there without, and before it gets its own date (marking a file changes that).
+fn new_file(out: &Path, mark: Option<&Mark>) -> Result<File, String> {
+    let file = File::create_new(out).map_err(|e| write_error(out, &e))?;
+    if let Some(mark) = mark {
+        mark.put_on(out);
+    }
+    Ok(file)
+}
+
+// ---------------------------------------------------------------- the "downloaded" mark
+
+/// The mark Windows puts on files that came from the internet (or from a mail, or another PC): a
+/// few lines of text in a stream of the file's own, "Zone.Identifier", which say from where. With
+/// it, Windows warns before opening a program, and Office opens a document read-only. Files taken
+/// out of a marked archive get the archive's mark, or the warnings would stop at the archive.
+struct Mark {
+    text: Vec<u8>,
+    /// The drive the files go to keeps no streams (a USB stick's FAT, exFAT): not tried again.
+    refused: AtomicBool,
+}
+
+/// What a mark that can't be made sense of is taken for: the internet.
+const FROM_INTERNET: (u32, &[u8]) = (3, b"[ZoneTransfer]\r\nZoneId=3\r\n");
+
+impl Mark {
+    /// The mark of an archive: of its parts, when it's in several, the one of the strictest zone.
+    /// None when there is none.
+    fn of(archive: &str, opened: &Opened) -> Option<Mark> {
+        let read = |path: &String| read_mark(Path::new(path));
+        let found = match (opened, split_base(archive)) {
+            (Opened::Rar(set), _) => set.paths.iter().filter_map(read).max_by_key(|m| m.0),
+            (_, None) => read_mark(Path::new(archive)),
+            (_, Some(base)) => {
+                let width = archive.len() - base.len() - 1;
+                let parts = (1..=MOST_PARTS).map(|n| format!("{base}.{n:0width$}"));
+                parts.take_while(|p| folder::is_file(p)).filter_map(|p| read(&p)).max_by_key(|m| m.0)
+            }
+        };
+        found.map(|(_, text)| Mark { text, refused: AtomicBool::new(false) })
+    }
+
+    /// Marks `file`. Where that can't be done the file just goes without.
+    fn put_on(&self, file: &Path) {
+        /// ERROR_INVALID_NAME: what a drive without streams says to a stream's name.
+        const INVALID_NAME: i32 = 123;
+        if self.refused.load(Ordering::Relaxed) {
+            return;
+        }
+        if std::fs::write(mark_stream(file), &self.text).is_err_and(|e| e.raw_os_error() == Some(INVALID_NAME)) {
+            self.refused.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Where a file's mark is kept.
+fn mark_stream(file: &Path) -> PathBuf {
+    let mut stream = file.as_os_str().to_os_string();
+    stream.push(":Zone.Identifier");
+    stream.into()
+}
+
+/// A file's mark: its zone (the higher, the stricter: 3 is the internet, 4 a site not to be
+/// trusted) and its whole text. None when it has none.
+fn read_mark(file: &Path) -> Option<(u32, Vec<u8>)> {
+    const MOST: usize = 64 * 1024;
+    let mut text = Vec::new();
+    let _ = File::open(mark_stream(file)).ok()?.take(MOST as u64 + 1).read_to_end(&mut text);
+    if text.is_empty() {
+        return None;
+    }
+    match zone_of(&text) {
+        Some(zone) if text.len() <= MOST => Some((zone, text)),
+        _ => Some((FROM_INTERNET.0, FROM_INTERNET.1.to_vec())),
+    }
+}
+
+/// The zone a mark's text names ("ZoneId=3").
+fn zone_of(text: &[u8]) -> Option<u32> {
+    String::from_utf8_lossy(text).lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        key.trim().eq_ignore_ascii_case("ZoneId").then(|| value.trim().parse().ok())?
+    })
 }
 
 // ---------------------------------------------------------------- reading one file

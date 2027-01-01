@@ -2803,3 +2803,149 @@ fn unpack_speed_check() {
 fn files_in(dir: &Path) -> usize {
     std::fs::read_dir(dir).expect("list").flatten().map(|e| if e.file_type().is_ok_and(|t| t.is_dir()) { files_in(&e.path()) } else { 1 }).sum()
 }
+
+// ------------------------------------------------------------ the "downloaded" mark
+
+const DOWNLOADED: &str = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.com/a.zip\r\n";
+
+/// The text of a file's mark, or None when it has none.
+fn mark_on(file: &Path) -> Option<String> {
+    std::fs::read_to_string(mark_stream(file)).ok()
+}
+
+/// Gives `file` this mark. False on a drive that keeps none (then there's nothing to test).
+fn marked(file: &Path, text: &str) -> bool {
+    let there = std::fs::write(mark_stream(file), text).is_ok() && mark_on(file).as_deref() == Some(text);
+    if !there {
+        eprintln!("no streams on this drive: marks aren't tested");
+    }
+    there
+}
+
+/// The marks of every file under `dir`.
+fn marks_under(dir: &Path) -> Vec<Option<String>> {
+    files_under(dir).keys().map(|name| mark_on(&dir.join(name))).collect()
+}
+
+#[test]
+fn files_out_of_a_downloaded_archive_are_marked_as_it_is() {
+    let t = Scratch::new("marks");
+    let zip = t.join("a.zip");
+    let seven = t.join("a.7z");
+    // (An empty file too: a 7z keeps those apart.)
+    for a in [&zip, &seven] {
+        archive_with(a, &[("one.txt", b"one"), ("docs/two.txt", b"two"), ("docs/empty.txt", b"")]);
+    }
+    let rars: Vec<PathBuf> = ["rar5-plain.rar", "rar5-solid.rar"].iter().map(|n| PathBuf::from(fixture(&t.0, n))).collect();
+    for (i, a) in [zip, seven].iter().chain(&rars).enumerate() {
+        let plain = t.dir(&format!("plain{i}"));
+        extract_all(&s(a), &s(&plain), &mut Vec::new()).expect("extract");
+        assert!(marks_under(&plain).iter().all(Option::is_none), "{a:?}: no mark, none given");
+        if !marked(a, DOWNLOADED) {
+            return;
+        }
+        // Extract here.
+        let out = t.dir(&format!("out{i}"));
+        extract_all(&s(a), &s(&out), &mut Vec::new()).expect("extract");
+        assert_eq!(files_under(&out), files_under(&plain), "{a:?}");
+        assert!(marks_under(&out).iter().all(|m| m.as_deref() == Some(DOWNLOADED)), "{a:?}: {:?}", marks_under(&out));
+        // The mark doesn't cost them their dates.
+        for name in files_under(&plain).keys() {
+            let of = |d: &Path| std::fs::metadata(d.join(name)).expect("there").modified().expect("date");
+            if of(&plain).elapsed().is_ok_and(|age| age > Duration::from_secs(24 * 3600)) {
+                assert_eq!(of(&plain), of(&out), "{a:?} {name}");
+            }
+        }
+        // To Glint's temporary folder, to open or copy them.
+        let top = names(&read(&s(a), "", &s(a)))[0].trim_end_matches('\\').to_string();
+        let (tmp, tops) = extract_at_most(&s(a), &[top], u64::MAX, "").expect("take out");
+        assert!(!tops.is_empty());
+        let given = marks_under(Path::new(&tmp));
+        assert!(!given.is_empty() && given.iter().all(|m| m.as_deref() == Some(DOWNLOADED)), "{a:?}");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+}
+
+#[test]
+fn an_archive_in_a_downloaded_archive_passes_the_mark_on() {
+    let t = Scratch::new("marksin");
+    let outer = t.join("outer.zip");
+    zip_with(&outer, &[("in.zip", &zip_bytes(&[("deep.txt", b"deep")]))]);
+    let take = |n: &str| {
+        let out = t.dir(n);
+        extract(&s(&outer), &["in.zip\\deep.txt".to_string()], &s(&out)).expect("take out");
+        mark_on(&out.join("deep.txt"))
+    };
+    // Looked into before it's marked: the copy taken out then has no mark yet.
+    let date = std::fs::metadata(&outer).expect("there").modified().expect("date");
+    assert_eq!(take("before"), None);
+    if !marked(&outer, DOWNLOADED) {
+        return;
+    }
+    // (With the date it had, so that same copy is found again.)
+    File::options().write(true).open(&outer).expect("open").set_modified(date).expect("date");
+    assert_eq!(take("marked").as_deref(), Some(DOWNLOADED));
+    std::fs::remove_file(mark_stream(&outer)).expect("unblock");
+    File::options().write(true).open(&outer).expect("open").set_modified(date).expect("date");
+    assert_eq!(take("after"), None, "cleared in its Properties");
+}
+
+#[test]
+fn the_strictest_part_of_a_split_archive_counts() {
+    let t = Scratch::new("markparts");
+    let zip = t.join("parts.zip");
+    zip_with(&zip, &[("a.bin", &noise(200_000, 9))]);
+    let parts = cut_into_parts(&s(&zip), 3).expect("cut");
+    if !marked(Path::new(&parts[1]), "[ZoneTransfer]\r\nZoneId=4\r\n") || !marked(Path::new(&parts[2]), DOWNLOADED) {
+        return;
+    }
+    let out = t.dir("out");
+    extract_all(&parts[0], &s(&out), &mut Vec::new()).expect("extract");
+    assert_eq!(mark_on(&out.join("a.bin")).as_deref(), Some("[ZoneTransfer]\r\nZoneId=4\r\n"));
+    // A split rar is one too.
+    let dir = t.dir("rar");
+    let first = split_fixture(&dir, "vol5", 4);
+    let last = std::fs::read_dir(&dir).expect("list").flatten().map(|e| e.path()).max().expect("parts");
+    assert_ne!(s(&last), first, "it has more than one part");
+    assert!(marked(&last, DOWNLOADED));
+    let out = t.dir("rarout");
+    extract_all(&first, &s(&out), &mut Vec::new()).expect("extract");
+    assert!(marks_under(&out).iter().all(|m| m.as_deref() == Some(DOWNLOADED)));
+}
+
+#[test]
+fn a_changed_archive_keeps_its_mark() {
+    let t = Scratch::new("markchange");
+    for name in ["a.zip", "a.7z"] {
+        let a = t.join(name);
+        archive_with(&a, &[("one.txt", b"one"), ("two.txt", b"two")]);
+        if !marked(&a, DOWNLOADED) {
+            return;
+        }
+        change(&s(&a), &Change::Remove(vec!["one.txt".into()]), &AtomicBool::new(false)).expect("change").expect("changed");
+        assert_eq!(mark_on(&a).as_deref(), Some(DOWNLOADED), "{name}");
+    }
+}
+
+#[test]
+fn a_marks_zone_is_read() {
+    assert_eq!(zone_of(DOWNLOADED.as_bytes()), Some(3));
+    assert_eq!(zone_of(b"[ZoneTransfer]\nzoneid = 4"), Some(4));
+    assert_eq!(zone_of(b"[ZoneTransfer]\r\nReferrerUrl=C:\\ZoneId=1\r\nZoneId=2"), Some(2));
+    assert_eq!(zone_of(b"[ZoneTransfer]\r\nZoneId=x"), None);
+    assert_eq!(zone_of(b""), None);
+    assert_eq!(zone_of(FROM_INTERNET.1), Some(FROM_INTERNET.0));
+}
+
+/// Files go without the mark where it can't be kept, and come out all the same.
+#[test]
+fn a_mark_that_cant_be_kept_stops_nothing() {
+    let t = Scratch::new("markless");
+    let mark = Mark { text: DOWNLOADED.into(), refused: AtomicBool::new(false) };
+    mark.put_on(&t.join("not there").join("a.txt"));
+    let mark = Mark { text: DOWNLOADED.into(), refused: AtomicBool::new(true) };
+    let file = new_file(&t.join("a.txt"), Some(&mark)).expect("made");
+    drop(file);
+    assert_eq!(mark_on(&t.join("a.txt")), None);
+    assert!(new_file(&t.join("a.txt"), Some(&mark)).is_err(), "never written over");
+}
