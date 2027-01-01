@@ -7,7 +7,7 @@
 //!   and its own messages for read-only discs, missing permission or a full disk;
 //! - the change lands on Explorer's undo list, so Ctrl+Z in File Explorer can undo it.
 //!
-//! A copy of many small files between this PC's own drives goes a faster way when nothing is in the
+//! A copy of many files between this PC's own drives goes a faster way when nothing is in the
 //! way of it (fastcopy.rs); it isn't on Explorer's undo list, only on Glint's.
 //!
 //! Each job runs on its own background thread with COM in a single-threaded apartment (which the
@@ -427,7 +427,7 @@ fn transfer_with(sources: &[String], dest: &str, moving: bool, same_folder: bool
     // was merged into, replaced or skipped - it isn't what this job made or moved, for Ctrl+Z.
     let there: HashSet<String> = sources.iter().map(|s| file_name(s)).filter(|n| exists(&join(dest, n))).map(str::to_lowercase).collect();
     let was_there = |p: &str| parent(p).is_some_and(|d| same_path(&d, dest)) && there.contains(&file_name(p).to_lowercase());
-    // Many small files on this PC's own drives: several at once (fastcopy.rs). It does all of them or
+    // Many files on this PC's own drives: several at once (fastcopy.rs). It does all of them or
     // leaves nothing behind, and then Windows' engine does the copy as always.
     let fast = if queue && !moving && !same_folder && there.is_empty() { crate::fastcopy::copy(&sources, dest) } else { None };
     let (done, made) = match fast.map(Err).unwrap_or_else(|| Ok(Engine::new(flags))) {
@@ -1868,7 +1868,7 @@ pub(crate) fn attributes(path: &str) -> Option<u32> {
 }
 
 /// The Windows error number inside an HRESULT made from one (0x8007xxxx), if it is one.
-fn win32_code(hr: HRESULT) -> Option<u32> {
+pub(crate) fn win32_code(hr: HRESULT) -> Option<u32> {
     let v = hr.0 as u32;
     (v & 0xFFFF_0000 == 0x8007_0000).then_some(v & 0xFFFF)
 }
@@ -2071,7 +2071,7 @@ pub fn path_key(p: &str) -> String {
 }
 
 /// The folders `paths` are in, each once (the first spelling seen), in the order first seen.
-fn distinct_parents<'a>(paths: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+pub(crate) fn distinct_parents<'a>(paths: impl IntoIterator<Item = &'a String>) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
     for p in paths {

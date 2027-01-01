@@ -1,38 +1,48 @@
-//! A fast way to copy many small files between folders on this PC's own solid-state drives.
+//! A fast way to copy many files between folders on this PC's own solid-state drives.
 //! Windows' copy engine does one file after another, with a good deal of work around each; for
 //! thousands of small files that work takes far longer than the copying. Here several threads copy
 //! files at the same time, each with Windows' own CopyFileEx, which takes a file's contents, its
-//! dates, its attributes and its extra streams (the "came from the internet" mark) along.
+//! dates, its attributes and its extra streams (the "came from the internet" mark) along. Big files
+//! among them go along: a few threads start with those, so none is left for the end on its own.
 //!
 //! Only where nothing can go another way than with Windows' engine: every item is new in the
-//! folder it goes to (so there is nothing to ask), there are enough small files to be worth it, and
+//! folder it goes to (so there is nothing to ask), there are enough files to be worth it, and
 //! nothing among them is special (links, files that are only online, encrypted files). It never
 //! writes over anything. When something goes wrong on the way, all it made is taken away again and
 //! Windows' engine does the whole copy, with its own questions and messages. So [`copy`] either
 //! did everything, was cancelled, or did nothing.
 
+use std::cell::Cell;
 use std::os::windows::fs::MetadataExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    CopyFileExW, CreateDirectoryExW, CreateFileW, DeleteFileW, GetDiskFreeSpaceExW, GetFileAttributesW, RemoveDirectoryW, SetFileAttributesW, COPY_FILE_FAIL_IF_EXISTS,
-    FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, INVALID_FILE_ATTRIBUTES, OPEN_EXISTING,
+    CopyFileExW, CreateDirectoryExW, CreateFileW, DeleteFileW, GetDiskFreeSpaceExW, RemoveDirectoryW, SetFileAttributesW, COPYPROGRESSROUTINE_PROGRESS,
+    COPY_FILE_FAIL_IF_EXISTS, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, LPPROGRESS_ROUTINE_CALLBACK_REASON,
+    OPEN_EXISTING, PROGRESS_CANCEL, PROGRESS_CONTINUE,
 };
 use windows::Win32::System::IO::DeviceIoControl;
 
-use crate::fileops::{exists, is_same_or_inside};
+use crate::fileops::{attributes, distinct_parents, exists, is_same_or_inside, volume_of};
 use crate::folder::{file_name, join, wide_path};
 use crate::{copyqueue, fastbin, log, peek};
 
-/// Fewer files than this: Windows' engine, which is quick enough then.
+/// Fewer small files than this: Windows' engine, which is quick enough then.
 const FEW: usize = 200;
-/// Files that are bigger than this on average take their time in the copying itself.
+/// Up to this size the work around a file takes longer than copying what's in it.
 const SMALL: u64 = 2 * 1024 * 1024;
+/// Up to this size a file still counts, as MEDIUM_COUNTS small ones (so 20 of them are enough): a
+/// solid-state drive takes several at once faster than one by one. Bigger ones go along, but
+/// are no reason to copy this way.
+const MEDIUM: u64 = 256 * 1024 * 1024;
+const MEDIUM_COUNTS: usize = 10;
 /// At most this many files at once.
 const THREADS: usize = 16;
+/// This many of the threads start with the big files, the others with the small ones.
+const BIG_AT_ONCE: usize = 4;
 const DIRECTORY: u32 = 0x10;
 /// Attributes of items that Windows' engine treats in a way of its own: encrypted, links and other
 /// reparse points, offline.
@@ -58,22 +68,51 @@ struct Item {
 #[derive(Default)]
 struct Plan {
     folders: Vec<Item>,
+    /// The big files, biggest first, then the small ones.
     files: Vec<Item>,
+    /// How many of `files` are big (over SMALL).
+    big: usize,
     bytes: u64,
+}
+
+impl Plan {
+    /// Whether there are enough files that several at once are quicker. It's how many small ones
+    /// there are that counts: one huge file among them changes nothing about the rest.
+    fn worth_it(&self) -> bool {
+        let medium = self.files[..self.big].iter().filter(|f| f.size <= MEDIUM).count();
+        self.files.len() - self.big + medium * MEDIUM_COUNTS >= FEW
+    }
 }
 
 /// Copies `sources` into the folder `dest`, if this way is right for them. None: Windows' engine
 /// should do it; nothing has changed.
 pub fn copy(sources: &[String], dest: &str) -> Option<Copied> {
-    let drive = fastbin::ntfs_drive_of(&join(dest, "x"))?;
-    if !sources.iter().all(|s| fastbin::ntfs_drive_of(s).is_some_and(|d| solid_state(&d)) && !is_same_or_inside(dest, s)) || !solid_state(&drive) {
+    if !drives_fit(sources, dest) || sources.iter().any(|s| is_same_or_inside(dest, s)) {
         return None;
     }
     let plan = plan(sources, dest)?;
-    if plan.files.len() < FEW || plan.bytes / plan.files.len() as u64 > SMALL || room(dest)? < plan.bytes.saturating_add(plan.bytes / 8) + 64 * 1024 * 1024 {
+    if !plan.worth_it() || room(dest)? < plan.bytes.saturating_add(plan.bytes / 8) + 64 * 1024 * 1024 {
         return None;
     }
     run(sources, dest, &plan, threads())
+}
+
+/// Whether `sources` and `dest` are all on solid-state NTFS drives of this PC. Each drive is asked
+/// once, however many items there are.
+fn drives_fit(sources: &[String], dest: &str) -> bool {
+    let mut asked: Vec<(char, bool)> = Vec::new();
+    let mut fits = |path: &str| {
+        let Some(letter) = fastbin::drive_letter(path) else { return false };
+        if let Some(&(_, fits)) = asked.iter().find(|(l, _)| *l == letter) {
+            return fits;
+        }
+        let fits = fastbin::ntfs_drive_of(path).is_some_and(|d| solid_state(&d));
+        asked.push((letter, fits));
+        fits
+    };
+    // (Another disk can be mounted in a folder of a drive: what the letter says isn't true there.)
+    let on_its_letter = |dir: &str| volume_of(dir).len() == 2;
+    fits(&join(dest, "x")) && sources.iter().all(|s| fits(s)) && on_its_letter(dest) && distinct_parents(sources).iter().all(|d| on_its_letter(d))
 }
 
 /// How many files at once on this PC.
@@ -121,9 +160,10 @@ fn plan(sources: &[String], dest: &str) -> Option<Plan> {
         }
         plan.folders.push(Item { from, to, size: 0, turn: 0 });
     }
-    // One file from each folder in turn: threads that make files in the same folder wait for each
-    // other, as Windows lets only one at a time change a folder.
-    plan.files.sort_by_key(|f| f.turn);
+    // Small files, one from each folder in turn: threads that make files in the same folder wait
+    // for each other, as Windows lets only one at a time change a folder. Big ones by size.
+    plan.files.sort_by_key(|f| if f.size > SMALL { (0, u64::MAX - f.size) } else { (1, f.turn as u64) });
+    plan.big = plan.files.partition_point(|f| f.size > SMALL);
     Some(plan)
 }
 
@@ -150,26 +190,31 @@ fn run(sources: &[String], dest: &str, plan: &Plan, threads: usize) -> Option<Co
     }
     let whole = folders_made == plan.folders.len();
     let made: Vec<AtomicBool> = plan.files.iter().map(|_| AtomicBool::new(false)).collect();
-    let (next, bytes, stop) = (AtomicUsize::new(0), AtomicU64::new(0), AtomicBool::new(failed));
+    let (next_big, next_small) = (AtomicUsize::new(0), AtomicUsize::new(plan.big));
+    let next = |big_first: bool| {
+        let big = || Some(next_big.fetch_add(1, Ordering::SeqCst)).filter(|&i| i < plan.big);
+        let small = || Some(next_small.fetch_add(1, Ordering::SeqCst)).filter(|&i| i < plan.files.len());
+        if big_first { big().or_else(small) } else { small().or_else(big) }
+    };
+    let (bytes, stop) = (AtomicU64::new(0), AtomicBool::new(failed));
     let share = copyqueue::share();
+    let work = |big_first: bool| {
+        share.enter();
+        while !stop.load(Ordering::SeqCst) && copyqueue::between_items() {
+            let Some(i) = next(big_first) else { break };
+            if copy_file(&plan.files[i], &bytes, &stop) {
+                made[i].store(true, Ordering::SeqCst);
+            } else if copyqueue::between_items() {
+                stop.store(true, Ordering::SeqCst);
+            }
+        }
+    };
+    let work = &work;
     if whole {
         std::thread::scope(|s| {
-            let work = || {
-                share.enter();
-                while !stop.load(Ordering::SeqCst) && copyqueue::between_items() {
-                    let i = next.fetch_add(1, Ordering::SeqCst);
-                    let Some(f) = plan.files.get(i) else { break };
-                    if !copy_file(f) {
-                        stop.store(true, Ordering::SeqCst);
-                        break;
-                    }
-                    made[i].store(true, Ordering::SeqCst);
-                    bytes.fetch_add(f.size.max(1), Ordering::SeqCst);
-                }
-            };
-            let helpers: Vec<_> = (0..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(s, work).ok()).collect();
+            let helpers: Vec<_> = (0..threads).filter_map(|n| std::thread::Builder::new().spawn_scoped(s, move || work(n < BIG_AT_ONCE)).ok()).collect();
             if helpers.is_empty() {
-                work();
+                work(true);
             }
             let total = plan.files.iter().map(|f| f.size.max(1)).sum::<u64>().max(1);
             while helpers.iter().any(|h| !h.is_finished()) {
@@ -206,12 +251,46 @@ fn make_folder(f: &Item) -> bool {
     unsafe { CreateDirectoryExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), None) }.is_ok()
 }
 
-/// False if the file couldn't be copied; nothing of it is left then (CopyFileEx takes a half-made
-/// copy away itself).
-fn copy_file(f: &Item) -> bool {
+/// Follows one big file while it's copied ([`on_part`]).
+struct Watch<'a> {
+    /// What all threads together have copied.
+    bytes: &'a AtomicU64,
+    stop: &'a AtomicBool,
+    size: u64,
+    /// How much of this file is in `bytes`.
+    counted: Cell<u64>,
+}
+
+/// CopyFileEx calls this after each part of a big file, on the thread that copies it: it counts the
+/// part, holds the file there while the copy is paused, and stops it when it's cancelled (or
+/// something went wrong in another thread).
+unsafe extern "system" fn on_part(_: i64, so_far: i64, _: i64, _: i64, _: u32, _: LPPROGRESS_ROUTINE_CALLBACK_REASON, _: HANDLE, _: HANDLE, watch: *const std::ffi::c_void) -> COPYPROGRESSROUTINE_PROGRESS {
+    // SAFETY: the Watch that `copy_file` handed over, which outlives the copy; only this thread
+    // uses it.
+    let watch = unsafe { &*watch.cast::<Watch>() };
+    let now = (so_far.max(0) as u64).clamp(watch.counted.get(), watch.size.max(watch.counted.get()));
+    watch.bytes.fetch_add(now - watch.counted.replace(now), Ordering::SeqCst);
+    if copyqueue::between_items() && !watch.stop.load(Ordering::SeqCst) { PROGRESS_CONTINUE } else { PROGRESS_CANCEL }
+}
+
+/// Copies a file, and counts it in `bytes`. False if it couldn't be copied; nothing of it is left
+/// then (CopyFileEx takes a half-made copy away itself).
+fn copy_file(f: &Item, bytes: &AtomicU64, stop: &AtomicBool) -> bool {
     let (from, to) = (wide_path(&f.from), wide_path(&f.to));
-    // SAFETY: NUL-terminated paths that outlive the call; no callback.
-    unsafe { CopyFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), None, None, None, COPY_FILE_FAIL_IF_EXISTS) }.is_ok()
+    let watch = Watch { bytes, stop, size: f.size, counted: Cell::new(0) };
+    // (A small file is done before there is anything to follow.)
+    let big = f.size > SMALL;
+    // SAFETY: NUL-terminated paths and `watch` outlive the call.
+    let copied = unsafe {
+        CopyFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), if big { Some(on_part) } else { None }, big.then_some((&raw const watch).cast()), None, COPY_FILE_FAIL_IF_EXISTS)
+    }
+    .is_ok();
+    if copied {
+        bytes.fetch_add(f.size.max(1) - watch.counted.get(), Ordering::SeqCst);
+    } else {
+        bytes.fetch_sub(watch.counted.get(), Ordering::SeqCst);
+    }
+    copied
 }
 
 fn remove_file(path: &str) {
@@ -231,13 +310,6 @@ fn remove_folder(path: &str) {
         let _ = SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_ATTRIBUTE_NORMAL);
         let _ = RemoveDirectoryW(PCWSTR(w.as_ptr()));
     }
-}
-
-fn attributes(path: &str) -> Option<u32> {
-    let w = wide_path(path);
-    // SAFETY: a NUL-terminated path that outlives the call.
-    let attrs = unsafe { GetFileAttributesW(PCWSTR(w.as_ptr())) };
-    (attrs != INVALID_FILE_ATTRIBUTES).then_some(attrs)
 }
 
 /// Bytes free for this person on the drive of `dir`.
@@ -379,6 +451,115 @@ mod tests {
         assert!(run(&[from], &s.at("to"), &ready, threads()).is_none());
         assert_eq!(std::fs::read_to_string(there.join("nothing.txt")).unwrap(), "already here");
         assert_eq!(std::fs::read_dir(&there).unwrap().count(), 1);
+    }
+
+    /// Made-up files of these sizes.
+    fn sizes(sizes: &[u64]) -> Plan {
+        let mut files: Vec<Item> = sizes.iter().map(|&size| Item { from: String::new(), to: String::new(), size, turn: 0 }).collect();
+        files.sort_by_key(|f| std::cmp::Reverse(f.size));
+        let big = files.partition_point(|f| f.size > SMALL);
+        Plan { files, big, ..Default::default() }
+    }
+
+    #[test]
+    fn how_many_files_there_are_decides_not_their_average_size() {
+        const MB: u64 = 1024 * 1024;
+        let small = vec![4096; 5000];
+        assert!(sizes(&small).worth_it());
+        let with_a_huge_one = [small.as_slice(), &[40_000 * MB]].concat();
+        assert!(sizes(&with_a_huge_one).worth_it(), "8 MB on average, and still thousands of small ones");
+        assert!(sizes(&[22 * MB; 150]).worth_it(), "medium files");
+        assert!(!sizes(&[22 * MB; 19]).worth_it());
+        assert!(!sizes(&[3000 * MB; 100]).worth_it(), "big ones alone are as quick one by one");
+        assert!(!sizes(&[4096; FEW - 1]).worth_it());
+        assert!(!sizes(&[]).worth_it());
+    }
+
+    /// Runs `f` as a job of the copy queue, on a thread of its own; its id there.
+    fn queued<T: Send + 'static>(label: &str, f: impl FnOnce() -> T + Send + 'static) -> (u64, std::thread::JoinHandle<T>) {
+        let label = format!("{label} {}", std::process::id());
+        let ticket = copyqueue::Ticket::join(label.clone());
+        let id = copyqueue::shown().into_iter().find(|t| t.label == label).expect("listed").id;
+        let job = std::thread::spawn(move || {
+            assert!(ticket.wait_turn());
+            f()
+        });
+        (id, job)
+    }
+
+    #[test]
+    fn a_big_file_can_be_held_and_cancelled_in_the_middle() {
+        let s = Scratch::new("hold");
+        let from = s.0.join("big");
+        std::fs::create_dir(&from).unwrap();
+        for i in 0..4 {
+            std::fs::write(from.join(format!("{i}.bin")), vec![i as u8; 64 * 1024 * 1024]).unwrap();
+        }
+        let (sources, to) = (vec![from.to_string_lossy().into_owned()], s.at("to"));
+        let plan = plan(&sources, &to).unwrap();
+        assert_eq!((plan.big, plan.files.len()), (4, 4));
+        // The first report about the file finds the copy paused.
+        assert!(make_folder(&plan.folders[0]));
+        let bytes = AtomicU64::new(0);
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (id, job) = queued("fast copy test: hold", move || {
+            wait.recv().unwrap();
+            let stop = AtomicBool::new(false);
+            let copied = copy_file(&plan.files[0], &bytes, &stop);
+            (copied, bytes.load(Ordering::SeqCst))
+        });
+        copyqueue::toggle_pause(id);
+        go.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!job.is_finished(), "held");
+        copyqueue::cancel(id);
+        assert_eq!(job.join().unwrap(), (false, 0), "cancelled, and nothing of it counted");
+        assert_eq!(std::fs::read_dir(join(&to, "big")).unwrap().count(), 0, "no half file is left");
+        std::fs::remove_dir(join(&to, "big")).unwrap();
+        // On again after a pause, it's all there.
+        let again = super::plan(&sources, &to).unwrap();
+        let (id, job) = queued("fast copy test: on again", {
+            let (sources, to) = (sources.clone(), to.clone());
+            move || run(&sources, &to, &again, 4)
+        });
+        copyqueue::toggle_pause(id);
+        std::thread::sleep(Duration::from_millis(200));
+        copyqueue::toggle_pause(id);
+        let out = job.join().unwrap().expect("copied");
+        assert!(!out.cancelled);
+        assert!(all(from.as_ref()) == all(out.made[0].as_ref()));
+    }
+
+    #[test]
+    fn a_big_files_parts_are_counted_and_a_problem_elsewhere_stops_it() {
+        let (bytes, stop) = (AtomicU64::new(7), AtomicBool::new(false));
+        let watch = Watch { bytes: &bytes, stop: &stop, size: 100, counted: Cell::new(0) };
+        // SAFETY: `watch` is what `on_part` expects, and outlives the calls.
+        let part = |so_far| unsafe { on_part(100, so_far, 0, 0, 1, Default::default(), Default::default(), Default::default(), (&raw const watch).cast()) };
+        assert_eq!(part(0), PROGRESS_CONTINUE);
+        assert_eq!((part(40), bytes.load(Ordering::SeqCst)), (PROGRESS_CONTINUE, 47));
+        assert_eq!((part(40), bytes.load(Ordering::SeqCst)), (PROGRESS_CONTINUE, 47));
+        // (It grew meanwhile, or has extra streams: never more than its size.)
+        assert_eq!((part(250), bytes.load(Ordering::SeqCst)), (PROGRESS_CONTINUE, 107));
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!((part(100), bytes.load(Ordering::SeqCst)), (PROGRESS_CANCEL, 107));
+    }
+
+    #[test]
+    fn big_and_small_files_arrive_together() {
+        let s = Scratch::new("mixed");
+        let from = filled(&s, 300);
+        for (name, mb) in [("a.bin", 3), ("b.bin", 40), ("c.bin", 9)] {
+            std::fs::write(join(&from, name), (0..mb * 1024 * 1024u32).map(|i| (i % 251) as u8).collect::<Vec<_>>()).unwrap();
+        }
+        let plan = plan(&[from.clone()], &s.at("to")).unwrap();
+        assert_eq!(plan.files[..plan.big].iter().map(|f| file_name(&f.from)).collect::<Vec<_>>(), ["b.bin", "c.bin", "a.bin"], "biggest first");
+        for threads in [1, 3, 16] {
+            let out = run(&[from.clone()], &s.at("to"), &plan, threads).expect("copied");
+            assert!(!out.cancelled);
+            assert!(all(from.as_ref()) == all(out.made[0].as_ref()), "{threads} at once");
+            std::fs::remove_dir_all(&out.made[0]).unwrap();
+        }
     }
 
     #[test]

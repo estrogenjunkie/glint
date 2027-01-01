@@ -28,6 +28,21 @@ pub struct Task {
     timing: Mutex<(Option<Instant>, Duration, Option<Instant>)>,
 }
 
+impl Task {
+    /// Pauses it, or lets it carry on. The time it was paused is counted here, once: a copy with
+    /// several files at once is held in several threads.
+    fn pause(&self, on: bool) {
+        self.paused.store(on, Ordering::SeqCst);
+        let mut timing = self.timing.lock().unwrap_or_else(|e| e.into_inner());
+        if on {
+            timing.2.get_or_insert_with(Instant::now);
+        } else if let (Some(at), Some(started)) = (timing.2.take(), timing.0) {
+            // (Paused while it still waited: only the part since its turn came.)
+            timing.1 += at.max(started).elapsed();
+        }
+    }
+}
+
 /// What the list shows of a task.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
@@ -198,11 +213,9 @@ pub fn between_items() -> bool {
 
 fn still_on(task: &Task) -> bool {
     if task.paused.load(Ordering::SeqCst) && !task.cancelled.load(Ordering::SeqCst) {
-        let at = Instant::now();
         while task.paused.load(Ordering::SeqCst) && !task.cancelled.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(100));
         }
-        task.timing.lock().unwrap_or_else(|e| e.into_inner()).1 += at.elapsed();
     }
     !task.cancelled.load(Ordering::SeqCst)
 }
@@ -210,9 +223,7 @@ fn still_on(task: &Task) -> bool {
 /// Pause or carry on (the list's PAUSE / RESUME).
 pub fn toggle_pause(id: u64) {
     if let Some(t) = lock().tasks.iter().find(|t| t.id == id) {
-        let now = !t.paused.load(Ordering::SeqCst);
-        t.paused.store(now, Ordering::SeqCst);
-        t.timing.lock().unwrap_or_else(|e| e.into_inner()).2 = now.then(Instant::now);
+        t.pause(!t.paused.load(Ordering::SeqCst));
     }
     wake();
 }
@@ -229,7 +240,7 @@ pub fn cancel(id: u64) {
 /// Glint is closing: nothing stays paused (the copies finish with no list to resume them from).
 pub fn resume_all() {
     for t in &lock().tasks {
-        t.paused.store(false, Ordering::SeqCst);
+        t.pause(false);
     }
 }
 
@@ -286,7 +297,7 @@ pub fn shown() -> Vec<Shown> {
             } else if !running {
                 "Waiting".to_string()
             } else {
-                let paused_now = paused_at.map(|a| a.elapsed()).unwrap_or_default();
+                let paused_now = paused_at.map(|a| started.map_or(a, |s| a.max(s)).elapsed()).unwrap_or_default();
                 let secs = started.map(|s| s.elapsed().saturating_sub(paused_for + paused_now).as_secs_f64()).unwrap_or(0.0);
                 speed_and_left(t.total.load(Ordering::SeqCst), fraction.unwrap_or(0.0), secs)
             };
@@ -339,6 +350,30 @@ mod tests {
         assert!(!second.wait_turn(), "cancelled while waiting");
         drop(first);
         drop(second);
+    }
+
+    #[test]
+    fn a_pause_is_counted_once_however_many_threads_it_holds() {
+        let t = Ticket::join("queue test: many threads".into());
+        *t.0.timing.lock().unwrap() = (Some(Instant::now()), Duration::ZERO, None);
+        toggle_pause(t.0.id);
+        let held: Vec<_> = (0..8)
+            .map(|_| {
+                let share = Share(Some(t.0.clone()));
+                std::thread::spawn(move || {
+                    share.enter();
+                    between_items()
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(held.iter().all(|h| !h.is_finished()), "all held");
+        let before = Instant::now();
+        toggle_pause(t.0.id);
+        assert!(held.into_iter().all(|h| h.join().unwrap()));
+        let paused_for = t.0.timing.lock().unwrap().1;
+        assert!(paused_for >= Duration::from_millis(300), "{paused_for:?}");
+        assert!(paused_for < Duration::from_millis(1200) + before.elapsed(), "once, not eight times: {paused_for:?}");
     }
 
     #[test]
