@@ -212,7 +212,7 @@ pub fn start(ask: Ask, listing: Folder, mut send: impl FnMut(Batch) -> bool + Se
                     Ok(Found::Set(mut group)) => {
                         set += 1;
                         files += group.len();
-                        group.iter_mut().for_each(|e| e.free = set);
+                        group.iter_mut().for_each(|e| e.set_free(set));
                         found.append(&mut group);
                         None
                     }
@@ -270,7 +270,7 @@ pub fn start(ask: Ask, listing: Folder, mut send: impl FnMut(Batch) -> bool + Se
             if flag.load(Ordering::SeqCst) {
                 return;
             }
-            earlier = first.iter().filter_map(|e| e.target.clone()).collect();
+            earlier = first.iter().filter_map(|e| e.target().map(str::to_string)).collect();
             if !first.is_empty() && !send(Batch { entries: first, ..Default::default() }) {
                 return;
             }
@@ -284,7 +284,7 @@ pub fn start(ask: Ask, listing: Folder, mut send: impl FnMut(Batch) -> bool + Se
         let mut last_sent = Instant::now();
         let outcome = walk(roots, &filter, show_hidden, show_system, deep, recorder.as_ref().map(|r| r.tap()), &flag, &mut |e| {
             if let Some(e) = e {
-                if e.target.as_ref().is_some_and(|t| earlier.remove(t)) {
+                if e.target().is_some_and(|t| earlier.remove(t)) {
                     changed.push(e);
                 } else if shown < LIMIT {
                     shown += 1;
@@ -526,7 +526,7 @@ fn search_folders(work: &Work, filter: &NameFilter, show_hidden: bool, show_syst
                 {
                     return true;
                 }
-                e.target = Some(folder::join(&dir, &name));
+                e.set_target(folder::join(&dir, &name));
                 // Several threads find things at once; the count makes sure no more than LIMIT go out.
                 if work.count.fetch_add(1, Ordering::SeqCst) >= LIMIT {
                     work.halt.store(true, Ordering::SeqCst);
@@ -774,7 +774,7 @@ mod tests {
         let mut names = Vec::new();
         loop {
             let b = rx.recv_timeout(Duration::from_secs(20)).expect("the search ends");
-            names.extend(b.entries.iter().map(|e| e.target.clone().unwrap_or_default()));
+            names.extend(b.entries.iter().map(|e| e.target().map(str::to_string).unwrap_or_default()));
             if b.done {
                 names.sort();
                 return (names, b.capped);
@@ -794,7 +794,7 @@ mod tests {
         let mut names = Vec::new();
         loop {
             let b = rx.recv_timeout(Duration::from_secs(20)).expect("the search ends");
-            names.extend(b.entries.iter().map(|e| folder::file_name(e.target.as_deref().unwrap_or_default()).to_string()));
+            names.extend(b.entries.iter().map(|e| folder::file_name(e.target().unwrap_or_default()).to_string()));
             if b.done {
                 names.sort();
                 return names;
@@ -950,7 +950,7 @@ mod tests {
 
     /// The paths a batch brings, sorted.
     fn paths(entries: &[Entry]) -> Vec<String> {
-        let mut v: Vec<String> = entries.iter().map(|e| e.target.clone().unwrap_or_default()).collect();
+        let mut v: Vec<String> = entries.iter().map(|e| e.target().map(str::to_string).unwrap_or_default()).collect();
         v.sort();
         v
     }
@@ -961,10 +961,10 @@ mod tests {
         let mut shown: Vec<String> = Vec::new();
         for b in batches {
             for e in &b.changed {
-                assert!(shown.contains(e.target.as_ref().unwrap()), "changed is only for what is shown");
+                assert!(shown.iter().any(|s| Some(s.as_str()) == e.target()), "changed is only for what is shown");
             }
             shown.retain(|p| !b.gone.contains(p));
-            shown.extend(b.entries.iter().map(|e| e.target.clone().unwrap()));
+            shown.extend(b.entries.iter().map(|e| e.target().map(str::to_string).unwrap()));
         }
         shown.sort();
         shown
@@ -1272,6 +1272,6 @@ mod tests {
         let summary = summary.expect("a summary at the end");
         assert_eq!((summary.groups, summary.files, summary.smallest_compared), (1, 3, 0));
         assert_eq!(entries.len(), 3);
-        assert!(entries.iter().all(|e| e.free == 1), "numbered by set");
+        assert!(entries.iter().all(|e| e.free() == 1), "numbered by set");
     }
 }

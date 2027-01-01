@@ -134,7 +134,7 @@ pub fn group(entries: &[Entry], view: &mut Vec<u32>, by: GroupBy, folded: &HashS
                 (format!("{g}"), DATE_NAMES[g].to_string())
             }
             _ => {
-                let name = if e.type_name.is_empty() { "Unknown".to_string() } else { e.type_name.to_string() };
+                let name = if e.type_name().is_empty() { "Unknown".to_string() } else { e.type_name().to_string() };
                 (name.to_lowercase(), name)
             }
         }
@@ -207,10 +207,8 @@ mod tests {
             modified,
             created: 0,
             attributes: 0,
-            ext: String::new().into(),
-            type_name: Arc::from(type_name),
-            target: None,
-            free: 0,
+            about: crate::folder::FileType::new(String::new(), Arc::from(type_name)),
+            rare: None,
         }
     }
 

@@ -1195,7 +1195,7 @@ impl ListView {
         let Some(e) = tab.folder.entries.get(index) else { return Effect::None };
         // Not drives, and not the Recycle Bin's deleted items. (This PC's search results carry their
         // full path.)
-        if e.kind == EntryKind::Drive || (tab.folder.path.is_empty() && e.target.is_none()) || (folder::is_place(&tab.folder.path) && !extraplaces::is_tag_page(&tab.folder.path)) || self.hwnd.is_invalid() {
+        if e.kind == EntryKind::Drive || (tab.folder.path.is_empty() && e.target().is_none()) || (folder::is_place(&tab.folder.path) && !extraplaces::is_tag_page(&tab.folder.path)) || self.hwnd.is_invalid() {
             return Effect::None;
         }
         let Some(row) = tab.row_of(index) else { return Effect::None }; // hidden by the filter
@@ -1203,7 +1203,7 @@ impl ListView {
         let path = e.path_in(&tab.folder.path);
         // Search results and the items of folders open in the tree view are in folders of their
         // own (they carry their full path); everything else is in the tab's folder.
-        let folder = if e.target.is_some() { folder::parent(&path).unwrap_or_default() } else { tab.folder.path.clone() };
+        let folder = if e.target().is_some() { folder::parent(&path).unwrap_or_default() } else { tab.folder.path.clone() };
         let shown = shown_name(e, hide_ext);
         let hidden_ext = name[shown.len()..].to_string();
         // One name at a time: a box still open is closed as it is.
@@ -1358,7 +1358,7 @@ impl ListView {
         }
         let Some(req) = tab.rename_request.take() else { return };
         // (The folder's own item: an item of a folder open in the tree view can have the same name.)
-        if let Some(index) = tab.folder.entries.iter().position(|e| *e.name == *req.name && !(tab.tree.is_open() && e.target.is_some())) {
+        if let Some(index) = tab.folder.entries.iter().position(|e| *e.name == *req.name && !(tab.tree.is_open() && e.target().is_some())) {
             self.begin_rename(now, tab, index, req.text.as_deref(), hide_ext);
         }
     }
@@ -1707,7 +1707,7 @@ impl ListView {
             Col::Modified if !drive => folder::format_date_as(e.modified, s.date_format),
             Col::Created if !drive => folder::format_date_as(e.created, s.date_format),
             Col::Modified | Col::Created => String::new(),
-            Col::Type => e.type_name.to_string(),
+            Col::Type => e.type_name().to_string(),
             Col::Size if drive => if e.size > 0 { folder::format_size(e.size) } else { String::new() },
             // A deleted folder's size is known too (Windows noted it when it was deleted).
             Col::Size if e.kind == EntryKind::File || bin.is_some() => folder::format_size_as(e.size, s.size_format),
@@ -1716,7 +1716,7 @@ impl ListView {
             Col::Size => String::new(),
             Col::Dimensions => media::size_text(media),
             Col::Length => media::length_text(media),
-            Col::Free if drive && e.size > 0 => format!("{} free", folder::format_size(e.free)),
+            Col::Free if drive && e.size > 0 => format!("{} free", folder::format_size(e.free())),
             Col::Free => String::new(),
             Col::Folder => relative_folder(e, root),
             Col::Location => bin.map(|b| b.location.clone()).unwrap_or_default(),
@@ -2022,7 +2022,7 @@ impl ListView {
     /// search results or duplicates from other folders that share a cut item's name.
     fn is_cut(tab: &Tab, cut: Option<&std::collections::HashSet<String>>, e: &Entry) -> bool {
         cut.is_some_and(|c| c.contains(&*e.lower))
-            && (e.target.is_none() || (!tab.tree.is_open() && crate::fileops::same_path(folder::result_folder(e), &tab.folder.path)))
+            && (e.target().is_none() || (!tab.tree.is_open() && crate::fileops::same_path(folder::result_folder(e), &tab.folder.path)))
     }
 
     /// 98 / 2000 mark a selected item by its name only, its icon blended half way into the
@@ -2101,7 +2101,7 @@ impl ListView {
             let line = geo.cell(row, scroll);
             let line = bar_x.map_or(line, |x| Rect::new(line.x, line.y, (x - line.x).max(0.0), line.h));
             let y = line.y;
-            if dupes && row > 0 && tab.index_at(row - 1).is_some_and(|p| tab.folder.entries[p].free != e.free) {
+            if dupes && row > 0 && tab.index_at(row - 1).is_some_and(|p| tab.folder.entries[p].free() != e.free()) {
                 r.fill_rect(Rect::new(line.x, y, line.w, 1.0), theme.line);
             }
             let selected = tab.is_selected(index);
@@ -2492,7 +2492,7 @@ pub(crate) fn picture(r: &mut Renderer, theme: &Theme, app: &AppState, dir: &str
     // kept by path, so two versions of one would be made again and again.
     let mut version = thumbs::version_of(e.modified, e.size);
     if e.kind == EntryKind::Drive {
-        version ^= e.free; // a drive's free space read again
+        version ^= e.free(); // a drive's free space read again
     }
     // With older Windows' icons, folders and drives show theirs, and so does any file without a
     // real picture of its own (Windows' icon for it would come back as its picture).
@@ -2595,7 +2595,7 @@ pub fn paint_scrollbar(r: &mut Renderer, theme: &Theme, lane: Rect, thumb: Rect,
 /// ("HideKnownExtensions") and Windows knows the type - like File Explorer. A name that is only an
 /// extension (".gitignore") stays whole.
 pub(crate) fn shown_name(e: &Entry, hide_ext: bool) -> &str {
-    if hide_ext && e.kind == EntryKind::File && !e.ext.is_empty() && icons::known_type(&e.ext) {
+    if hide_ext && e.kind == EntryKind::File && !e.ext().is_empty() && icons::known_type(e.ext()) {
         if let Some(i) = e.name.rfind('.').filter(|&i| i > 0) {
             return &e.name[..i];
         }

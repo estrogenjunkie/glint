@@ -109,7 +109,7 @@ impl AppState {
         let t = self.tab();
         match chosen {
             [one] => match t.folder.entries.get(*one) {
-                Some(e) if RUNS.contains(&&*e.ext) => self.say("Restore it to run it (right-click > Restore)."),
+                Some(e) if RUNS.contains(&e.ext()) => self.say("Restore it to run it (right-click > Restore)."),
                 Some(e) if !e.is_container() => match self.bin_items(chosen).first().and_then(|i| i.real.clone()) {
                     Some(real) => shell::open(&real),
                     None => self.say("Windows didn't say where this item is kept, so Glint can't open it."),
@@ -269,10 +269,8 @@ mod tests {
                 modified: n as u64,
                 created: 0,
                 attributes: 0,
-                ext: String::new().into(),
-                type_name: Arc::from("x"),
-                target: Some(real.clone()),
-                free: 0,
+                about: crate::folder::FileType::new(String::new(), Arc::from("x")),
+                rare: crate::folder::Rare::at(real.clone()),
             };
             let original = format!("{from}\\{name}");
             (e, BinItem { original, location: from.into(), real: Some(real), info: None, deleted: n as u64 })
@@ -304,7 +302,7 @@ mod tests {
     fn items_of_the_same_name_are_never_mixed_up() {
         let mut a = in_bin();
         let t = a.tab_mut();
-        let row_b = (0..t.view.len()).find(|&r| t.entry_at(r).is_some_and(|e| e.target.as_deref().is_some_and(|x| x.ends_with("$R000002")))).unwrap();
+        let row_b = (0..t.view.len()).find(|&r| t.entry_at(r).is_some_and(|e| e.target().is_some_and(|x| x.ends_with("$R000002")))).unwrap();
         t.select_only_row(row_b);
         assert_eq!(chosen_from(&a), vec!["C:\\b"]);
         // A right-click menu was opened for it; meanwhile another "notes.txt" got selected.

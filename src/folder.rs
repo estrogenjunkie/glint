@@ -60,16 +60,42 @@ pub struct Entry {
     /// When it was made, the same way; 0 when unknown (drives).
     pub created: u64,
     pub attributes: u32,
-    /// The extension in lower case without the dot ("" for none and for folders).
-    /// Shared by the files of one listing that have it.
-    pub ext: Arc<str>,
-    /// What Windows calls this kind of file ("Text Document", "File folder").
-    pub type_name: Arc<str>,
-    /// Where opening it goes when that isn't folder + name: drives ("C:\"), and search results,
-    /// which come from the folder's subfolders (their full path; see search.rs).
-    pub target: Option<String>,
-    /// Drives only: free bytes.
-    pub free: u64,
+    /// Its extension and what Windows calls its type ([`Entry::ext`], [`Entry::type_name`]).
+    pub about: Arc<FileType>,
+    /// What few entries have ([`Entry::target`], [`Entry::free`]); None for a folder's own items.
+    pub rare: Option<Box<Rare>>,
+}
+
+/// The type of a file: shared by the files of one listing that have it.
+#[derive(Debug)]
+pub struct FileType {
+    ext: Box<str>,
+    type_name: Arc<str>,
+}
+
+impl FileType {
+    /// `ext` in lower case without the dot ("" for none and for folders).
+    pub fn new(ext: impl Into<Box<str>>, type_name: Arc<str>) -> Arc<FileType> {
+        Arc::new(FileType { ext: ext.into(), type_name })
+    }
+}
+
+/// What only drives, search results and the like have (an entry of a folder is lighter without it).
+#[derive(Clone, Debug, Default)]
+pub struct Rare {
+    target: Option<Box<str>>,
+    free: u64,
+}
+
+impl Rare {
+    /// None when there is nothing to keep.
+    pub fn new(target: Option<String>, free: u64) -> Option<Box<Rare>> {
+        (target.is_some() || free != 0).then(|| Box::new(Rare { target: target.map(Into::into), free }))
+    }
+    /// For an item that is really at `target`.
+    pub fn at(target: String) -> Option<Box<Rare>> {
+        Rare::new(Some(target), 0)
+    }
 }
 
 /// `name` in lower case, for [`Entry::lower`].
@@ -87,30 +113,52 @@ pub fn lower_of(name: &Arc<str>) -> Arc<str> {
 #[derive(Default)]
 pub struct Types {
     /// A folder's: no extension, and "File folder".
-    folder: Option<(Arc<str>, Arc<str>)>,
-    files: HashMap<Arc<str>, Arc<str>>,
+    folder: Option<Arc<FileType>>,
+    files: HashMap<Box<str>, Arc<FileType>>,
     /// The name being read (kept, so it doesn't take new memory for every item).
     name: String,
 }
 
 impl Types {
     /// The extension ("" for a folder) and type name of the item called `lower` (in lower case).
-    pub fn of(&mut self, lower: &str, is_dir: bool) -> (Arc<str>, Arc<str>) {
+    pub fn of(&mut self, lower: &str, is_dir: bool) -> Arc<FileType> {
         if is_dir {
-            return self.folder.get_or_insert_with(|| (Arc::from(""), icons::type_name("", true))).clone();
+            return self.folder.get_or_insert_with(|| FileType::new("", icons::type_name("", true))).clone();
         }
         let ext = after_dot(lower);
-        if let Some((ext, kind)) = self.files.get_key_value(ext) {
-            return (ext.clone(), kind.clone());
+        if let Some(kind) = self.files.get(ext) {
+            return kind.clone();
         }
-        let kind = icons::type_name(ext, false);
-        let ext: Arc<str> = ext.into();
-        self.files.insert(ext.clone(), kind.clone());
-        (ext, kind)
+        let kind = FileType::new(ext, icons::type_name(ext, false));
+        self.files.insert(ext.into(), kind.clone());
+        kind
     }
 }
 
 impl Entry {
+    /// The extension in lower case without the dot ("" for none and for folders).
+    pub fn ext(&self) -> &str {
+        &self.about.ext
+    }
+    /// What Windows calls this kind of file ("Text Document", "File folder").
+    pub fn type_name(&self) -> &Arc<str> {
+        &self.about.type_name
+    }
+    /// Where opening it goes when that isn't folder + name: drives ("C:\"), and search results,
+    /// which come from the folder's subfolders (their full path; see search.rs).
+    pub fn target(&self) -> Option<&str> {
+        self.rare.as_ref()?.target.as_deref()
+    }
+    pub fn set_target(&mut self, target: String) {
+        self.rare.get_or_insert_default().target = Some(target.into());
+    }
+    /// Drives: free bytes. Duplicates: the number of the set a file is in.
+    pub fn free(&self) -> u64 {
+        self.rare.as_ref().map_or(0, |r| r.free)
+    }
+    pub fn set_free(&mut self, free: u64) {
+        self.rare.get_or_insert_default().free = free;
+    }
     /// Folders and drives: things you go into.
     pub fn is_container(&self) -> bool {
         self.kind != EntryKind::File
@@ -125,8 +173,8 @@ impl Entry {
     }
     /// The full path of this entry inside `folder`.
     pub fn path_in(&self, folder: &str) -> String {
-        match &self.target {
-            Some(t) => t.clone(),
+        match self.target() {
+            Some(t) => t.to_string(),
             None => join(folder, &self.name),
         }
     }
@@ -135,7 +183,7 @@ impl Entry {
     /// name, in lower case. Names alone aren't enough in the Recycle Bin, which can hold three
     /// "notes.txt" deleted from three folders.
     pub fn key(&self) -> String {
-        self.target.as_deref().map_or_else(|| self.lower.to_string(), str::to_lowercase)
+        self.target().map_or_else(|| self.lower.to_string(), str::to_lowercase)
     }
 }
 
@@ -397,7 +445,11 @@ fn list_dir(path: &str, mut going: impl FnMut(&[Entry])) -> Result<Vec<Entry>, S
     }
     match failed {
         Some(msg) => Err(msg),
-        None => Ok(entries),
+        None => {
+            // (The room it grew by is up to as much again as the items take.)
+            entries.shrink_to_fit();
+            Ok(entries)
+        }
     }
 }
 
@@ -417,7 +469,7 @@ pub fn entry_from(data: &WIN32_FIND_DATAW, types: &mut Types) -> Option<Entry> {
     // Hidden files and protected operating-system files are listed too; the tab decides whether
     // to show them (app.rs, `Tab::rebuild_view`), so switching them on needs no new read.
     let is_dir = attrs & ATTR_DIRECTORY != 0;
-    let (ext, type_name) = types.of(&lower, is_dir);
+    let about = types.of(&lower, is_dir);
     Some(Entry {
         lower,
         name,
@@ -426,10 +478,8 @@ pub fn entry_from(data: &WIN32_FIND_DATAW, types: &mut Types) -> Option<Entry> {
         modified: ((data.ftLastWriteTime.dwHighDateTime as u64) << 32) | data.ftLastWriteTime.dwLowDateTime as u64,
         created: ((data.ftCreationTime.dwHighDateTime as u64) << 32) | data.ftCreationTime.dwLowDateTime as u64,
         attributes: attrs,
-        ext,
-        type_name,
-        target: None,
-        free: 0,
+        about,
+        rare: None,
     })
 }
 
@@ -451,10 +501,8 @@ pub fn drives_folder(drives: Vec<Drive>) -> Folder {
             modified: 0,
             created: 0,
             attributes: ATTR_DIRECTORY,
-            ext: Arc::from(""),
-            type_name: Arc::from(d.kind_name),
-            target: Some(d.root),
-            free: d.free,
+            about: FileType::new("", Arc::from(d.kind_name)),
+            rare: Rare::new(Some(d.root), d.free),
         })
         .collect();
     Folder { path: String::new(), entries, ..Default::default() }
@@ -1090,7 +1138,7 @@ pub fn sort_view(names: &NameOrder, view: &mut [u32], by: Sorting) {
                 SortKey::Name => u64::from(place),
                 SortKey::Date => e.modified,
                 SortKey::Created => e.created,
-                SortKey::Type => types.get(&Arc::as_ptr(&e.type_name).cast()).copied().unwrap_or(0),
+                SortKey::Type => types.get(&Arc::as_ptr(e.type_name()).cast()).copied().unwrap_or(0),
                 SortKey::Size => e.size,
                 // (Image dimensions and Duration aren't in the entries: `sort_view_by` sorts by them, with
                 // what media.rs has read. Without them, A to Z.)
@@ -1111,7 +1159,7 @@ fn type_places(entries: &[Entry], view: &[u32]) -> HashMap<*const u8, u64> {
     let mut places: HashMap<*const u8, u64> = HashMap::new();
     let mut kinds: Vec<&Arc<str>> = Vec::new();
     for &i in view {
-        let kind = &entries[i as usize].type_name;
+        let kind = entries[i as usize].type_name();
         places.entry(Arc::as_ptr(kind).cast()).or_insert_with(|| {
             kinds.push(kind);
             0
@@ -1157,7 +1205,7 @@ fn name_order(a: &Entry, b: &Entry) -> Ordering {
 
 /// The folder a search result is in (its full path without the name); "" for everything else.
 pub fn result_folder(e: &Entry) -> &str {
-    match &e.target {
+    match e.target() {
         Some(t) if e.kind != EntryKind::Drive => t.rfind('\\').map_or("", |i| &t[..i]),
         _ => "",
     }
@@ -2087,10 +2135,8 @@ mod tests {
             modified: size * 7 % 5,
             created: 0,
             attributes: 0,
-            ext: extension(name).into(),
-            type_name: kind,
-            target: None,
-            free: 0,
+            about: FileType::new(extension(name), kind),
+            rare: None,
         }
     }
 
@@ -2105,9 +2151,9 @@ mod tests {
             let mut e = sort_entry(n, kind, (i % 4) as u64);
             entries.push(e.clone());
             // The same name in two search folders.
-            e.target = Some(format!("C:\\Z{}\\{n}", i % 3));
+            e.set_target(format!("C:\\Z{}\\{n}", i % 3));
             entries.push(e.clone());
-            e.target = Some(format!("C:\\a{}\\{n}", i % 2));
+            e.set_target(format!("C:\\a{}\\{n}", i % 2));
             entries.push(e);
         }
         let old_order = |key: SortKey, descending: bool, folders_first: bool, x: u32, y: u32| {
@@ -2124,7 +2170,7 @@ mod tests {
                 SortKey::Name => flip(by_name()),
                 SortKey::Date => flip(a.modified.cmp(&b.modified)).then_with(by_name),
                 SortKey::Created => flip(a.created.cmp(&b.created)).then_with(by_name),
-                SortKey::Type => flip(cmp_ignore_case(&a.type_name, &b.type_name)).then_with(by_name),
+                SortKey::Type => flip(cmp_ignore_case(a.type_name(), b.type_name())).then_with(by_name),
                 SortKey::Size => flip(a.size.cmp(&b.size)).then_with(by_name),
                 SortKey::Folder => flip(natural_cmp_ignore_case(result_folder(a), result_folder(b))).then_with(by_name),
                 SortKey::Dimensions | SortKey::Length => by_name(),
@@ -2269,10 +2315,8 @@ mod tests {
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: extension(name).into(),
-            type_name: Arc::from("x"),
-            target: None,
-            free: 0,
+            about: FileType::new(extension(name), Arc::from("x")),
+            rare: None,
         }
     }
 
@@ -2704,7 +2748,7 @@ mod tests {
                     first.then_with(|| match key {
                         SortKey::Name => flip(name_order(a, b)),
                         SortKey::Size => flip(a.size.cmp(&b.size)).then_with(|| name_order(a, b)),
-                        _ => flip(cmp_ignore_case(&a.type_name, &b.type_name)).then_with(|| name_order(a, b)),
+                        _ => flip(cmp_ignore_case(a.type_name(), b.type_name())).then_with(|| name_order(a, b)),
                     })
                 };
                 assert!(got.windows(2).all(|w| one_by_one(w[0], w[1]).is_le()), "{by:?}");
@@ -2722,7 +2766,7 @@ mod tests {
                 let name = if i % 97 == 5 { format!("{}{i}", word.repeat(60)) } else { format!("{word}{}", i.wrapping_mul(7919) % (n / 3 + 1)) };
                 let mut e = entry(&name, if i % 50 == 0 { EntryKind::Folder } else { EntryKind::File }, 0);
                 if i % 3 == 0 {
-                    e.target = Some(format!("C:\\{}\\{name}", ["b", "A", "c10", "c9"][i / 3 % 4]));
+                    e.set_target(format!("C:\\{}\\{name}", ["b", "A", "c10", "c9"][i / 3 % 4]));
                 }
                 e
             })
@@ -2802,6 +2846,34 @@ mod tests {
         assert!(rows.iter().rev().enumerate().all(|(i, &p)| i as u32 == p));
     }
 
+    /// An item that is really somewhere else keeps saying where, whatever else is set, copied or
+    /// taken for its number; one of the folder itself takes no memory for it.
+    #[test]
+    fn where_an_item_really_is_stays_with_it() {
+        assert!(std::mem::size_of::<Entry>() <= 80, "{} bytes for each file of a list", std::mem::size_of::<Entry>());
+        let mut own = entry("a.txt", EntryKind::File, 1);
+        assert!(own.rare.is_none() && own.target().is_none() && own.free() == 0);
+        assert_eq!((own.path_in("C:\\x"), own.key()), ("C:\\x\\a.txt".to_string(), "a.txt".to_string()));
+        assert!(Rare::new(None, 0).is_none());
+        let mut found = own.clone();
+        found.set_target("D:\\Deep\\A.txt".into());
+        assert_eq!((found.path_in("C:\\x"), found.key(), result_folder(&found)), ("D:\\Deep\\A.txt".to_string(), "d:\\deep\\a.txt".to_string(), "D:\\Deep"));
+        let before = found.clone();
+        found.set_free(7);
+        assert_eq!((found.target(), found.free(), before.free()), (Some("D:\\Deep\\A.txt"), 7, 0));
+        found.set_target("E:\\b.txt".into());
+        assert_eq!((found.target(), found.free(), before.target()), (Some("E:\\b.txt"), 7, Some("D:\\Deep\\A.txt")));
+        // A number alone doesn't make it be somewhere else.
+        own.set_free(3);
+        assert_eq!((own.target(), own.path_in("C:\\x"), own.key()), (None, "C:\\x\\a.txt".to_string(), "a.txt".to_string()));
+        // Nor do a drive's root and free space get lost on the way into a list.
+        let drive = Drive { root: "E:\\".into(), name: "Stick (E:)".into(), kind_name: "Removable Disk", total: 10, free: 4, ready: true, ejectable: true };
+        let pc = drives_folder(vec![drive]);
+        let e = &pc.entries[0];
+        assert_eq!((e.target(), e.free(), e.path_in(""), &**e.type_name(), e.ext()), (Some("E:\\"), 4, "E:\\".to_string(), "Removable Disk", ""));
+        assert_eq!(result_folder(e), "", "a drive isn't in a folder");
+    }
+
     #[test]
     fn a_name_in_lower_case_is_kept_once() {
         let once: Arc<str> = "img_0001 (2).jpg".into();
@@ -2809,10 +2881,9 @@ mod tests {
         assert_eq!(&*lower_of(&"\u{c5}rsrapport.PDF".into()), "\u{e5}rsrapport.pdf");
         assert_eq!(&*lower_of(&"\u{e5}r.pdf".into()), "\u{e5}r.pdf");
         let mut types = Types::default();
-        let (a, _) = types.of("a.txt", false);
-        let (b, _) = types.of("b.txt", false);
-        assert!(Arc::ptr_eq(&a, &b), "one text for the extension");
-        assert_eq!((&*types.of("x.txt", true).0, &*types.of(".gitignore", false).0, &*types.of("end.", false).0), ("", "", ""));
+        let (a, b) = (types.of("a.txt", false), types.of("b.txt", false));
+        assert!(Arc::ptr_eq(&a, &b), "one for the extension");
+        assert_eq!((&*types.of("x.txt", true).ext, &*types.of(".gitignore", false).ext, &*types.of("end.", false).ext), ("", "", ""));
     }
 
     #[test]
@@ -2828,7 +2899,7 @@ mod tests {
 
     #[test]
     fn search_results_sort_by_folder_and_keep_same_names_apart() {
-        let result = |name: &str, path: &str| Entry { target: Some(path.to_string()), ..entry(name, EntryKind::File, 1) };
+        let result = |name: &str, path: &str| Entry { rare: Rare::at(path.to_string()), ..entry(name, EntryKind::File, 1) };
         let entries = vec![
             result("a.txt", "C:\\x\\Zed\\a.txt"),
             result("a.txt", "C:\\x\\alpha\\a.txt"),
@@ -2837,7 +2908,7 @@ mod tests {
             result("a.txt", "C:\\x\\folder9\\a.txt"),
         ];
         let mut view: Vec<u32> = (0..5).collect();
-        let paths = |view: &[u32]| view.iter().map(|&i| entries[i as usize].target.clone().unwrap_or_default()).collect::<Vec<_>>();
+        let paths = |view: &[u32]| view.iter().map(|&i| entries[i as usize].target().map(str::to_string).unwrap_or_default()).collect::<Vec<_>>();
         sort_view(&entries, &mut view, SortKey::Folder, false, true);
         assert_eq!(paths(&view), vec!["C:\\x\\b.txt", "C:\\x\\alpha\\a.txt", "C:\\x\\folder9\\a.txt", "C:\\x\\folder10\\a.txt", "C:\\x\\Zed\\a.txt"]);
         // By name, the same names go by their folder.

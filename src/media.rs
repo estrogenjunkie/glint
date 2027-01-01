@@ -84,7 +84,7 @@ pub fn can_have(ext: &str, cols: Columns) -> bool {
 /// Whether the list asks about an entry at all: a file that can have a value for a column that
 /// shows, and that is on this PC (a cloud file that isn't would be downloaded to be read).
 pub fn worth_asking(e: &Entry, cols: Columns) -> bool {
-    e.kind == EntryKind::File && e.attributes & crate::peek::NOT_HERE == 0 && can_have(&e.ext, cols)
+    e.kind == EntryKind::File && e.attributes & crate::peek::NOT_HERE == 0 && can_have(e.ext(), cols)
 }
 
 /// Which columns anything in a view (rows, as indexes into `entries`) can fill (`can_have`): the
@@ -97,8 +97,8 @@ pub fn here(entries: &[Entry], view: &[u32], listing: &str) -> Columns {
         return here;
     }
     for e in view.iter().map(|&i| &entries[i as usize]).filter(|e| e.kind == EntryKind::File) {
-        here.dims |= can_have(&e.ext, Columns { dims: true, length: false });
-        here.length |= can_have(&e.ext, Columns { dims: false, length: true });
+        here.dims |= can_have(e.ext(), Columns { dims: true, length: false });
+        here.length |= can_have(e.ext(), Columns { dims: false, length: true });
         if here.dims && here.length {
             break;
         }
@@ -137,7 +137,7 @@ pub struct Ask {
 impl Ask {
     /// For an entry of the listing at `folder`.
     pub fn of(folder: &str, e: &Entry) -> Ask {
-        Ask { key: key_of(e).into_owned(), path: e.path_in(folder), modified: e.modified, picture: thumbs::is_picture(&e.ext) }
+        Ask { key: key_of(e).into_owned(), path: e.path_in(folder), modified: e.modified, picture: thumbs::is_picture(e.ext()) }
     }
 }
 
@@ -145,7 +145,7 @@ impl Ask {
 /// from other folders (search results, the tree view's open folders), by their full path in lower
 /// case.
 fn key_of(e: &Entry) -> Cow<'_, str> {
-    match &e.target {
+    match e.target() {
         Some(t) => Cow::Owned(t.to_lowercase()),
         None => Cow::Borrowed(&e.lower),
     }
@@ -426,10 +426,8 @@ mod tests {
             modified,
             created: 0,
             attributes: 0,
-            ext: if kind == EntryKind::File { folder::extension(name).into() } else { String::new().into() },
-            type_name: Arc::from("x"),
-            target: None,
-            free: 0,
+            about: folder::FileType::new(if kind == EntryKind::File { folder::extension(name) } else { String::new() }, Arc::from("x")),
+            rare: None,
         }
     }
 

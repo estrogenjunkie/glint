@@ -120,7 +120,7 @@ fn load_from(cache: &std::path::Path, path: &str) -> Option<Folder> {
         let dir = kind == "d";
         let name: Arc<str> = name.into();
         let lower = folder::lower_of(&name);
-        let (ext, type_name) = types.of(&lower, dir);
+        let about = types.of(&lower, dir);
         entries.push(Entry {
             lower,
             name,
@@ -129,10 +129,8 @@ fn load_from(cache: &std::path::Path, path: &str) -> Option<Folder> {
             modified: modified.parse().unwrap_or(0),
             created: created.parse().unwrap_or(0),
             attributes: attrs.parse().unwrap_or(0),
-            ext,
-            type_name,
-            target: None,
-            free: 0,
+            about,
+            rare: None,
         });
     }
     Some(Folder { path: path.to_string(), entries, last_seen: Some(seen), ..Default::default() })
@@ -233,17 +231,15 @@ mod tests {
             modified: 133_000_000_000_000_000,
             created: 1,
             attributes: if dir { 16 } else { 32 },
-            ext: String::new().into(),
-            type_name: Arc::from(""),
-            target: None,
-            free: 0,
+            about: folder::FileType::new(String::new(), Arc::from("")),
+            rare: None,
         };
         let f = Folder { path: path.into(), entries: vec![e("Holiday 2026.jpg", false), e("Old", true)], ..Default::default() };
         keep_in(&dir, &f);
         let back = load_from(&dir, path).expect("kept");
         assert!(back.last_seen.is_some());
         assert_eq!(back.entries.iter().map(|e| (&*e.name, e.kind, e.size)).collect::<Vec<_>>(), [("Holiday 2026.jpg", EntryKind::File, 12), ("Old", EntryKind::Folder, 0)]);
-        assert_eq!(back.entries[0].ext, "jpg".into());
+        assert_eq!(back.entries[0].ext(), "jpg");
         // Another path is never read from this one's file.
         assert!(load_from(&dir, "\\\\nas\\other").is_none());
         let _ = std::fs::remove_dir_all(&dir);

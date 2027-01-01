@@ -185,10 +185,10 @@ impl Icons {
             // A drive's own icon comes from the sidebar's background lookup (asking a sleeping DVD
             // drive here could freeze the window); until it's in, Windows' standard drive icon.
             // (The sidebar's are small: a big list shows Windows' big standard ones.)
-            EntryKind::Drive if large => self.stock_drive_sized(&e.type_name, true).unwrap_or_else(|| self.generic_sized("\\folder", "folder", FILE_ATTRIBUTE_DIRECTORY, true)),
-            EntryKind::Drive => self.drive(e.target.as_deref().unwrap_or(""), &e.type_name),
+            EntryKind::Drive if large => self.stock_drive_sized(e.type_name(), true).unwrap_or_else(|| self.generic_sized("\\folder", "folder", FILE_ATTRIBUTE_DIRECTORY, true)),
+            EntryKind::Drive => self.drive(e.target().unwrap_or(""), e.type_name()),
             EntryKind::Folder => self.generic_sized("\\folder", "folder", FILE_ATTRIBUTE_DIRECTORY, large),
-            EntryKind::File if OWN_ICON.contains(&&*e.ext) => {
+            EntryKind::File if OWN_ICON.contains(&e.ext()) => {
                 // (Kept per version of the file: a changed shortcut or program shows its new icon.)
                 let key = own_key(&e.path_in(dir), e.modified, e.size, large);
                 if let Some(id) = self.own_hit(&key) {
@@ -196,11 +196,11 @@ impl Icons {
                 }
                 // Its own icon comes from the background thread; the generic one until then.
                 self.ask(key);
-                self.generic_sized(&e.ext, &format!("x.{}", e.ext), FILE_ATTRIBUTE_NORMAL, large)
+                self.generic_sized(e.ext(), &format!("x.{}", e.ext()), FILE_ATTRIBUTE_NORMAL, large)
             }
             EntryKind::File => {
-                let probe = if e.ext.is_empty() { "x".to_string() } else { format!("x.{}", e.ext) };
-                self.generic_sized(&e.ext, &probe, FILE_ATTRIBUTE_NORMAL, large)
+                let probe = if e.ext().is_empty() { "x".to_string() } else { format!("x.{}", e.ext()) };
+                self.generic_sized(e.ext(), &probe, FILE_ATTRIBUTE_NORMAL, large)
             }
         }
     }
@@ -755,10 +755,8 @@ mod tests {
             modified: 1,
             created: 0,
             attributes: 0,
-            ext: "lnk".into(),
-            type_name: Arc::from("Shortcut"),
-            target: None,
-            free: 0,
+            about: crate::folder::FileType::new("lnk", Arc::from("Shortcut")),
+            rare: None,
         };
         let dir = std::env::temp_dir().join("glint-icon-test-missing").to_string_lossy().into_owned();
         let old = icons.store(own_key(&e.path_in(&dir), 1, 10, false), None);

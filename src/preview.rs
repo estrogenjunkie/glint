@@ -450,7 +450,7 @@ impl PreviewPane {
                 self.anim = None;
                 self.asked.clear();
             }
-            let picture = o.is_file() && thumbs::is_picture(&o.entry.ext);
+            let picture = o.is_file() && thumbs::is_picture(o.entry.ext());
             if self.facts.forget_unlocked(&o.key, &o.path) {
                 self.asked.clear();
             }
@@ -522,10 +522,10 @@ impl PreviewPane {
     fn paint_item(&mut self, r: &mut Renderer, theme: &Theme, app: &AppState, one: &One, view: Rect) -> Option<u64> {
         let s = self.scale;
         let facts = self.facts.get(&one.key).cloned();
-        let is_picture = one.is_file() && thumbs::is_picture(&one.entry.ext);
+        let is_picture = one.is_file() && thumbs::is_picture(one.entry.ext());
         let full_failed = self.full.as_ref().is_some_and(|f| f.key == one.key && f.picture.is_none());
         // The text of a text file (by name, or sniffed when there's no real thumbnail).
-        let by_name = one.is_file() && peek::is_text_file(&one.entry.ext);
+        let by_name = one.is_file() && peek::is_text_file(one.entry.ext());
         let thumb_px = ((view.w.max(view.h) * s) as u32).min(1024);
         let waiting_for_text = by_name && facts.as_ref().is_none_or(|f| f.text.is_some());
         let thumb = if waiting_for_text { None } else { thumbs::request_versioned(&one.shell_path, one.version, thumb_px) };
@@ -575,7 +575,7 @@ impl PreviewPane {
         }
         let text = facts.as_ref().and_then(|f| f.text.clone()).filter(|_| by_name || real_thumb.is_none());
         if let Some(text) = text {
-            self.paint_text(r, theme, view, &text, app.settings.preview_wrap, crate::highlight::lang_for(&one.entry.ext));
+            self.paint_text(r, theme, view, &text, app.settings.preview_wrap, crate::highlight::lang_for(one.entry.ext()));
             return None;
         }
         if waiting_for_text {
@@ -778,7 +778,7 @@ impl PreviewPane {
     /// transport stream) or TypeScript: it's a video once peek.rs has read its start and found no
     /// text there (until then the pane waits, as for any text file).
     fn plays(&self, one: &One) -> bool {
-        one.is_file() && video::is_video(&one.entry.ext) && (one.entry.ext != "ts".into() || self.facts.get(&one.key).is_some_and(|f| f.text.is_none()))
+        one.is_file() && video::is_video(one.entry.ext()) && (one.entry.ext() != "ts" || self.facts.get(&one.key).is_some_and(|f| f.text.is_none()))
     }
 
     /// Whether the video `one` was found not to play (it isn't tried again until it changes or
@@ -1712,10 +1712,8 @@ mod tests {
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: folder::extension(name).into(),
-            type_name: Arc::from("File"),
-            target: None,
-            free: 0,
+            about: folder::FileType::new(folder::extension(name), Arc::from("File")),
+            rare: None,
         };
         let path = dir.to_string_lossy().into_owned();
         app.tabs[0].path = path.clone();

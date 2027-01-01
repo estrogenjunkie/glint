@@ -251,7 +251,7 @@ pub fn short_folder(dir: &str, user: &str) -> String {
 /// The text under an item's name: the folder it's in, or for a standard folder "Stored locally"
 /// (or, moved to a server, where it is there).
 fn under_name(e: &Entry, index: usize, parts: Parts, user: &str) -> String {
-    let path = e.target.as_deref().unwrap_or(&e.name);
+    let path = e.target().unwrap_or(&e.name);
     if index < parts.pinned {
         return if crate::lastseen::is_network(path) { path.trim_end_matches('\\').to_string() } else { "Stored locally".into() };
     }
@@ -555,7 +555,7 @@ mod tests {
         let parts = Parts { pinned: 6, recent: 6, favorites: 6 };
         let mut docs = entry("Documents", true);
         assert_eq!(under_name(&docs, 2, parts, "C:\\Users\\YourName"), "Stored locally");
-        docs.target = Some("\\\\testnas\\break\\docs".into());
+        docs.set_target("\\\\testnas\\break\\docs".into());
         assert_eq!(under_name(&docs, 2, parts, "C:\\Users\\YourName"), "\\\\testnas\\break\\docs");
     }
 
@@ -568,10 +568,8 @@ mod tests {
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: folder::extension(name).into(),
-            type_name: std::sync::Arc::from("File"),
-            target: Some(format!("C:\\Users\\YourName\\{name}")),
-            free: 0,
+            about: folder::FileType::new(folder::extension(name), std::sync::Arc::from("File")),
+            rare: folder::Rare::at(format!("C:\\Users\\YourName\\{name}")),
         }
     }
 

@@ -32,10 +32,8 @@ fn file(name: &str) -> Entry {
         modified: 0,
         created: 0,
         attributes: 0,
-        ext: folder::extension(name).into(),
-        type_name: Arc::from("File"),
-        target: None,
-        free: 0,
+        about: crate::folder::FileType::new(folder::extension(name), Arc::from("File")),
+        rare: None,
     }
 }
 
@@ -110,15 +108,15 @@ fn names_keep_their_extension_unless_asked() {
 #[test]
 fn search_results_show_where_they_are() {
     let mut e = file("a.txt");
-    e.target = Some("C:\\Work\\2024\\Taxes\\a.txt".into());
+    e.set_target("C:\\Work\\2024\\Taxes\\a.txt".into());
     assert_eq!(relative_folder(&e, "C:\\Work"), "2024\\Taxes");
     assert_eq!(relative_folder(&e, "c:\\work\\"), "2024\\Taxes", "capitals and a trailing backslash don't matter");
     assert_eq!(relative_folder(&e, "C:\\Wor"), "C:\\Work\\2024\\Taxes", "a folder that only starts the same");
-    e.target = Some("C:\\Work\\a.txt".into());
+    e.set_target("C:\\Work\\a.txt".into());
     assert_eq!(relative_folder(&e, "C:\\Work"), "", "right in the folder searched");
-    e.target = Some("C:\\a.txt".into());
+    e.set_target("C:\\a.txt".into());
     assert_eq!(relative_folder(&e, "C:\\"), "");
-    e.target = Some("C:\\x\\a.txt".into());
+    e.set_target("C:\\x\\a.txt".into());
     assert_eq!(relative_folder(&e, "C:\\"), "x");
 }
 
@@ -155,7 +153,7 @@ fn searching(dupes: bool, done: bool, found: &[&str]) -> Tab {
     search.done = done;
     search.dupes = dupes.then(Default::default);
     tab.search = Some(search);
-    tab.folder.entries = found.iter().map(|n| Entry { target: Some(format!("C:\\t\\{n}")), ..file(n) }).collect();
+    tab.folder.entries = found.iter().map(|n| Entry { rare: crate::folder::Rare::at(format!("C:\\t\\{n}")), ..file(n) }).collect();
     tab.selected = vec![false; found.len()];
     tab.rebuild_view();
     tab
@@ -269,10 +267,8 @@ fn a_letter_that_matches_nothing_together_starts_again() {
         modified: 0,
         created: 0,
         attributes: 0,
-        ext: String::new().into(),
-        type_name: Arc::from("File"),
-        target: None,
-        free: 0,
+        about: crate::folder::FileType::new(String::new(), Arc::from("File")),
+        rare: None,
     };
     let mut tab = Tab::new(1, "C:\\x".into());
     let folder = crate::folder::Folder { path: "C:\\x".into(), entries: ["apple.txt", "banana.txt", "berry.txt", "cherry.txt"].map(entry).to_vec(), ..Default::default() };
@@ -294,7 +290,7 @@ fn only_the_cut_file_fades_not_others_of_its_name() {
     let mut tab = Tab::new(1, "C:\\Work".into());
     tab.folder.path = "C:\\Work".into();
     let cut: std::collections::HashSet<String> = ["notes.txt".to_string(), "\u{1F600} é.txt".to_string()].into();
-    let at = |name: &str, path: Option<&str>| Entry { target: path.map(str::to_string), ..file(name) };
+    let at = |name: &str, path: Option<&str>| Entry { rare: crate::folder::Rare::new(path.map(str::to_string), 0), ..file(name) };
     let is = |e: &Entry| ListView::is_cut(&tab, Some(&cut), e);
     assert!(is(&at("notes.txt", None)), "the folder's own item");
     assert!(is(&at("Notes.TXT", None)), "by its lower-case name");
@@ -315,7 +311,7 @@ fn home_scrolls() {
     let _turn = media::test_turn(); // (ticking forgets the media values another test reads)
     let mut app = AppState::for_tests(crate::settings::Settings::default());
     let names: Vec<String> = (0..65).map(|i| format!("f{i}.txt")).collect();
-    let entries = names.iter().map(|n| Entry { target: Some(format!("C:\\x\\{n}")), ..file(n) }).collect();
+    let entries = names.iter().map(|n| Entry { rare: crate::folder::Rare::at(format!("C:\\x\\{n}")), ..file(n) }).collect();
     let parts = crate::recent::Parts { pinned: 6, recent: 6, favorites: 65 };
     let folder = crate::folder::Folder { path: crate::recent::LOCATION.into(), entries, home: Some(Box::new(parts)), ..Default::default() };
     crate::app::apply_listing(&mut app.tabs[0], folder);
@@ -426,7 +422,7 @@ fn hovering_home_redraws_only_when_the_spot_changes() {
     let _turn = media::test_turn();
     let mut app = AppState::for_tests(crate::settings::Settings::default());
     let names: Vec<String> = (0..30).map(|i| format!("f{i}.txt")).collect();
-    let entries = names.iter().map(|n| Entry { target: Some(format!("C:\\x\\{n}")), ..file(n) }).collect();
+    let entries = names.iter().map(|n| Entry { rare: crate::folder::Rare::at(format!("C:\\x\\{n}")), ..file(n) }).collect();
     let parts = crate::recent::Parts { pinned: 6, recent: 6, favorites: 30 };
     let folder = crate::folder::Folder { path: crate::recent::LOCATION.into(), entries, home: Some(Box::new(parts)), ..Default::default() };
     crate::app::apply_listing(&mut app.tabs[0], folder);
@@ -460,7 +456,7 @@ fn home_clear_search_empties_the_search_bar() {
     let _turn = media::test_turn();
     let mut app = AppState::for_tests(crate::settings::Settings::default());
     let names: Vec<String> = (0..12).map(|i| format!("f{i} \u{1F600}.txt")).collect();
-    let entries = names.iter().map(|n| Entry { target: Some(format!("C:\\x\\{n}")), ..file(n) }).collect();
+    let entries = names.iter().map(|n| Entry { rare: crate::folder::Rare::at(format!("C:\\x\\{n}")), ..file(n) }).collect();
     let parts = crate::recent::Parts { pinned: 6, recent: 6, favorites: 10 };
     let folder = crate::folder::Folder { path: crate::recent::LOCATION.into(), entries, home: Some(Box::new(parts)), ..Default::default() };
     app.tabs[0].path = crate::recent::LOCATION.into();
@@ -536,7 +532,7 @@ fn home_keyboard_menu_opens_at_the_item() {
     let _turn = media::test_turn();
     let mut app = AppState::for_tests(crate::settings::Settings::default());
     let names: Vec<String> = (0..65).map(|i| format!("f{i} \u{1F600}.txt")).collect();
-    let entries = names.iter().map(|n| Entry { target: Some(format!("C:\\x\\{n}")), ..file(n) }).collect();
+    let entries = names.iter().map(|n| Entry { rare: crate::folder::Rare::at(format!("C:\\x\\{n}")), ..file(n) }).collect();
     let parts = crate::recent::Parts { pinned: 6, recent: 6, favorites: 65 };
     let folder = crate::folder::Folder { path: crate::recent::LOCATION.into(), entries, home: Some(Box::new(parts)), ..Default::default() };
     crate::app::apply_listing(&mut app.tabs[0], folder);

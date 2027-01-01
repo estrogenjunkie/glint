@@ -131,7 +131,7 @@ pub fn above(path: &str) -> Option<String> {
 
 /// Whether an entry is a computer on the network or one of its shared folders.
 pub fn is_machine(e: &Entry) -> bool {
-    e.kind == EntryKind::Drive && matches!(&*e.type_name, COMPUTER | SHARE)
+    e.kind == EntryKind::Drive && matches!(&**e.type_name(), COMPUTER | SHARE)
 }
 
 /// Whether entry `index` of a tag's page is on a drive that didn't answer: whether it's a file or a
@@ -166,10 +166,8 @@ fn machine(name: &str, path: &str, type_name: &str) -> Entry {
         modified: 0,
         created: 0,
         attributes: 0x10, // FILE_ATTRIBUTE_DIRECTORY
-        ext: "".into(),
-        type_name: Arc::from(type_name),
-        target: Some(path.to_string()),
-        free: 0,
+        about: folder::FileType::new("", Arc::from(type_name)),
+        rare: folder::Rare::at(path.to_string()),
     }
 }
 
@@ -229,7 +227,7 @@ fn look_at_network(look: &Look) {
         let Some(path) = display_name(item, SIGDN_DESKTOPABSOLUTEPARSING).filter(|p| is_server(p)) else { return };
         let name = display_name(item, SIGDN_NORMALDISPLAY).filter(|n| !n.is_empty()).unwrap_or_else(|| folder::file_name(&path).to_string());
         let mut found = look.found.lock().unwrap_or_else(PoisonError::into_inner);
-        if !found.0.iter().any(|e| e.target.as_deref().is_some_and(|t| same_path(t, &path))) {
+        if !found.0.iter().any(|e| e.target().is_some_and(|t| same_path(t, &path))) {
             found.0.push(machine(&name, &path, COMPUTER));
         }
     };
@@ -631,7 +629,7 @@ mod tests {
         t.set(&[s("blue.txt")], Some(Tag::Blue));
         let f = folder::read(&tag_page(Tag::Red));
         assert_eq!(f.path, "glint:tag:red");
-        let mut there: Vec<String> = f.entries.iter().filter(|e| e.attributes != 0).filter_map(|e| e.target.clone()).collect();
+        let mut there: Vec<String> = f.entries.iter().filter(|e| e.attributes != 0).filter_map(|e| e.target().map(str::to_string)).collect();
         there.sort();
         assert_eq!(there, [s("Red folder"), s("red.txt")]);
         assert!(!f.entries.iter().any(|e| &*e.name == "blue.txt"));

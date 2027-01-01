@@ -279,7 +279,7 @@ fn tag_menu(app: &AppState, chosen: &[usize]) -> MenuItem {
 fn extract_label(app: &AppState) -> String {
     let t = app.tab();
     let Some(e) = t.selected_entries().first().map(|&i| &t.folder.entries[i]) else { return String::new() };
-    let own_folder = e.target.is_none() && !t.is_searching();
+    let own_folder = e.target().is_none() && !t.is_searching();
     let name = crate::archive::extract_folder_name(&e.name, |n| own_folder && t.folder.entries.iter().any(|x| x.name.eq_ignore_ascii_case(n)));
     if name.chars().count() > EXTRACT_LABEL_MAX {
         format!("{}\u{2026}", name.chars().take(EXTRACT_LABEL_MAX - 1).collect::<String>())
@@ -868,10 +868,8 @@ mod tests {
             modified: 0,
             created: 0,
             attributes: 0x20,
-            ext: String::new().into(),
-            type_name: std::sync::Arc::from(""),
-            target: None,
-            free: 0,
+            about: crate::folder::FileType::new(String::new(), std::sync::Arc::from("")),
+            rare: None,
         };
         // Tag › with all of `names` in `folder` selected, if the menu has it.
         let tag_menu = |app: &mut AppState, folder: &str, names: &[&str]| -> Option<Vec<MenuItem>> {
@@ -925,10 +923,8 @@ mod tests {
             modified: 0,
             created: 0,
             attributes: 0x20,
-            ext: "".into(),
-            type_name: std::sync::Arc::from(""),
-            target: None,
-            free: 0,
+            about: crate::folder::FileType::new("", std::sync::Arc::from("")),
+            rare: None,
         };
         let mut app = AppState::for_tests(crate::settings::Settings::default());
         let t = &mut app.tabs[0];
@@ -990,10 +986,8 @@ mod tests {
             modified: 0,
             created: 0,
             attributes: 0x20,
-            ext: String::new().into(),
-            type_name: std::sync::Arc::from(""),
-            target: None,
-            free: 0,
+            about: crate::folder::FileType::new(String::new(), std::sync::Arc::from("")),
+            rare: None,
         };
         let dir = std::env::temp_dir().join(format!("glint-menu-test-extract-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

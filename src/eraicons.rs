@@ -178,14 +178,14 @@ pub fn role_of_path(path: &str) -> Role {
 /// What an entry of folder `dir` shows.
 pub fn role_of_entry(dir: &str, e: &Entry) -> Role {
     match e.kind {
-        EntryKind::Drive if &*e.type_name == crate::extraplaces::COMPUTER => Role::Computer,
-        EntryKind::Drive if &*e.type_name == crate::extraplaces::SHARE => Role::Folder,
-        EntryKind::Drive => Role::Drive(drive_kind(&e.type_name, e.target.as_deref().unwrap_or(""))),
+        EntryKind::Drive if &**e.type_name() == crate::extraplaces::COMPUTER => Role::Computer,
+        EntryKind::Drive if &**e.type_name() == crate::extraplaces::SHARE => Role::Folder,
+        EntryKind::Drive => Role::Drive(drive_kind(e.type_name(), e.target().unwrap_or(""))),
         EntryKind::Folder => match role_of_path(&e.path_in(dir)) {
             Role::Drive(_) | Role::Computer => Role::Folder,
             r => r,
         },
-        EntryKind::File => Role::File(file_kind(&e.ext)),
+        EntryKind::File => Role::File(file_kind(e.ext())),
     }
 }
 

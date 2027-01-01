@@ -86,7 +86,7 @@ fn key(path: &str) -> String {
 /// Whether an entry of a real folder's listing is the folder's own (not an item of a folder open
 /// in the tree, which carries its full path).
 fn own(e: &Entry) -> bool {
-    e.target.is_none()
+    e.target().is_none()
 }
 
 /// Puts the open folders' items after the folder's own items, again: after a new read of the
@@ -115,7 +115,7 @@ pub(super) fn graft_entries(tree: &mut Tree, folder: &mut Folder) {
             more = true;
             for e in b.items.iter().flatten() {
                 if e.is_container() {
-                    present.insert(key(e.target.as_deref().unwrap_or_default()));
+                    present.insert(key(e.target().unwrap_or_default()));
                 }
                 folder.entries.push(e.clone());
             }
@@ -137,7 +137,7 @@ pub(super) fn nest(folder: &Folder, tree: &Tree, view: &mut Vec<u32>) {
     let mut under: HashMap<String, Vec<u32>> = HashMap::new();
     for &i in view.iter() {
         let e = &folder.entries[i as usize];
-        let parent = match &e.target {
+        let parent = match e.target() {
             None => String::new(),
             Some(t) => folder::parent(t).map(|p| key(&p)).unwrap_or_default(),
         };
@@ -229,7 +229,7 @@ impl Tab {
         if !self.tree.is_open() {
             return 0;
         }
-        let Some(t) = self.folder.entries.get(index).and_then(|e| e.target.as_deref()) else { return 0 };
+        let Some(t) = self.folder.entries.get(index).and_then(|e| e.target()) else { return 0 };
         let root = self.folder.path.trim_end_matches('\\');
         match t.get(..root.len()) {
             Some(head) if head.eq_ignore_ascii_case(root) => t[root.len()..].trim_start_matches('\\').matches('\\').count(),
@@ -285,7 +285,7 @@ impl Tab {
     /// The folder entry `index` is in, when that's a folder open in the tree (for the Left key).
     pub fn tree_parent(&self, index: usize) -> Option<usize> {
         let e = self.folder.entries.get(index)?;
-        let parent = key(&folder::parent(e.target.as_deref()?)?);
+        let parent = key(&folder::parent(e.target()?)?);
         self.folder.entries.iter().position(|f| f.is_container() && key(&f.path_in(&self.folder.path)) == parent)
     }
 
@@ -524,7 +524,7 @@ impl AppState {
             .entries
             .into_iter()
             .map(|mut e| {
-                e.target = Some(folder::join(&dir, &e.name));
+                e.set_target(folder::join(&dir, &e.name));
                 e
             })
             .collect();
@@ -646,10 +646,8 @@ mod tests {
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: if kind == EntryKind::File { folder::extension(name).into() } else { String::new().into() },
-            type_name: Arc::from("File"),
-            target: None,
-            free: 0,
+            about: folder::FileType::new(if kind == EntryKind::File { folder::extension(name) } else { String::new() }, Arc::from("File")),
+            rare: None,
         }
     }
 
@@ -674,7 +672,7 @@ mod tests {
     fn open(t: &mut Tab, path: &str, names: &[&str]) {
         let read = listing(path, names);
         let items = read.entries.into_iter().map(|mut e| {
-            e.target = Some(folder::join(path, &e.name));
+            e.set_target(folder::join(path, &e.name));
             e
         });
         t.tree.open.push(Branch { path: path.into(), key: key(path), items: Some(items.collect()), reading: None, stale: false });

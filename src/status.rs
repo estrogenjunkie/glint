@@ -115,7 +115,7 @@ pub fn dupes_summary(entries: &[crate::folder::Entry], view: &[u32]) -> (usize, 
     let mut sets: std::collections::HashMap<u64, (usize, u64)> = std::collections::HashMap::new();
     for &r in view {
         let e = &entries[r as usize];
-        let set = sets.entry(e.free).or_default();
+        let set = sets.entry(e.free()).or_default();
         set.0 += 1;
         set.1 = e.size;
     }
@@ -429,10 +429,8 @@ mod tests {
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: crate::folder::extension(name).into(),
-            type_name: std::sync::Arc::from("File"),
-            target: None,
-            free: 0,
+            about: crate::folder::FileType::new(crate::folder::extension(name), std::sync::Arc::from("File")),
+            rare: None,
         }
     }
 
@@ -575,10 +573,8 @@ mod tests {
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: crate::folder::extension(name).into(),
-            type_name: std::sync::Arc::from("File"),
-            target: Some(format!("C:\\t\\{set}\\{name}")),
-            free: set,
+            about: crate::folder::FileType::new(crate::folder::extension(name), std::sync::Arc::from("File")),
+            rare: crate::folder::Rare::new(Some(format!("C:\\t\\{set}\\{name}")), set),
         };
         let tab = &mut app.tabs[0];
         tab.folder.path = "C:\\t".into();

@@ -118,7 +118,7 @@ impl One {
             key: self.key.clone(),
             path: self.path.clone(),
             what,
-            ext: self.entry.ext.to_string(),
+            ext: self.entry.ext().to_string(),
             attributes: self.entry.attributes,
             size: self.entry.size,
             show_hidden,
@@ -136,7 +136,7 @@ pub fn one_at(tab: &Tab, index: usize) -> Option<One> {
     let path = e.path_in(&tab.folder.path);
     let bin = tab.folder.bin.as_ref().filter(|b| b.items.len() == tab.folder.entries.len()).and_then(|b| b.items.get(index));
     // (Nor is a computer on the network, or what it shares, asked for its own picture.)
-    let shell_path = if (e.kind == EntryKind::Drive && &*e.type_name == "Network Drive") || crate::extraplaces::is_machine(e) { NETWORK_ID.to_string() } else { path.clone() };
+    let shell_path = if (e.kind == EntryKind::Drive && &**e.type_name() == "Network Drive") || crate::extraplaces::is_machine(e) { NETWORK_ID.to_string() } else { path.clone() };
     let copy = bin.map(|b| b.original.clone()).filter(|o| !o.is_empty()).unwrap_or_else(|| path.clone());
     let location = match bin {
         Some(b) => Some(b.location.clone()),
@@ -146,7 +146,7 @@ pub fn one_at(tab: &Tab, index: usize) -> Option<One> {
     .filter(|l| !l.is_empty());
     let mut version = thumbs::version_of(e.modified, e.size);
     if e.kind == EntryKind::Drive {
-        version ^= e.free; // a drive's free space read again
+        version ^= e.free(); // a drive's free space read again
     }
     // A folder's count depends on whether hidden items show.
     let shown = if e.kind == EntryKind::Folder { u64::from(tab.show_hidden) + 2 * u64::from(tab.show_system) } else { 0 };
@@ -210,10 +210,10 @@ pub struct Info {
 
 /// A file's kind in a word: its extension in capitals (PNG, MP4…), or its type name when it has none.
 fn kind_text(e: &Entry) -> String {
-    if !e.ext.is_empty() && e.ext.chars().count() <= 16 && !e.ext.chars().any(char::is_whitespace) {
-        e.ext.to_uppercase()
+    if !e.ext().is_empty() && e.ext().chars().count() <= 16 && !e.ext().chars().any(char::is_whitespace) {
+        e.ext().to_uppercase()
     } else {
-        e.type_name.to_string()
+        e.type_name().to_string()
     }
 }
 
@@ -266,11 +266,11 @@ pub fn info(sel: &Sel, facts: Option<&Facts>, app: &AppState) -> Info {
             out.name = e.name.to_string();
             match e.kind {
                 EntryKind::Drive => {
-                    out.chips.push(e.type_name.to_string());
+                    out.chips.push(e.type_name().to_string());
                     if e.size > 0 {
-                        out.chips.push(format!("{} free", folder::format_size(e.free)));
+                        out.chips.push(format!("{} free", folder::format_size(e.free())));
                         out.rows.push(Row { label: "Capacity", value: folder::format_size(e.size), path: false });
-                        out.bar = Some((1.0 - e.free as f64 / e.size as f64).clamp(0.0, 1.0) as f32);
+                        out.bar = Some((1.0 - e.free() as f64 / e.size as f64).clamp(0.0, 1.0) as f32);
                     }
                     return out;
                 }
@@ -1388,7 +1388,7 @@ impl DetailsPanel {
                     draw_lines(r, theme, area, text);
                     return;
                 }
-                if one.is_file() && peek::is_text_file(&one.entry.ext) && facts.is_none() {
+                if one.is_file() && peek::is_text_file(one.entry.ext()) && facts.is_none() {
                     return; // its lines are on their way
                 }
                 let pic = thumbs::request_versioned(&one.shell_path, one.version, px);
@@ -1595,10 +1595,8 @@ mod tests {
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: "jpg".into(),
-            type_name: std::sync::Arc::from("JPEG Image"),
-            target: None,
-            free: 0,
+            about: folder::FileType::new("jpg", std::sync::Arc::from("JPEG Image")),
+            rare: None,
         };
         let one = One { entry: e, index: 0, path: "C:\\pics\\photo.jpg".into(), shell_path: "C:\\pics\\photo.jpg".into(), copy: "C:\\pics\\photo.jpg".into(), location: None, deleted: false, key: "k".into(), version: 0 };
         let facts = Facts { dims: Some((4000, 3000)), duration: None, ..Facts::default() };
@@ -1678,10 +1676,8 @@ mod tests {
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: "txt".into(),
-            type_name: std::sync::Arc::from("Text Document"),
-            target: None,
-            free: 0,
+            about: folder::FileType::new("txt", std::sync::Arc::from("Text Document")),
+            rare: None,
         };
         One { entry, index: 0, path: "C:\\abc.txt".into(), shell_path: "C:\\abc.txt".into(), copy: "C:\\abc.txt".into(), location: None, deleted: false, key: "k".into(), version: 0 }
     }

@@ -94,7 +94,7 @@ pub fn read() -> Folder {
     // Then the pinned folders (not a standard one twice). A network folder isn't asked for (it
     // could take long): it shows as it's written.
     for p in &pinned {
-        if f.entries.iter().any(|e| e.target.as_deref().is_some_and(|t| same_path(t, p))) {
+        if f.entries.iter().any(|e| e.target().is_some_and(|t| same_path(t, p))) {
             continue;
         }
         if let Some(e) = if is_network(p) { Some(unchecked_entry(p, Some(true))) } else { item_entry(p, &mut types, Some(true)) } {
@@ -104,7 +104,7 @@ pub fn read() -> Folder {
     parts.recent = f.entries.len();
     let listing = folder::read(&dir);
     // The shortcuts, newest first.
-    let mut links: Vec<&Entry> = listing.entries.iter().filter(|e| e.kind == EntryKind::File && e.ext.eq_ignore_ascii_case("lnk")).collect();
+    let mut links: Vec<&Entry> = listing.entries.iter().filter(|e| e.kind == EntryKind::File && e.ext().eq_ignore_ascii_case("lnk")).collect();
     links.sort_by_key(|e| std::cmp::Reverse(e.modified));
     let _com = ComGuard::init();
     let mut seen = std::collections::HashSet::new();
@@ -142,7 +142,7 @@ pub fn read() -> Folder {
 /// or a folder was only guessed from its name (see `read`), so opening it lets the folder read
 /// find out (app.rs, `open_entry`).
 pub fn guessed(f: &Folder, index: usize) -> bool {
-    f.home.as_ref().is_some_and(|p| index >= p.favorites) && f.entries.get(index).and_then(|e| e.target.as_deref()).is_some_and(is_network)
+    f.home.as_ref().is_some_and(|p| index >= p.favorites) && f.entries.get(index).and_then(|e| e.target()).is_some_and(is_network)
 }
 
 /// A path on another computer (\\server\share..., or a network drive such as Z:\): not looked at
@@ -170,10 +170,8 @@ pub(crate) fn unchecked_entry(path: &str, folder: Option<bool>) -> Entry {
         modified: 0,
         created: 0,
         attributes: 0,
-        ext: ext.into(),
-        type_name: Arc::from(if kind == EntryKind::Folder { "File folder" } else { "File" }),
-        target: Some(path.to_string()),
-        free: 0,
+        about: folder::FileType::new(ext, Arc::from(if kind == EntryKind::Folder { "File folder" } else { "File" })),
+        rare: folder::Rare::at(path.to_string()),
     }
 }
 
@@ -233,7 +231,7 @@ pub(crate) fn item_entry(path: &str, types: &mut folder::Types, folder: Option<b
     if folder.is_some_and(|f| (e.kind == EntryKind::Folder) != f) {
         return None;
     }
-    e.target = Some(path.to_string());
+    e.set_target(path.to_string());
     Some(e)
 }
 
@@ -279,7 +277,7 @@ mod tests {
         std::env::remove_var("GLINT_TEST_RECENT");
         let names: Vec<&str> = f.entries.iter().map(|e| &*e.name).collect();
         assert_eq!(names, ["new.txt", "old.txt"]);
-        assert!(f.entries[0].target.as_deref().is_some_and(|t| t.ends_with("files\\new.txt")));
+        assert!(f.entries[0].target().is_some_and(|t| t.ends_with("files\\new.txt")));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

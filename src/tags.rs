@@ -461,7 +461,7 @@ impl Lookup<'_> {
             return None;
         }
         self.buf.clear();
-        match &e.target {
+        match e.target() {
             // Search results, items of folders open in the tree, Home's: by their own path.
             Some(t) => self.buf.push_str(&key(t)),
             None => {
@@ -1092,10 +1092,8 @@ mod tests {
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: String::new().into(),
-            type_name: Arc::from(""),
-            target: target.map(str::to_string),
-            free: 0,
+            about: crate::folder::FileType::new(String::new(), Arc::from("")),
+            rare: crate::folder::Rare::new(target.map(str::to_string), 0),
         };
         let mut docs = t.lookup("C:\\DOCS");
         assert_eq!(docs.of(&entry("Report.pdf", None)), Some(Tag::Green));
@@ -1377,10 +1375,8 @@ mod tests {
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: String::new().into(),
-            type_name: Arc::from(""),
-            target: None,
-            free: 0,
+            about: crate::folder::FileType::new(String::new(), Arc::from("")),
+            rare: None,
         };
         assert_eq!((0..5_000).filter(|i| look.of(&entry(format!("{i}.TXT"))).is_some()).count(), 5_000);
         assert_eq!(look.of(&entry("5000.txt".into())), None);

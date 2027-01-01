@@ -995,7 +995,7 @@ fn children(items: &[Item], inner: &str) -> Result<Vec<Entry>, String> {
 fn entry(name: &str, is_dir: bool, size: u64, modified: u64, types: &mut folder::Types) -> Entry {
     let name: Arc<str> = name.into();
     let lower = folder::lower_of(&name);
-    let (ext, type_name) = types.of(&lower, is_dir);
+    let about = types.of(&lower, is_dir);
     Entry {
         name,
         lower,
@@ -1004,10 +1004,8 @@ fn entry(name: &str, is_dir: bool, size: u64, modified: u64, types: &mut folder:
         modified,
         created: 0,
         attributes: if is_dir { ATTR_DIRECTORY } else { 0 },
-        ext,
-        type_name,
-        target: None,
-        free: 0,
+        about,
+        rare: None,
     }
 }
 

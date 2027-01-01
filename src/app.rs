@@ -1517,7 +1517,7 @@ impl AppState {
         let mut known = false;
         let base = t.folder.path.clone();
         for (i, e) in t.folder.entries.iter_mut().enumerate() {
-            if e.kind != folder::EntryKind::Folder || e.target.is_some() {
+            if e.kind != folder::EntryKind::Folder || e.target().is_some() {
                 continue;
             }
             let path = e.path_in(&base);
@@ -2718,7 +2718,7 @@ impl AppState {
         let mut seen = std::collections::HashSet::new();
         for row in 0..t.view.len() {
             let Some(i) = t.index_at(row) else { continue };
-            if !seen.insert(t.folder.entries[i].free) {
+            if !seen.insert(t.folder.entries[i].free()) {
                 t.selected[i] = true;
                 t.focus.get_or_insert(i);
             }
@@ -2955,7 +2955,7 @@ fn take_results(t: &mut Tab, batch: search::Batch) {
     // Run again after a file job (`refresh_search`): the results on screen are updated in place,
     // and nothing else moves.
     if let Some(seen) = s.refresh.as_mut() {
-        seen.extend(batch.entries.iter().chain(&batch.changed).filter_map(|e| e.target.clone()));
+        seen.extend(batch.entries.iter().chain(&batch.changed).filter_map(|e| e.target().map(str::to_string)));
         (s.done, s.capped) = (batch.done, batch.capped);
         let mut found = batch.changed;
         found.extend(batch.entries);
@@ -2967,7 +2967,7 @@ fn take_results(t: &mut Tab, batch: search::Batch) {
         if batch.done {
             let seen = t.search.as_mut().and_then(|s| s.refresh.take()).unwrap_or_default();
             let kept = |i: usize| batch.capped && t.selected.get(i).copied().unwrap_or(false);
-            let gone: Vec<String> = t.folder.entries.iter().enumerate().filter(|&(i, _)| !kept(i)).filter_map(|(_, e)| e.target.clone()).filter(|p| !seen.contains(p)).collect();
+            let gone: Vec<String> = t.folder.entries.iter().enumerate().filter(|&(i, _)| !kept(i)).filter_map(|(_, e)| e.target().map(str::to_string)).filter(|p| !seen.contains(p)).collect();
             update_results(t, Vec::new(), &gone);
         }
         t.rebuild_view();
@@ -3024,17 +3024,17 @@ fn take_results(t: &mut Tab, batch: search::Batch) {
 /// (`gone`, found on a background thread: app/files.rs) leave the list, and so does a set that has
 /// only one file left.
 fn prune_duplicates(t: &mut Tab, gone: &std::collections::HashSet<String>) {
-    let keep: Vec<bool> = t.folder.entries.iter().map(|e| e.target.as_ref().is_some_and(|p| !gone.contains(p))).collect();
+    let keep: Vec<bool> = t.folder.entries.iter().map(|e| e.target().is_some_and(|p| !gone.contains(p))).collect();
     let mut count: HashMap<u64, usize> = HashMap::new();
     for (e, &k) in t.folder.entries.iter().zip(&keep) {
         if k {
-            *count.entry(e.free).or_default() += 1;
+            *count.entry(e.free()).or_default() += 1;
         }
     }
     let old = std::mem::take(&mut t.folder.entries);
     let selected = std::mem::take(&mut t.selected);
     for ((e, k), s) in old.into_iter().zip(keep).zip(selected) {
-        if k && count.get(&e.free).copied().unwrap_or(0) > 1 {
+        if k && count.get(&e.free()).copied().unwrap_or(0) > 1 {
             t.folder.entries.push(e);
             t.selected.push(s);
         }
@@ -3050,8 +3050,8 @@ fn prune_duplicates(t: &mut Tab, gone: &std::collections::HashSet<String>) {
 /// results with the same path (new ones go at the end), and the results at the paths in `gone`
 /// leave the list. The selection and the cursor stay on the same items.
 fn update_results(t: &mut Tab, changed: Vec<Entry>, gone: &[String]) {
-    let at: HashMap<&str, usize> = t.folder.entries.iter().enumerate().filter_map(|(i, e)| Some((e.target.as_deref()?, i))).collect();
-    let spots: Vec<Option<usize>> = changed.iter().map(|e| e.target.as_deref().and_then(|p| at.get(p).copied())).collect();
+    let at: HashMap<&str, usize> = t.folder.entries.iter().enumerate().filter_map(|(i, e)| Some((e.target()?, i))).collect();
+    let spots: Vec<Option<usize>> = changed.iter().map(|e| e.target().and_then(|p| at.get(p).copied())).collect();
     drop(at);
     for (e, spot) in changed.into_iter().zip(spots) {
         match spot {
@@ -3066,7 +3066,7 @@ fn update_results(t: &mut Tab, changed: Vec<Entry>, gone: &[String]) {
         return;
     }
     let gone: std::collections::HashSet<&str> = gone.iter().map(String::as_str).collect();
-    let keep: Vec<bool> = t.folder.entries.iter().map(|e| !e.target.as_deref().is_some_and(|p| gone.contains(p))).collect();
+    let keep: Vec<bool> = t.folder.entries.iter().map(|e| !e.target().is_some_and(|p| gone.contains(p))).collect();
     // Where each item that stays will be.
     let mut moved = Vec::with_capacity(keep.len());
     let mut n = 0;
@@ -3147,7 +3147,7 @@ pub(crate) fn apply_listing(t: &mut Tab, folder: Folder) {
         index.reserve(t.folder.entries.len());
         for (i, e) in t.folder.entries.iter().enumerate() {
             index.entry(e.lower.to_string()).or_insert(i);
-            if let Some(target) = &e.target {
+            if let Some(target) = e.target() {
                 index.entry(target.to_lowercase()).or_insert(i);
             }
         }
@@ -3204,7 +3204,7 @@ fn merge_listing(t: &mut Tab, folder: Folder, renamed: &[(String, String)], row_
     }
     // What to find again: drives by their root ("e:\" keeps its place when the stick's label
     // changes), everything else by its name.
-    let key = |e: &Entry| e.target.as_deref().map_or_else(|| e.lower.to_string(), str::to_lowercase);
+    let key = |e: &Entry| e.target().map_or_else(|| e.lower.to_string(), str::to_lowercase);
     let key_of = |i: usize| t.folder.entries.get(i).map(key);
     let selected: Vec<String> = t.selected_entries().into_iter().filter_map(key_of).collect();
     let focus = t.focus.and_then(key_of);
@@ -3259,7 +3259,7 @@ fn same_listing(a: &Folder, b: &Folder) -> bool {
 /// Whether two reads found an item the same.
 fn same_entry(x: &Entry, y: &Entry) -> bool {
     // (A folder's size is Glint's own sum, not something the read finds: foldersize.rs.)
-    x.name == y.name && x.kind == y.kind && (x.size == y.size || x.kind == folder::EntryKind::Folder) && x.modified == y.modified && x.attributes == y.attributes && x.free == y.free && x.target == y.target
+    x.name == y.name && x.kind == y.kind && (x.size == y.size || x.kind == folder::EntryKind::Folder) && x.modified == y.modified && x.attributes == y.attributes && x.free() == y.free() && x.target() == y.target()
 }
 
 /// `path` after the folder `from` became `to`: itself, or anything inside it. None if it isn't
@@ -3477,10 +3477,8 @@ mod tests {
             modified: 0,
             created: 0,
             attributes: 0,
-            ext: folder::extension(name).into(),
-            type_name: Arc::from("File"),
-            target: None,
-            free: 0,
+            about: folder::FileType::new(folder::extension(name), Arc::from("File")),
+            rare: None,
         }
     }
 
@@ -3514,7 +3512,7 @@ mod tests {
         if let Some(s) = t.search.as_mut() {
             s.done = false;
         }
-        let gone: Vec<String> = t.folder.entries.iter().step_by(5).filter_map(|e| e.target.clone()).collect();
+        let gone: Vec<String> = t.folder.entries.iter().step_by(5).filter_map(|e| e.target().map(str::to_string)).collect();
         let grown = Entry { size: 99, ..entry(1) };
         take_results(&mut t, search::Batch { entries: (1_800..1_900).map(entry).collect(), changed: vec![grown], gone, ..Default::default() });
         let quick = t.view.clone();
@@ -3553,7 +3551,7 @@ mod tests {
     #[test]
     fn a_tags_page_sorts_by_location() {
         let mut t = Tab::new(1, "glint:tag:red".into());
-        let entries = ["D:\\b\\1.txt", "C:\\z\\2.txt", "C:\\a\\3.txt"].iter().map(|p| Entry { target: Some(p.to_string()), ..file(folder::file_name(p)) }).collect::<Vec<_>>();
+        let entries = ["D:\\b\\1.txt", "C:\\z\\2.txt", "C:\\a\\3.txt"].iter().map(|p| Entry { rare: folder::Rare::at(p.to_string()), ..file(folder::file_name(p)) }).collect::<Vec<_>>();
         apply_listing(&mut t, Folder { path: "glint:tag:red".into(), entries, ..Default::default() });
         t.set_sort(SortKey::Folder, false);
         let names = |t: &Tab| t.view.iter().map(|&i| t.folder.entries[i as usize].name.to_string()).collect::<Vec<_>>();
@@ -4042,7 +4040,7 @@ mod tests {
     }
 
     fn result(path: &str) -> Entry {
-        Entry { target: Some(path.to_string()), ..file(folder::file_name(path)) }
+        Entry { rare: folder::Rare::at(path.to_string()), ..file(folder::file_name(path)) }
     }
 
     fn selected_paths(t: &Tab) -> Vec<String> {
@@ -4166,7 +4164,7 @@ mod tests {
         t.focus = t.index_at(1);
         take_results(&mut t, batch(&["C:\\x\\b.txt", "C:\\x\\c.txt"], false));
         assert_eq!((t.focus_row(), t.selected_entries().len()), (Some(1), 0));
-        let row_b = (0..t.view.len()).find(|&r| t.entry_at(r).is_some_and(|e| e.target.as_deref() == Some("C:\\x\\b.txt"))).unwrap();
+        let row_b = (0..t.view.len()).find(|&r| t.entry_at(r).is_some_and(|e| e.target() == Some("C:\\x\\b.txt"))).unwrap();
         t.select_only_row(row_b);
         take_results(&mut t, batch(&[], true));
         assert_eq!(selected_paths(&t), vec!["C:\\x\\b.txt"]);
@@ -4946,7 +4944,7 @@ mod tests {
     #[test]
     fn a_name_with_a_bar_is_selected_after_loading() {
         let mut app = AppState::for_tests(Settings::default());
-        let entry = |n: &str| folder::Entry { name: n.into(), lower: n.to_lowercase().into(), kind: folder::EntryKind::File, size: 1, modified: 0, created: 0, attributes: 0, ext: folder::extension(n).into(), type_name: std::sync::Arc::from("File"), target: None, free: 0 };
+        let entry = |n: &str| folder::Entry { name: n.into(), lower: n.to_lowercase().into(), kind: folder::EntryKind::File, size: 1, modified: 0, created: 0, attributes: 0, about: folder::FileType::new(folder::extension(n), std::sync::Arc::from("File")), rare: None };
         let t = &mut app.tabs[0];
         t.select_after_load = Some("a|b.txt".into());
         apply_listing(t, Folder { path: "C:\\in.zip".into(), entries: vec![entry("a"), entry("a|b.txt"), entry("b.txt")], ..Default::default() });
@@ -4974,7 +4972,7 @@ mod tests {
     #[test]
     fn several_files_to_select_after_loading_are_all_selected() {
         let mut app = AppState::for_tests(Settings::default());
-        let entry = |n: &str| folder::Entry { name: n.into(), lower: n.to_lowercase().into(), kind: folder::EntryKind::File, size: 1, modified: 0, created: 0, attributes: 0, ext: folder::extension(n).into(), type_name: std::sync::Arc::from("File"), target: None, free: 0 };
+        let entry = |n: &str| folder::Entry { name: n.into(), lower: n.to_lowercase().into(), kind: folder::EntryKind::File, size: 1, modified: 0, created: 0, attributes: 0, about: folder::FileType::new(folder::extension(n), std::sync::Arc::from("File")), rare: None };
         let t = &mut app.tabs[0];
         t.select_after_load = Some(format!("two.txt{}three.txt", crate::life::SELECT_SEP));
         apply_listing(t, Folder { path: "C:\\multi".into(), entries: vec![entry("one.txt"), entry("three.txt"), entry("two.txt")], ..Default::default() });

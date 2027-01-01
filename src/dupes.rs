@@ -158,7 +158,7 @@ pub fn find(root: &str, show_hidden: bool, show_system: bool, cancel: &AtomicBoo
                 if entries.len() < 2 {
                     continue;
                 }
-                entries.sort_by_cached_key(|e| e.target.as_deref().unwrap_or_default().to_lowercase());
+                entries.sort_by_cached_key(|e| e.target().unwrap_or_default().to_lowercase());
                 summary.groups += 1;
                 summary.files += entries.len();
                 summary.wasted_bytes += size * (entries.len() as u64 - 1);
@@ -456,7 +456,7 @@ fn entry_at(path: &str, types: &mut folder::Types) -> Option<Entry> {
         let _ = FindClose(handle);
     }
     let mut e = folder::entry_from(&data, types)?;
-    e.target = Some(path.to_string());
+    e.set_target(path.to_string());
     Some(e)
 }
 
@@ -494,7 +494,7 @@ mod tests {
         let never = AtomicBool::new(false);
         let mut found = Vec::new();
         let summary = find(root, false, false, &never, &mut |g| {
-            found.push(g.iter().map(|e| e.target.clone().unwrap()[root.len()..].to_string()).collect());
+            found.push(g.iter().map(|e| e.target().map(str::to_string).unwrap()[root.len()..].to_string()).collect());
             true
         })
         .expect("not cancelled");

@@ -371,7 +371,7 @@ impl AppState {
         let t = self.tab();
         // Faded by name in their folder - not search results or a tag's page, whose names can repeat
         // across the folders they come from, nor items of folders open in the tree view (app/tree.rs).
-        let own = t.selected_entries().iter().all(|&i| !t.tree.is_open() || t.folder.entries[i].target.is_none());
+        let own = t.selected_entries().iter().all(|&i| !t.tree.is_open() || t.folder.entries[i].target().is_none());
         self.cut = (cut && !t.is_searching() && own && t.folder.home.is_none() && !is_tag_page(&t.folder.path)).then(|| CutMark {
             seq,
             folder: t.folder.path.clone(),
@@ -544,10 +544,10 @@ impl AppState {
         let row = (last + 1..t.view.len()).find(|&r| !picked(r)).or(first.checked_sub(1))?;
         // (A tag's page: by its full path, as names can repeat there. See `plan_selection`.)
         if is_tag_page(&t.path) {
-            return t.entry_at(row).and_then(|e| e.target.clone());
+            return t.entry_at(row).and_then(|e| e.target().map(str::to_string));
         }
         // (Selected again by name in the folder: not an item of a folder open in the tree view.)
-        t.entry_at(row).filter(|e| !(t.tree.is_open() && e.target.is_some())).map(|e| e.name.to_string())
+        t.entry_at(row).filter(|e| !(t.tree.is_open() && e.target().is_some())).map(|e| e.name.to_string())
     }
 
     /// Ctrl+Shift+N (`folder`) and New text file: made here, then selected with its name box open.
@@ -841,7 +841,7 @@ impl AppState {
             }
             // (Also when it changed a folder open in the tab's tree view: it's read again with it. And
             // Home, when it changed a folder that holds something Home lists.)
-            let in_home = |f: &String| t.folder.home.is_some() && t.folder.entries.iter().any(|e| e.target.as_deref().and_then(parent).is_some_and(|d| same_path(&d, f)));
+            let in_home = |f: &String| t.folder.home.is_some() && t.folder.entries.iter().any(|e| e.target().and_then(parent).is_some_and(|d| same_path(&d, f)));
             // (And a tab inside an archive that changed.)
             let in_archive = |f: &String| crate::archive::is_archive_name(f) && fileops::is_same_or_inside(&t.path, f);
             // (And a tag's page: its items are from anywhere, and one that isn't on it now may be back.)
@@ -885,7 +885,7 @@ impl AppState {
     /// background thread: a list of thousands, on a network drive, would hold the window up.
     fn check_duplicates(&mut self, tab_id: u64) {
         let Some(t) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
-        let files: Vec<String> = t.folder.entries.iter().filter_map(|e| e.target.clone()).collect();
+        let files: Vec<String> = t.folder.entries.iter().filter_map(|e| e.target().map(str::to_string)).collect();
         let (tx, hwnd) = (self.tx.clone(), self.hwnd.clone());
         crate::shell::background("check duplicates", move || {
             let gone = files.into_iter().filter(|p| !fileops::exists(p)).collect();
@@ -1073,7 +1073,7 @@ fn plan_selection(t: &mut Tab, after: &AfterJob, outcome: &Outcome) {
         t.select_after_load = match (&after.renamed_from, &outcome.created) {
             (Some(from), Some((dir, names))) => {
                 let was = join(dir, from);
-                let chosen = t.selected_entries().iter().any(|&i| t.folder.entries[i].target.as_deref().is_some_and(|p| same_path(p, &was)));
+                let chosen = t.selected_entries().iter().any(|&i| t.folder.entries[i].target().is_some_and(|p| same_path(p, &was)));
                 names.first().filter(|_| chosen).map(|n| join(dir, n))
             }
             _ => after.select_next.clone().filter(|_| outcome.ok),
@@ -1137,7 +1137,7 @@ pub(super) fn rename_appeared(t: &mut Tab) {
         return; // too late, or the tab went elsewhere
     }
     // (The folder's own items only: not those of folders open in the tree view.)
-    let own = |i: usize| !t.tree.is_open() || t.folder.entries[i].target.is_none();
+    let own = |i: usize| !t.tree.is_open() || t.folder.entries[i].target().is_none();
     let added: Vec<usize> = (0..t.folder.entries.len()).filter(|&i| own(i) && !a.before.contains(&*t.folder.entries[i].lower)).collect();
     match added.as_slice() {
         [] => t.appear = Some(a), // not there yet
@@ -1168,10 +1168,10 @@ pub(super) fn select_pending(t: &mut Tab) {
     // a name with them.)
     let mine = |i: usize| {
         let e = &t.folder.entries[i];
-        match (in_tree, &e.target) {
+        match (in_tree, e.target()) {
             (true, Some(full)) => wanted.contains(&full.to_lowercase()),
             (true, None) => false,
-            (false, _) => (!t.tree.is_open() || e.target.is_none()) && wanted.contains(&*e.lower),
+            (false, _) => (!t.tree.is_open() || e.target().is_none()) && wanted.contains(&*e.lower),
         }
     };
     let found: Vec<usize> = (0..t.folder.entries.len()).filter(|&i| mine(i) && t.row_of(i).is_some()).collect();
@@ -1208,10 +1208,8 @@ mod tests {
             modified: 0,
             created: 0,
             attributes,
-            ext: extension(name).into(),
-            type_name: Arc::from("File"),
-            target: None,
-            free: 0,
+            about: crate::folder::FileType::new(extension(name), Arc::from("File")),
+            rare: None,
         }
     }
 
@@ -1270,7 +1268,7 @@ mod tests {
     #[test]
     fn a_menu_pick_on_search_results_acts_on_the_very_file() {
         // Two search results with the same name, in different folders; the second was right-clicked.
-        let result = |path: &str| Entry { target: Some(path.to_string()), ..entry(file_name(path), 0x20) };
+        let result = |path: &str| Entry { rare: crate::folder::Rare::at(path.to_string()), ..entry(file_name(path), 0x20) };
         let mut t = Tab::new(1, "C:\\x".into());
         t.folder = Folder { path: "C:\\x".into(), entries: vec![result("C:\\x\\a\\notes.txt"), result("C:\\x\\b\\notes.txt")], ..Default::default() };
         t.search = Some(crate::search::test_search("C:\\x"));
@@ -1412,7 +1410,7 @@ mod tests {
         let mut l = listing(&["a.txt", "a.txt", "b.txt"]);
         l.path = "glint:tag:red".into();
         for (e, dir) in l.entries.iter_mut().zip(["C:\\x", "D:\\y", "C:\\x"]) {
-            e.target = Some(join(dir, &e.name));
+            e.set_target(join(dir, &e.name));
             e.attributes = 0x20;
         }
         a.tabs[0].path = l.path.clone();
@@ -1572,7 +1570,7 @@ mod tests {
     }
 
     fn result_paths(a: &AppState) -> Vec<String> {
-        let mut p: Vec<String> = a.tab().folder.entries.iter().filter_map(|e| e.target.clone()).collect();
+        let mut p: Vec<String> = a.tab().folder.entries.iter().filter_map(|e| e.target().map(str::to_string)).collect();
         p.sort();
         p
     }
@@ -1598,7 +1596,7 @@ mod tests {
         a.set_filter("report".into());
         wait_until(&mut a, "the search", |a| a.tab().search.as_ref().is_some_and(|s| s.done) && a.tab().folder.entries.len() == 3);
         let generation = a.tab().search.as_ref().unwrap().generation;
-        let row = (0..a.tab().view.len()).find(|&r| a.tab().entry_at(r).is_some_and(|e| e.target.as_deref() == Some(c_path.as_str()))).unwrap();
+        let row = (0..a.tab().view.len()).find(|&r| a.tab().entry_at(r).is_some_and(|e| e.target() == Some(c_path.as_str()))).unwrap();
         a.tab_mut().select_only_row(row);
         a.tab_mut().scroll = 7.0;
         // Del on it (the job itself is stood in for).

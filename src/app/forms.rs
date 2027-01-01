@@ -562,7 +562,7 @@ mod tests {
         let entry = |n: &&str| {
             let name = n.trim_end_matches('\\');
             let kind = if n.ends_with('\\') { EntryKind::Folder } else { EntryKind::File };
-            Entry { name: name.into(), lower: name.to_lowercase().into(), kind, size: 1, modified: 0, created: 0, attributes: 0x20, ext: extension(name).into(), type_name: "File".into(), target: None, free: 0 }
+            Entry { name: name.into(), lower: name.to_lowercase().into(), kind, size: 1, modified: 0, created: 0, attributes: 0x20, about: crate::folder::FileType::new(extension(name), "File".into()), rare: None }
         };
         let mut a = AppState::for_tests(crate::settings::Settings::default());
         a.tabs[0].path = "C:\\x".into();

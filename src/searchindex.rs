@@ -140,7 +140,7 @@ pub fn answer(place: &Place, filter: &NameFilter, show_hidden: bool, show_system
             }
             let Some(mut e) = entry_of(it, &mut types) else { continue };
             if filter.fits(&e) {
-                e.target = Some(folder::join(dir, &it.name));
+                e.set_target(folder::join(dir, &it.name));
                 found.push(e);
             }
         }
@@ -751,7 +751,7 @@ mod tests {
         ];
         write_now(&s.place, blocks, true);
         let names = |text: &str, hidden: bool, system: bool| {
-            let mut v: Vec<String> = answer(&s.place, &NameFilter::new(text), hidden, system, &AtomicBool::new(false), 100).unwrap().into_iter().map(|e| e.target.unwrap()).collect();
+            let mut v: Vec<String> = answer(&s.place, &NameFilter::new(text), hidden, system, &AtomicBool::new(false), 100).unwrap().into_iter().map(|e| e.target().unwrap().to_string()).collect();
             v.sort();
             v
         };

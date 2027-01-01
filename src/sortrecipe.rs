@@ -2051,7 +2051,7 @@ impl Recipe {
         let mut types = TypeKeys::new();
         if by_type {
             for &i in view.iter() {
-                let t = &entries[i as usize].type_name;
+                let t = entries[i as usize].type_name();
                 types.entry(Arc::as_ptr(t) as *const u8).or_insert_with(|| t.to_lowercase());
             }
         }
@@ -2771,12 +2771,12 @@ fn takes(g: &Group, e: &Entry, clock: &Clock) -> bool {
         Takes::NameEnds(t) => {
             // (Cut at the name's own last dot: the extension is kept in lower case, which can be
             // longer or shorter than in the name.)
-            let stem = if dir || e.ext.is_empty() { &*e.name } else { e.name.rfind('.').map_or(&*e.name, |i| &e.name[..i]) };
+            let stem = if dir || e.ext().is_empty() { &*e.name } else { e.name.rfind('.').map_or(&*e.name, |i| &e.name[..i]) };
             plain(stem).ends_with(t.as_str())
         }
         Takes::NameHas(t) => plain(&e.name).contains(t.as_str()),
-        Takes::Kind(list) => !dir && list.contains(&&*e.ext),
-        Takes::Ext(x) => !dir && *e.ext == **x,
+        Takes::Kind(list) => !dir && list.contains(&e.ext()),
+        Takes::Ext(x) => !dir && *e.ext() == **x,
     }
 }
 
@@ -2813,12 +2813,12 @@ fn compare(o: &Order, (x, a): (u32, &Entry), (y, b): (u32, &Entry), clock: &Cloc
         Key::Created => clock.round(a.created, o.grain).cmp(&clock.round(b.created, o.grain)),
         Key::Size => a.size.cmp(&b.size),
         // (One Arc: the same text.)
-        Key::Type if Arc::ptr_eq(&a.type_name, &b.type_name) => Ordering::Equal,
+        Key::Type if Arc::ptr_eq(a.type_name(), b.type_name()) => Ordering::Equal,
         Key::Type => {
-            let lower = |e: &Entry| types.get(&(Arc::as_ptr(&e.type_name) as *const u8)).map_or_else(|| std::borrow::Cow::Owned(e.type_name.to_lowercase()), |s| std::borrow::Cow::Borrowed(s.as_str()));
+            let lower = |e: &Entry| types.get(&(Arc::as_ptr(e.type_name()) as *const u8)).map_or_else(|| std::borrow::Cow::Owned(e.type_name().to_lowercase()), |s| std::borrow::Cow::Borrowed(s.as_str()));
             lower(a).cmp(&lower(b))
         }
-        Key::Extension => a.ext.cmp(&b.ext),
+        Key::Extension => a.ext().cmp(b.ext()),
         Key::Name => names.cmp(x, y),
     };
     if o.descending {
@@ -2912,10 +2912,8 @@ mod tests {
             modified,
             created: modified,
             attributes: 0,
-            type_name: Arc::from(name.to_string()),
-            ext: ext.into(),
-            target: None,
-            free: 0,
+            about: folder::FileType::new(ext, Arc::from(name.to_string())),
+            rare: None,
         }
     }
 
@@ -3017,7 +3015,7 @@ mod tests {
         let types = ["Text Document", "text document", "PNG File", "ΣΟΦΟΣ File", "σοφος file", "Ünïcode 😀", "a", "", "Text Document "];
         for i in 0..60 {
             let mut e = f(&format!("f{} {}.x", i % 7, i), NOW - (i as u64 % 5) * D, i as u64 % 3);
-            e.type_name = if i % 4 == 0 { shared.clone() } else { Arc::from(types[i % types.len()]) };
+            e.about = folder::FileType::new("x", if i % 4 == 0 { shared.clone() } else { Arc::from(types[i % types.len()]) });
             entries.push(e);
         }
         entries.push(d("Folder", NOW));
@@ -3036,7 +3034,7 @@ mod tests {
                 let ((pa, ga), (pb, _)) = (key(x), key(y));
                 let old = |o: &Order| {
                     let c = match o.key {
-                        Key::Type => a.type_name.to_lowercase().cmp(&b.type_name.to_lowercase()),
+                        Key::Type => a.type_name().to_lowercase().cmp(&b.type_name().to_lowercase()),
                         Key::Name => folder::natural_cmp(&a.lower, &b.lower),
                         _ => compare(o, (x, a), (y, b), &clock(), &TypeKeys::new(), &names),
                     };
