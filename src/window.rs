@@ -808,7 +808,7 @@ fn run_deferred(hwnd: HWND, ptr: *mut Window) {
                     let scale = unsafe { (*ptr).scale() };
                     let picked = if part == Part::Files || (part == Part::Toolbar && toolbar::drawn_menu(menu.tag)) {
                         // SAFETY: as above, a short borrow to read the skin.
-                        let look = unsafe { crate::kit::droplist::DropLook::of(&(*ptr).app.theme) };
+                        let look = unsafe { crate::kit::droplist::DropLook::menu(&(*ptr).app.theme) };
                         drawn_menu(hwnd, &menu, scale, look)
                     } else {
                         show_menu(hwnd, &menu, scale)
@@ -1801,6 +1801,11 @@ impl Window {
         // Settings' tab counts among the tabs, as the last one.
         let settings_at = if self.app.settings_tab { self.app.tabs.len() } else { usize::MAX };
         let cmd = match cmd {
+            Command::CommandBox => {
+                self.palette.open(self.hwnd, &self.app);
+                self.invalidate();
+                return;
+            }
             Command::NextTab => Command::SwitchTab(self.app.tab_beside(true)),
             Command::PrevTab => Command::SwitchTab(self.app.tab_beside(false)),
             other => other,
@@ -2663,7 +2668,7 @@ impl Window {
                 form.paint(renderer, &app.theme, *hwnd, ctx.scale, f, &preview, area);
             } else {
                 // The command box: at the top of the files (both halves in split view).
-                palette.paint(renderer, &app.theme, ctx.scale, *split_area);
+                palette.paint(renderer, &app.theme, ctx.scale, client.0, *split_area);
                 ring.paint(renderer, &app.theme);
             }
             if b > 0.0 {

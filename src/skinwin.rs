@@ -3321,7 +3321,7 @@ impl SkinWindow {
             let rect = self.nav_rect(page);
             let selected = self.pop_page == page;
             let look = Look { hover: self.hover == Some(Hot::Nav(page)), focused: self.cues && self.focus == Spot::Nav(page), ..Look::enabled() };
-            kit::nav_item_inset(&mut self.renderer, theme, rect, name, selected, look, 38.0);
+            kit::nav_item(&mut self.renderer, theme, rect, name, selected, look, 38.0);
             let ink = match () {
                 _ if selected && panels => theme.sidebar_selection_text,
                 _ if selected => theme.selection_text,
@@ -3551,7 +3551,7 @@ impl SkinWindow {
                 }
                 continue;
             }
-            kit::nav_item_inset(&mut self.renderer, theme, rect, &name, selected, look, m.item_x);
+            kit::nav_item(&mut self.renderer, theme, rect, &name, selected, look, m.item_x);
         }
         self.renderer.pop_clip();
         let hover = matches!(self.hover, Some(Hot::ListThumb)) || matches!(self.drag, Some((Hot::ListThumb, _)));

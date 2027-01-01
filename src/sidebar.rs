@@ -1200,7 +1200,7 @@ impl Sidebar {
             .iter()
             .enumerate()
             .filter(|(_, (id, _, _))| id != BIN_ID && app.is_place_hidden(id))
-            .map(|(k, (_, name, _))| MenuItem::new(PICK_SHOW_PLACE + k as u32, name))
+            .map(|(k, (_, name, _))| MenuItem::new(PICK_SHOW_PLACE + k as u32, name).icon(crate::menu::menuicons::MenuIcon::Folder))
             .collect();
         let mut items = Vec::new();
         if !hidden.is_empty() {
@@ -1746,6 +1746,7 @@ impl Component for Sidebar {
                 items.push(MenuItem::separator());
             }
             items.extend(workspaces::saving(app));
+            crate::menu::menuicons::dress(&mut items);
             return Effect::Menu(Menu { tag: MENU_PLACE, at: Point::new(row.x + 4.0, row.bottom()), items, right_aligned: false });
         }
         if (e.button, item) == (MouseButton::Left, Item::Settings) {
@@ -1765,11 +1766,12 @@ impl Component for Sidebar {
             (MouseButton::Left, Some(path)) => Effect::Command(Command::Navigate(path)),
             (MouseButton::Middle, Some(path)) => Effect::Command(Command::NewTabAt(path)),
             (MouseButton::Right, path) => {
-                let items = self.menu_items(item, path.as_deref(), app);
+                let mut items = self.menu_items(item, path.as_deref(), app);
                 if items.is_empty() {
                     return Effect::None;
                 }
                 self.menu_for = Some(MenuFor { item, path });
+                crate::menu::menuicons::dress(&mut items);
                 Effect::Menu(Menu { tag: MENU_PLACE, at: e.pos, items, right_aligned: false })
             }
             _ => Effect::None,
@@ -2308,12 +2310,12 @@ mod tests {
         };
         let left = at(&s, Item::Workspaces, 40.0);
         let right = MouseEvent { button: MouseButton::Right, ..left };
-        assert_eq!(labels(s.mouse_down(&ctx, &left, &mut app)), ["Save tabs as a workspace\u{2026}"]);
+        assert_eq!(labels(s.mouse_down(&ctx, &left, &mut app)), ["Save tabs as a workspace"]);
         assert_eq!(labels(s.mouse_down(&ctx, &right, &mut app)), ["Hide from sidebar"]);
         let one = crate::settings::Workspace { name: "Work".into(), tabs: vec![crate::settings::SavedTab::from_path("C:\\")], ..Default::default() };
         app.settings.workspaces.push(one);
         app.settings.open_workspace = Some("Work".into());
-        assert_eq!(labels(s.mouse_down(&ctx, &left, &mut app)), ["Work\t1 tab", "Save tabs as a workspace\u{2026}", "Leave workspace"]);
+        assert_eq!(labels(s.mouse_down(&ctx, &left, &mut app)), ["Work\t1 tab", "Save tabs as a workspace", "Leave workspace"]);
         assert_eq!(labels(s.mouse_down(&ctx, &right, &mut app)), ["Rename", "Remove", "Hide from sidebar"]);
         assert_eq!(s.drop_target(left.pos, &app), None);
 

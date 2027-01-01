@@ -855,7 +855,7 @@ pub enum DateFormat {
     Iso,
 }
 
-/// What draws Glint's windows ("DrawWith", Settings > General > Drawing): auto | gpu | cpu.
+/// What draws Glint's windows ("DrawWith", Settings > Tools > Draw with): auto | gpu | cpu.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DrawWith {
@@ -869,7 +869,7 @@ pub enum DrawWith {
     Cpu,
 }
 
-/// How hard Compress packs a 7z ("PackSpeed", Settings > Files > Compress): smallest | balanced |
+/// How hard Compress packs a 7z ("PackSpeed", Settings > Tools > Compress): smallest | balanced |
 /// fastest. On made-up game-like data on a 16-core PC: 41, 78 and 187 MB/s, leaving 67%, 66% and
 /// 80% of the size.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1388,12 +1388,12 @@ pub struct Settings {
     /// How loud the Space preview plays videos (0 to 1), as last set there.
     pub preview_volume: f32,
     /// How many times a second the Space preview shows a playing video's newest frame: 30, 60,
-    /// 120 or 240 (Settings > Appearance > Details panel).
+    /// 120 or 240 (Settings > Tools > Video).
     pub video_fps: f32,
     /// Compress packs on all but one core of the processor (one on a PC with one or two): zip files
     /// several at once, 7z with several packers (archive.rs). Off: one core, calmer PC.
     pub pack_all_cores: bool,
-    /// "Use Zstandard" ("PackZstandard", Settings > Files > Compress): zip and 7z files are packed
+    /// "Use Zstandard" ("PackZstandard", Settings > Tools > Compress): zip and 7z files are packed
     /// with it. Off: the usual methods, which every unpacker opens.
     pub pack_zstandard: bool,
     /// How hard Compress packs a 7z (archive.rs).

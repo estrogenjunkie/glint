@@ -4,7 +4,6 @@
 
 use crate::diskpage::diskspace::{Kind, Look, Node, What, GAME_FOLDERS};
 use crate::folder;
-use crate::menu::menuicons::MenuIcon;
 use crate::fileops::recycle;
 use crate::theme::{Color, Theme};
 use crate::ui::{Command, MenuItem, Rect};
@@ -122,28 +121,29 @@ impl Thing {
 
     /// Its right-click menu (`zoom`: Tree and map can go into it).
     pub fn menu(&self, zoom: bool) -> Vec<MenuItem> {
-        let mut items = vec![MenuItem::new(PICK_OPEN, "Open").icon(MenuIcon::Open)];
+        let mut items = vec![MenuItem::new(PICK_OPEN, "Open")];
         if self.is != Is::File {
-            items.push(MenuItem::new(PICK_NEW_TAB, "Open in new tab").icon(MenuIcon::NewTab));
+            items.push(MenuItem::new(PICK_NEW_TAB, "Open in new tab"));
         }
         if zoom {
-            items.push(MenuItem::new(PICK_ZOOM, "Zoom in").icon(MenuIcon::View));
+            items.push(MenuItem::new(PICK_ZOOM, "Zoom in"));
         }
         if matches!(self.is, Is::File | Is::Folder) {
-            items.push(MenuItem::new(PICK_SHOW, "Show in folder").icon(MenuIcon::Folder));
+            items.push(MenuItem::new(PICK_SHOW, "Show in folder"));
         }
         if self.has_path() {
             items.push(MenuItem::separator());
-            items.push(MenuItem::new(PICK_COPY_PATH, "Copy path").icon(MenuIcon::CopyPath));
+            items.push(MenuItem::new(PICK_COPY_PATH, "Copy path"));
         }
         if matches!(self.is, Is::File | Is::Folder) {
             items.push(MenuItem::separator());
-            items.push(MenuItem::new(PICK_DELETE, "Delete").icon(MenuIcon::Delete).disabled(!self.can_delete()));
+            items.push(MenuItem::new(PICK_DELETE, "Delete").disabled(!self.can_delete()));
         }
         if self.has_path() {
             items.push(MenuItem::separator());
-            items.push(MenuItem::new(PICK_PROPERTIES, "Properties").icon(MenuIcon::Properties));
+            items.push(MenuItem::new(PICK_PROPERTIES, "Properties"));
         }
+        crate::menu::menuicons::dress(&mut items);
         items
     }
 }

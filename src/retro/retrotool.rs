@@ -693,6 +693,30 @@ pub fn word_button(r: &mut Renderer, theme: &Theme, b: Rect, word: &str, hot: bo
     }
 }
 
+/// The Commands button of an older Windows' toolbar: its icon on that Windows' own button.
+pub fn commands_button(r: &mut Renderer, theme: &Theme, b: Rect, hot: bool) {
+    let mut ink = theme.button_text;
+    match theme.era {
+        Era::Win98 | Era::Win2000 => {
+            let b = b.inset(1.0, 1.0);
+            r.fill_rect(b, theme.toolbar);
+            retro::edge(r, theme, b, Edge::Raised, theme.toolbar);
+        }
+        Era::Xp => {
+            let b = b.inset(1.0, 1.0);
+            let radius = theme.parts.get(crate::skin::parts::P::ButtonRadius).unwrap_or_else(|| theme.era_corner(b.h, 3.0));
+            xp_frame_round(r, theme, b, Look { enabled: true, hot, ..Look::default() }, radius);
+        }
+        _ => {
+            if hot {
+                seven_box(r, b.center(b.w - 4.0, 24.0), false);
+            }
+            ink = c(0x1e395b);
+        }
+    }
+    crate::toolbar::Toolbar::word_glyph(r, "commands", Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0), ink);
+}
+
 /// `label` centred in `b` with a solid down triangle `w` wide 5 DIPs after it.
 fn text_and_arrow(r: &mut Renderer, b: Rect, label: &str, color: Color, w: f32) {
     let style = TextStyle::new(color);

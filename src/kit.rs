@@ -710,25 +710,10 @@ pub fn heading(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str) {
     r.text(text, rect, &TextStyle::new(color).size(size::HEADING_FONT).semibold());
 }
 
-/// One page in a window's page list: the chosen one is marked like a selected row in the file
-/// list (the skin's edge and tint) - or, when the skin's sidebar is in panels, like the place
-/// you're in there (a rounded selection inside the list).
-pub fn nav_item(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, selected: bool, look: Look) {
-    nav_entry(r, theme, rect, text, selected, look, false, 18.0);
-}
-
-/// A page list's entry whose name starts `inset` in (a narrow list).
-pub fn nav_item_inset(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, selected: bool, look: Look, inset: f32) {
-    nav_entry(r, theme, rect, text, selected, look, false, inset);
-}
-
-/// A page's name in a row of tabs along the top (a narrow Settings window): the name sits in the
-/// middle of its tab, so every tab has the same space on both sides.
-pub fn nav_tab(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, selected: bool, look: Look) {
-    nav_entry(r, theme, rect, text, selected, look, true, 18.0);
-}
-
-fn nav_entry(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, selected: bool, look: Look, middle: bool, inset: f32) {
+/// One page in a window's page list, its name starting `inset` in: the chosen one is marked like a
+/// selected row in the file list (the skin's edge and tint) - or, when the skin's sidebar is in
+/// panels, like the place you're in there (a rounded selection inside the list).
+pub fn nav_item(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, selected: bool, look: Look, inset: f32) {
     // 98 and 2000: a list box's line, inside the sunken well (`page_list_well`).
     let rect = if theme.era.classic() { Rect::new(rect.x + 9.0, rect.y, (rect.w - 18.0).max(0.0), rect.h) } else { rect };
     if panels(theme) {
@@ -742,11 +727,7 @@ fn nav_entry(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, selected: 
         let color = if selected { theme.sidebar_selection_text } else { theme.sidebar_text };
         let style = TextStyle::new(color).size(size::NAV_FONT);
         let style = if selected { style.semibold() } else { style };
-        if middle {
-            r.text(text, pill, &style.align(Align::Center));
-        } else {
-            r.text(text, Rect::new(rect.x + inset, rect.y, (rect.w - inset - 8.0).max(0.0), rect.h), &style);
-        }
+        r.text(text, Rect::new(rect.x + inset, rect.y, (rect.w - inset - 8.0).max(0.0), rect.h), &style);
         if look.focused {
             focus_ring(r, theme, pill, 0.0);
         }
@@ -763,11 +744,7 @@ fn nav_entry(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, selected: 
     let color = if selected { theme.selection_text } else { theme.sidebar_text };
     let style = TextStyle::new(color).size(size::NAV_FONT);
     let style = if selected { style.semibold() } else { style };
-    if middle {
-        r.text(text, rect, &style.align(Align::Center));
-    } else {
-        r.text(text, Rect::new(rect.x + inset, rect.y, (rect.w - inset - 8.0).max(0.0), rect.h), &style);
-    }
+    r.text(text, Rect::new(rect.x + inset, rect.y, (rect.w - inset - 8.0).max(0.0), rect.h), &style);
     if look.focused {
         focus_ring(r, theme, rect.inset(2.0, 2.0), 0.0);
     }

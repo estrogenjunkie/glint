@@ -178,7 +178,7 @@ pub fn for_items(app: &AppState, at: Point, how: How) -> Effect {
         items.push(MenuItem::new(PICK_OTHER_SIDE, "Open on the other side"));
     }
     if single && !first.is_container() {
-        items.push(MenuItem::new(PICK_OPEN_WITH, "Open with\u{2026}"));
+        items.push(MenuItem::new(PICK_OPEN_WITH, "Open with"));
     }
     if single && (t.is_searching() || crate::home::recent::is_recent(&t.folder.path) || crate::sidebar::extraplaces::is_tag_page(&t.folder.path)) {
         // A search result (or one of Home's or a tag's page's): go to the folder it's in, with it selected.
@@ -219,17 +219,17 @@ pub fn for_items(app: &AppState, at: Point, how: How) -> Effect {
         if crate::archive::winrar().is_some() {
             kinds.push(MenuItem::new(PICK_RAR, "To rar"));
         }
-        items.push(MenuItem::submenu("Compress", kinds).icon(MenuIcon::Compress));
+        items.push(MenuItem::submenu("Compress", kinds));
         // Convert ›: only when every selected item is a picture (app/files.rs).
         if let Some((_, targets)) = app.convert_sources(&chosen) {
-            let formats = targets.iter().map(|&to| MenuItem::new(PICK_CONVERT + to.number(), to.menu_name())).collect();
-            items.push(MenuItem::submenu("Convert", formats).icon(MenuIcon::Convert));
+            let formats = targets.iter().map(|&to| MenuItem::new(PICK_CONVERT + to.number(), to.menu_name()).icon(if to.format == convert::Format::Pdf { MenuIcon::Document } else { MenuIcon::Picture })).collect();
+            items.push(MenuItem::submenu("Convert", formats));
         }
     }
     if files && inside {
         items.push(MenuItem::separator());
-        items.push(MenuItem::new(PICK_EXTRACT_SELECTED, "Extract selected\u{2026}"));
-        items.push(MenuItem::new(PICK_EXTRACT_ALL, "Extract all\u{2026}"));
+        items.push(MenuItem::new(PICK_EXTRACT_SELECTED, "Extract selected"));
+        items.push(MenuItem::new(PICK_EXTRACT_ALL, "Extract all"));
     }
     if files && inside {
         // Inside a .zip or .7z: one at a time, and a delete there can always be undone.
@@ -242,7 +242,7 @@ pub fn for_items(app: &AppState, at: Point, how: How) -> Effect {
         if single || home {
             items.push(MenuItem::new(PICK_RENAME, "Rename\tF2").disabled(!single || home));
         } else {
-            items.push(MenuItem::new(PICK_RENAME_ALL, "Rename all\u{2026}\tF2"));
+            items.push(MenuItem::new(PICK_RENAME_ALL, "Rename all\tF2"));
         }
         items.push(MenuItem::new(PICK_DELETE, "Delete\tDel"));
         items.push(MenuItem::new(PICK_DELETE_FOREVER, "Delete permanently\tShift+Del"));
@@ -285,7 +285,7 @@ fn tag_menu(app: &AppState, chosen: &[usize]) -> MenuItem {
         .collect();
     items.push(MenuItem::separator());
     items.push(MenuItem::new(PICK_UNTAG, "Remove tag").disabled(tags.iter().all(Option::is_none)));
-    MenuItem::submenu("Tag", items).icon(MenuIcon::Tag)
+    MenuItem::submenu("Tag", items)
 }
 
 /// The folder name Extract to will use for the one selected archive: numbered when the listing on
@@ -328,7 +328,7 @@ pub fn for_background(app: &AppState, at: Point, how: How) -> Effect {
         MenuItem::new(PICK_ASCENDING, "Ascending").checked(!t.descending && !custom),
         MenuItem::new(PICK_DESCENDING, "Descending").checked(t.descending && !custom),
     ];
-    let mut items = vec![view_menu(app), MenuItem::submenu("Sort by", sort).icon(MenuIcon::Sort)];
+    let mut items = vec![view_menu(app), MenuItem::submenu("Sort by", sort)];
     // Group by: not on This PC or Home, which have their own layout.
     if t.can_group() {
         items.push(group_menu(t.group_by, [PICK_GROUP_NONE, PICK_GROUP_DATE, PICK_GROUP_TYPE], false));
@@ -348,7 +348,7 @@ pub fn for_background(app: &AppState, at: Point, how: How) -> Effect {
         items.push(MenuItem::separator());
     }
     if inside {
-        items.push(MenuItem::new(PICK_EXTRACT_ALL, "Extract all\u{2026}"));
+        items.push(MenuItem::new(PICK_EXTRACT_ALL, "Extract all"));
         items.push(MenuItem::separator());
     }
     let dupes = t.search.as_ref().is_some_and(|s| s.is_dupes());
@@ -391,7 +391,7 @@ pub fn group_menu(now: crate::list::groups::GroupBy, ids: [u32; 3], bin: bool) -
         .zip(ids)
         .map(|((by, label), id)| MenuItem::new(id, label).checked(now == *by))
         .collect();
-    MenuItem::submenu("Group by", items).icon(MenuIcon::Group)
+    MenuItem::submenu("Group by", items)
 }
 
 /// "View ›": the six views, the tab's checked, with Explorer's keys (Ctrl+Shift+1 to 6).
@@ -402,7 +402,7 @@ fn view_menu(app: &AppState) -> MenuItem {
         .enumerate()
         .map(|(i, (v, name))| MenuItem::new(PICK_VIEW + i as u32, &format!("{name}\tCtrl+Shift+{}", i + 1)).checked(now == *v))
         .collect();
-    MenuItem::submenu("View", items).icon(MenuIcon::View)
+    MenuItem::submenu("View", items)
 }
 
 /// Whether all these paths are in the same folder.
@@ -455,7 +455,7 @@ fn bin_background(app: &AppState, at: Point) -> Effect {
         MenuItem::new(PICK_EMPTY_BIN, "Empty Recycle Bin").disabled(!any),
         MenuItem::separator(),
         view_menu(app),
-        MenuItem::submenu("Sort by", sort).icon(MenuIcon::Sort),
+        MenuItem::submenu("Sort by", sort),
     ];
     // Group by, as in other folders (not in List, Tree).
     if t.can_group() {
@@ -472,7 +472,7 @@ fn bin_background(app: &AppState, at: Point) -> Effect {
 
 /// A Recycle Bin menu: Glint's items only (a pick still acts on what was right-clicked).
 fn bin_menu(mut items: Vec<MenuItem>, tag: u32, default_item: u32, at: Point, app: &AppState) -> Effect {
-    add_icons(&mut items);
+    menuicons::dress(&mut items);
     Effect::FilesMenu(FilesMenu { menu: Menu { tag, at, items, right_aligned: false }, default_item, windows: None, about: about(app) })
 }
 
@@ -497,62 +497,9 @@ fn finish(
         items.push(MenuItem::separator());
         items.push(MenuItem::new(MORE_OPTIONS, "Show more options\tShift+F10"));
     }
-    add_icons(&mut items);
+    menuicons::dress(&mut items);
     let windows = target.map(|target| ShellRequest { target, extended: how.extended, full: how.whole });
     Effect::FilesMenu(FilesMenu { menu: Menu { tag, at, items, right_aligned: false }, default_item, windows, about: about(app) })
-}
-
-/// Gives every item its line icon, in the side lists too (the items that open one have theirs).
-fn add_icons(items: &mut [MenuItem]) {
-    for item in items {
-        if item.submenu.is_empty() {
-            item.icon = icon_of(item.id);
-        } else {
-            add_icons(&mut item.submenu);
-        }
-    }
-}
-
-/// The line icon beside an item, by its id. None for a line between items, Windows' place, and the
-/// choices of the side lists that show a tick or a dot.
-fn icon_of(id: u32) -> Option<MenuIcon> {
-    Some(match id {
-        PICK_OPEN | PICK_LOOK => MenuIcon::Open,
-        PICK_NEW_TABS => MenuIcon::NewTab,
-        PICK_NEW_WINDOW => MenuIcon::NewWindow,
-        PICK_OTHER_SIDE => MenuIcon::OtherSide,
-        PICK_COPY_OTHER => MenuIcon::CopyAcross,
-        PICK_MOVE_OTHER => MenuIcon::MoveAcross,
-        PICK_OPEN_WITH => MenuIcon::OpenWith,
-        PICK_LOCATION | PICK_GO_WHERE_IT_WAS | PICK_EXPLORER | PICK_BIN_EXPLORER => MenuIcon::Folder,
-        PICK_FAVORITE => MenuIcon::Star,
-        PICK_UNTAG => MenuIcon::NoTag,
-        PICK_CUT => MenuIcon::Cut,
-        PICK_COPY => MenuIcon::Copy,
-        PICK_PASTE | PICK_PASTE_INTO => MenuIcon::Paste,
-        PICK_COPY_PATH | PICK_COPY_WHERE_IT_WAS => MenuIcon::CopyPath,
-        PICK_EXTRACT_HERE | PICK_EXTRACT_TO | PICK_EXTRACT_SELECTED | PICK_EXTRACT_ALL => MenuIcon::Extract,
-        PICK_ZIP | PICK_7Z | PICK_RAR => MenuIcon::Archive,
-        PICK_PACK_ASK => MenuIcon::Compress,
-        n if Target::numbered(n.wrapping_sub(PICK_CONVERT)).is_some_and(|t| t.format == convert::Format::Pdf) => MenuIcon::Pdf,
-        n if Target::numbered(n.wrapping_sub(PICK_CONVERT)).is_some() => MenuIcon::Picture,
-        MORE_OPTIONS => MenuIcon::More,
-        PICK_RENAME | PICK_RENAME_ALL => MenuIcon::Rename,
-        PICK_DELETE | PICK_EMPTY_BIN => MenuIcon::Delete,
-        PICK_DELETE_FOREVER | PICK_DELETE_FROM_BIN => MenuIcon::DeleteForever,
-        PICK_PIN | PICK_PIN_HERE => MenuIcon::Pin,
-        PICK_TERMINAL | PICK_TERMINAL_HERE => MenuIcon::Terminal,
-        PICK_PROPERTIES => MenuIcon::Properties,
-        PICK_REFRESH => MenuIcon::Refresh,
-        PICK_UNDO | PICK_RESTORE | PICK_RESTORE_ALL => MenuIcon::Undo,
-        PICK_REDO => MenuIcon::Redo,
-        PICK_NEW_FOLDER => MenuIcon::NewFolder,
-        PICK_NEW_TEXT => MenuIcon::NewText,
-        PICK_DUPES | PICK_EXTRA_COPIES => MenuIcon::Twins,
-        PICK_HIDDEN => MenuIcon::Eye,
-        PICK_SELECT_ALL => MenuIcon::SelectAll,
-        _ => return None,
-    })
 }
 
 /// What picking `id` does.
@@ -1005,7 +952,7 @@ mod tests {
     }
 
     #[test]
-    fn every_word_in_the_menus_has_an_icon_but_ticked_and_dotted_choices() {
+    fn every_word_in_the_menus_has_an_icon_or_a_dot() {
         let menus = [
             items_of("C:\\x", &["a.txt"], true),
             items_of("C:\\x", &["a.zip"], true),
@@ -1018,8 +965,7 @@ mod tests {
         for item in menus.iter().flatten().filter(|i| !i.label.is_empty()) {
             assert!(item.icon.is_some(), "{} has no icon", item.label);
             for side in item.submenu.iter().filter(|i| !i.label.is_empty()) {
-                let chosen = ["View", "Sort by", "Group by"].contains(&item.label.as_str()) || side.dot.is_some();
-                assert_eq!(side.icon.is_some(), !chosen, "{} > {}", item.label, side.label);
+                assert_eq!(side.icon.is_some(), side.dot.is_none(), "{} > {}", item.label, side.label);
             }
         }
     }
@@ -1060,11 +1006,11 @@ mod tests {
         let outside_background = labels("C:\\t", false);
         let _ = std::fs::remove_dir_all(&dir);
         let has = |v: &[String], l: &str| v.iter().any(|x| x == l);
-        assert!(has(&items, "Extract selected\u{2026}") && has(&items, "Extract all\u{2026}"), "{items:?}");
-        assert!(!has(&background, "Extract selected\u{2026}") && has(&background, "Extract all\u{2026}"), "{background:?}");
+        assert!(has(&items, "Extract selected") && has(&items, "Extract all"), "{items:?}");
+        assert!(!has(&background, "Extract selected") && has(&background, "Extract all"), "{background:?}");
         // Outside an archive, neither: Extract here and Extract to stay for an archive file.
         for v in [&outside_items, &outside_background] {
-            assert!(!has(v, "Extract selected\u{2026}") && !has(v, "Extract all\u{2026}"), "{v:?}");
+            assert!(!has(v, "Extract selected") && !has(v, "Extract all"), "{v:?}");
         }
         let mut app = AppState::for_tests(crate::settings::Settings::default());
         assert!(matches!(pick(PICK_EXTRACT_SELECTED, &mut app), Effect::Command(Command::ExtractInside { all: false })));
@@ -1135,7 +1081,7 @@ mod tests {
 
     #[test]
     fn windows_items_glint_has_are_left_out() {
-        let glint: Vec<String> = ["Open\tEnter", "Open with\u{2026}", "Open in terminal", "Copy path\tCtrl+Shift+C"].iter().map(|l| label_key(l)).collect();
+        let glint: Vec<String> = ["Open\tEnter", "Open with", "Open in terminal", "Copy path\tCtrl+Shift+C"].iter().map(|l| label_key(l)).collect();
         let item = |text: &str, verb: &str| ShellItem { text: text.into(), verb: verb.into(), ..Default::default() };
         // Same verb as one of Glint's own.
         assert!(!merge_item(&item("&Delete", "delete"), &glint));

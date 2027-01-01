@@ -129,6 +129,9 @@ impl StatusBar {
         if let Some(note) = app.note() {
             return note.to_string();
         }
+        if app.on_settings() {
+            return String::new(); // (what's in the folder under Settings' tab isn't on screen)
+        }
         if tab.waiting_long() {
             return "Loading\u{2026}".into(); // the list shows no rows of the old folder either
         }
@@ -222,7 +225,7 @@ impl StatusBar {
         let tab = app.tab();
         let mut parts = Vec::new();
         // Free space and opening time are the shown folder's: left out while a slow one is coming.
-        if !tab.waiting_long() {
+        if !tab.waiting_long() && !app.on_settings() {
             if let Some(space) = tab.folder.space.as_ref().filter(|_| app.settings.status_free) {
                 parts.push(format!("{} {} free", space.drive, format_size(space.free)));
             }

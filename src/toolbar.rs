@@ -48,7 +48,11 @@ use crate::ui::{Command, Component, Ctx, CursorKind, DropTarget, Effect, Menu, M
 /// Which side of SORT or VIEW has the other beside it: the sides between them lean, the two outer
 /// ones are straight.
 fn beside(part: Part) -> Beside {
-    if part == Part::Sort { Beside::RIGHT } else { Beside::LEFT }
+    match part {
+        Part::Sort => Beside::RIGHT,
+        Part::View => Beside::BOTH,
+        _ => Beside::LEFT,
+    }
 }
 
 /// Text box ids (100-199 belong to the toolbar).
@@ -63,7 +67,7 @@ pub const TIP_TIMER: usize = 15;
 
 /// Whether the menu `tag` drops from a button (SORT, VIEW, the hidden steps, Back and Forward's
 /// lists), so Glint draws it itself, like the Settings window's drop-downs. A right-click
-/// on the path gets Windows' own menu, as right-clicks do everywhere.
+/// on the path gets a popup menu, as right-clicks do everywhere.
 pub fn drawn_menu(tag: u32) -> bool {
     tag != MENU_PATH
 }
@@ -136,6 +140,8 @@ enum Part {
     Subfolders,
     Sort,
     View,
+    /// Opens the command box: an icon at the right end, in every skin.
+    Commands,
     /// The Address band's Go (2000 and XP skins).
     Go,
     /// XP's drop arrows beside Back and Forward: the places you've been.
@@ -143,7 +149,7 @@ enum Part {
     ForwardMenu,
 }
 
-const PARTS: [Part; 15] = [
+const PARTS: [Part; 16] = [
     Part::Sidebar,
     Part::Back,
     Part::Forward,
@@ -156,6 +162,7 @@ const PARTS: [Part; 15] = [
     Part::Filter,
     Part::Sort,
     Part::View,
+    Part::Commands,
     Part::Go,
     Part::BackMenu,
     Part::ForwardMenu,
@@ -209,6 +216,8 @@ pub struct Toolbar {
     era: Era,
     /// The main window (for the tip's timer).
     hwnd: HWND,
+    /// What the Commands button says it is, with its shortcut as it is now.
+    commands_tip: String,
     /// The button under the mouse shows its word under it (icons only; TIP_TIMER ran out).
     tip_shown: bool,
 }
@@ -252,6 +261,7 @@ impl Toolbar {
             era: Era::None,
             hwnd,
             tip_shown: false,
+            commands_tip: String::new(),
         }
     }
 
@@ -371,14 +381,13 @@ impl Toolbar {
         }
     }
 
-    /// The word of SORT or VIEW when it's under the mouse and shows only its icon.
-    fn tip_word(&self) -> Option<(Part, &'static str)> {
-        if self.buttons != ToolButtons::Icons {
-            return None;
-        }
+    /// What the button under the mouse is, when it shows only its icon.
+    fn tip_word(&self) -> Option<(Part, &str)> {
+        let icons = self.buttons == ToolButtons::Icons;
         match self.hover? {
-            Part::Sort => Some((Part::Sort, "Sort")),
-            Part::View => Some((Part::View, "View")),
+            Part::Sort if icons => Some((Part::Sort, "Sort")),
+            Part::View if icons => Some((Part::View, "View")),
+            Part::Commands => Some((Part::Commands, &self.commands_tip)),
             _ => None,
         }
     }
@@ -441,7 +450,9 @@ impl Toolbar {
         let band = self.band();
         let iy = band.y + (band.h - size::INPUT_H) / 2.0;
         let (sort_w, view_w) = (self.word_w(SORT_W), self.word_w(VIEW_W));
-        let view = Rect::new(band.right() - 8.0 - view_w, iy, view_w, size::INPUT_H);
+        let commands_w = ICON_ONLY_W + self.lean;
+        let commands = Rect::new(band.right() - 8.0 - commands_w, iy, commands_w, size::INPUT_H);
+        let view = Rect::new(commands.x + self.lean - WORD_GAP - view_w, iy, view_w, size::INPUT_H);
         // Boxes leaning the same way: across, the gap between two is WORD_GAP when one's right
         // edge sits the lean minus WORD_GAP right of the next one's left edge.
         let sort = Rect::new(view.x + self.lean - WORD_GAP - sort_w, iy, sort_w, size::INPUT_H);
@@ -486,6 +497,7 @@ impl Toolbar {
             Part::Go => Rect::default(),
             Part::Sort => sort,
             Part::View => view,
+            Part::Commands => commands,
         }
     }
 
@@ -501,7 +513,7 @@ impl Toolbar {
             Part::Path | Part::Search if searching => false,
             Part::Filter | Part::FilterClear | Part::Subfolders if !searching => false,
             Part::FilterClear => !app.tab().filter.is_empty() && self.rect_of(part).contains(p),
-            Part::Sort | Part::View => box_contains_beside(self.rect_of(part), self.lean, beside(part), p),
+            Part::Sort | Part::View | Part::Commands => box_contains_beside(self.rect_of(part), self.lean, beside(part), p),
             _ => self.rect_of(part).contains(p),
         })
     }
@@ -636,7 +648,7 @@ impl Toolbar {
     /// A word button's face: its word, its icon, or both (`toolbar-buttons`), in `style`.
     fn paint_face(&self, r: &mut Renderer, b: Rect, part: Part, label: &str, style: &TextStyle) {
         let mid = Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0);
-        match self.buttons {
+        match if part == Part::Commands { ToolButtons::Icons } else { self.buttons } {
             ToolButtons::Words => r.text(label, b, style),
             ToolButtons::Icons => Self::face_icon(r, part, mid, style.color),
             ToolButtons::Both => {
@@ -648,7 +660,7 @@ impl Toolbar {
         }
     }
 
-    /// SORT's or VIEW's icon (by its word), about 13 DIPs across, centred on `c`: for an older
+    /// SORT's, VIEW's or Commands' icon (by its word), about 13 DIPs across, centred on `c`: for an older
     /// Windows' toolbar.
     pub(crate) fn word_glyph(r: &mut Renderer, word: &str, c: Point, ink: Color) {
         let p = |x: f32, y: f32| Point::new(c.x + x, c.y + y);
@@ -657,6 +669,8 @@ impl Toolbar {
             r.polyline(&[p(-6.0, -2.5), p(-3.0, -5.5), p(0.0, -2.5)], 1.3, ink);
             r.line(p(3.0, -5.5), p(3.0, 5.5), 1.3, ink);
             r.polyline(&[p(0.0, 2.5), p(3.0, 5.5), p(6.0, 2.5)], 1.3, ink);
+        } else if word.eq_ignore_ascii_case("commands") {
+            lucide::draw_at(r, lucide::COMMAND, c, 15.0, ink);
         } else {
             for (x, y) in [(-5.5, -5.5), (0.5, -5.5), (-5.5, 0.5), (0.5, 0.5)] {
                 r.fill_rect(Rect::new(c.x + x, c.y + y, 5.0, 5.0), ink);
@@ -664,9 +678,13 @@ impl Toolbar {
         }
     }
 
-    /// SORT's or VIEW's icon (lucide.rs), centred on `c`.
+    /// SORT's, VIEW's or Commands' icon (lucide.rs), centred on `c`.
     fn face_icon(r: &mut Renderer, part: Part, c: Point, ink: Color) {
-        let icon = if part == Part::Sort { lucide::ARROW_UP_DOWN } else { lucide::LAYOUT_GRID };
+        let icon = match part {
+            Part::Sort => lucide::ARROW_UP_DOWN,
+            Part::View => lucide::LAYOUT_GRID,
+            _ => lucide::COMMAND,
+        };
         lucide::draw_at(r, icon, c, 16.0, ink);
     }
 
@@ -691,10 +709,7 @@ impl Toolbar {
         let here = t.custom_here().is_some();
         let bin = crate::fileops::recycle::is_bin(&t.path);
         let key = |id, label, k| MenuItem::new(id, label).checked(t.sort == k && !here);
-        Effect::Menu(Menu {
-            tag: MENU_SORT,
-            at: Point::new(b.x, b.bottom() + 2.0),
-            items: sort_keys(bin)
+        let mut items: Vec<MenuItem> = sort_keys(bin)
                 .into_iter()
                 .map(|(id, label, k)| key(id, label, k))
                 .chain([
@@ -708,11 +723,11 @@ impl Toolbar {
             .chain([
                 // (Not checked while a column sorts this folder for now: picking it brings the rules back.)
                 MenuItem::new(8, "Sort rules").checked(custom && !t.column_now),
-                MenuItem::new(9, "Edit folder rules\u{2026}"),
+                MenuItem::new(9, "Edit folder rules"),
             ])
-            .collect(),
-            right_aligned: false,
-        })
+            .collect();
+        crate::menu::menuicons::dress(&mut items);
+        Effect::Menu(Menu { tag: MENU_SORT, at: Point::new(b.x, b.bottom() + 2.0), items, right_aligned: false })
     }
 
     /// VIEW: the six views (the tab's is checked) with Explorer's keys, the sidebar, status bar and
@@ -729,14 +744,15 @@ impl Toolbar {
         use crate::settings::{ICON_MAX, ICON_MIN, ICON_STEP};
         let marks = [ViewMode::Medium, ViewMode::Large, ViewMode::ExtraLarge].iter().filter_map(|v| v.icon_px()).collect();
         let value = app.tab().icon_size().unwrap_or(ICON_MIN);
-        items.push(MenuItem::slider(VIEW_SIZE, "Size", crate::ui::MenuSlider { min: ICON_MIN, max: ICON_MAX, step: ICON_STEP, value, marks }));
+        items.push(MenuItem::slider(VIEW_SIZE, "Size", crate::ui::MenuSlider { min: ICON_MIN, max: ICON_MAX, step: ICON_STEP, value, marks }).icon(crate::menu::menuicons::MenuIcon::Dimensions));
         items.push(MenuItem::separator());
         items.push(MenuItem::new(VIEW_SIDEBAR, "Sidebar\tCtrl+B").checked(app.settings.show_sidebar));
         items.push(MenuItem::new(VIEW_STATUS_BAR, "Status bar").checked(app.settings.show_status_bar));
         items.push(MenuItem::new(VIEW_SPLIT, "Split view\tCtrl+\\").checked(app.split.is_some()));
         items.push(MenuItem::separator());
         items.push(MenuItem::new(VIEW_CUSTOM, "View rules").checked(app.settings.custom_views));
-        items.push(MenuItem::new(VIEW_RULES, "Edit folder rules\u{2026}"));
+        items.push(MenuItem::new(VIEW_RULES, "Edit folder rules"));
+        crate::menu::menuicons::dress(&mut items);
         Effect::Menu(Menu { tag: MENU_VIEW, at: Point::new(b.x, b.bottom() + 2.0), items, right_aligned: false })
     }
 
@@ -744,7 +760,7 @@ impl Toolbar {
     fn history_menu(&self, forward: bool, app: &AppState) -> Effect {
         let t = app.tab();
         let places = if forward { &t.forward } else { &t.back };
-        let items = places.iter().rev().take(HISTORY_MAX).enumerate().map(|(i, p)| MenuItem::new(i as u32 + 1, &app.display_name(p).replace('&', "&&"))).collect();
+        let items = places.iter().rev().take(HISTORY_MAX).enumerate().map(|(i, p)| MenuItem::new(i as u32 + 1, &app.display_name(p).replace('&', "&&")).icon(crate::menu::menuicons::MenuIcon::Folder)).collect();
         let b = self.rect_of(if forward { Part::Forward } else { Part::Back });
         Effect::Menu(Menu { tag: if forward { MENU_FORWARD } else { MENU_BACK }, at: Point::new(b.x, b.bottom() + 2.0), items, right_aligned: false })
     }
@@ -753,7 +769,7 @@ impl Toolbar {
     fn hidden_menu(&mut self, at: Rect) -> Effect {
         let hidden = self.path.hidden_nearest_first();
         self.menu_paths = hidden.iter().map(|(_, p)| p.clone()).collect();
-        let items = hidden.iter().enumerate().map(|(i, (name, _))| MenuItem::new(i as u32 + 1, &name.replace('&', "&&"))).collect();
+        let items = hidden.iter().enumerate().map(|(i, (name, _))| MenuItem::new(i as u32 + 1, &name.replace('&', "&&")).icon(crate::menu::menuicons::MenuIcon::Folder)).collect();
         Effect::Menu(Menu { tag: MENU_HIDDEN, at: Point::new(at.x, self.rect_of(Part::Path).bottom() + 2.0), items, right_aligned: false })
     }
 
@@ -772,6 +788,7 @@ impl Toolbar {
         items.push(MenuItem::new(2, "Copy path"));
         items.push(MenuItem::separator());
         items.push(MenuItem::new(3, "Edit path\tCtrl+L"));
+        crate::menu::menuicons::dress(&mut items);
         Effect::Menu(Menu { tag: MENU_PATH, at: p, items, right_aligned: false })
     }
 
@@ -963,6 +980,7 @@ impl Toolbar {
         for (part, label) in [(Part::Sort, "SORT"), (Part::View, "VIEW")] {
             retrotool::word_button(r, theme, self.rect_of(part), label, self.hover == Some(part), self.era_show);
         }
+        retrotool::commands_button(r, theme, self.rect_of(Part::Commands), self.hover == Some(Part::Commands));
     }
 }
 
@@ -983,6 +1001,8 @@ impl Component for Toolbar {
         self.era_show = if modern { None } else { parts.get(P::ToolButtons).map(|_| parts.tool_buttons()) };
         self.buttons = if modern { parts.tool_buttons() } else { self.era_show.unwrap_or(ToolButtons::Words) };
         self.caps = parts.on(P::ButtonCaps) || !modern;
+        let keys = crate::keymap::KeyMap::of_settings(&app.settings).text(crate::keymap::Action::CommandBox);
+        self.commands_tip = if keys.is_empty() { "Commands".into() } else { format!("Commands ({keys})") };
         let path = self.rect_of(Part::Path);
         self.path.set_rect(path, BOX_END_W);
         self.path.set_style(match self.era {
@@ -1075,19 +1095,26 @@ impl Component for Toolbar {
             r.stroke_round_rect(field.inset(0.75, 0.75), (theme.box_corner(field.h) - 0.75).max(0.0), 1.5, theme.accent);
         }
 
-        // SORT and VIEW: flat like the arrows, lit under the mouse, or glossy capsules.
-        for (part, caps, word) in [(Part::Sort, "SORT", "Sort"), (Part::View, "VIEW", "View")] {
+        // SORT, VIEW and Commands (its icon alone): flat like the arrows, lit under the mouse, or
+        // glossy capsules.
+        for (part, caps, word) in [(Part::Sort, "SORT", "Sort"), (Part::View, "VIEW", "View"), (Part::Commands, "", "")] {
             let label = if self.caps { caps } else { word };
             let b = self.rect_of(part);
             let hot = self.hover == Some(part);
             // (Their menus open as the button goes down, so there is no "pressed" look to show.)
             if liquid {
                 Self::paint_capsule(r, theme, b, label, hot);
+                if part == Part::Commands {
+                    Self::face_icon(r, part, Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0), theme.button_text);
+                }
                 continue;
             }
             if theme.bevels || crate::kit::old_windows(theme) {
                 let look = crate::kit::Look { hover: hot, enabled: true, ..crate::kit::Look::default() };
                 crate::kit::push_button(r, theme, b.inset(1.0, 1.0), label, look, false);
+                if part == Part::Commands {
+                    Self::face_icon(r, part, Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0), theme.button_text);
+                }
                 continue;
             }
             if hot {
@@ -1245,6 +1272,7 @@ impl Component for Toolbar {
             Some(Part::Up) => Effect::Command(Command::Up),
             Some(Part::Refresh) => Effect::Command(Command::Refresh),
             Some(Part::Sidebar) => Effect::Command(Command::ToggleSidebar),
+            Some(Part::Commands) => Effect::Command(Command::CommandBox),
             Some(Part::FilterClear) => {
                 self.end_search();
                 Effect::Command(Command::SetFilter(String::new()))
@@ -1556,8 +1584,8 @@ mod tests {
                 assert!(end.x > b.x + b.w / 2.0 && end.right() <= b.right() + 0.01, "{era:?} {w}: the magnifier is inside the box");
                 assert_eq!(bar.part_at(Point::new(end.x + end.w / 2.0, mid), &app), Some(Part::Search), "{era:?} {w}");
                 assert_eq!(bar.part_at(Point::new(b.x + 40.0, mid), &app), Some(Part::Path), "{era:?} {w}");
-                // The toolbar's right end is Sort, then View; nothing after it.
-                assert!(b.right() < bar.rect_of(Part::Sort).x + bar.lean && bar.rect_of(Part::View).right() <= w, "{era:?} {w}");
+                // The toolbar's right end is Sort, View, then Commands.
+                assert!(b.right() < bar.rect_of(Part::Sort).x + bar.lean && bar.rect_of(Part::View).right() < bar.rect_of(Part::Commands).x + bar.lean && bar.rect_of(Part::Commands).right() <= w, "{era:?} {w}");
                 // Searching: the same box is the search bar.
                 bar.search_open = true;
                 assert_eq!(bar.part_at(Point::new(b.x + 40.0, mid), &app), Some(Part::Filter), "{era:?} {w}");

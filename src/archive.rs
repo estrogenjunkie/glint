@@ -3466,7 +3466,7 @@ fn push_block<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, block
     w.push_archive_entries(entries, feeds).map(|_| ())
 }
 
-/// How hard the next 7z is packed (Settings > Files > Compress): 0 Smallest, 1 Balanced, 2 Fastest.
+/// How hard the next 7z is packed (Settings > Tools > Compress): 0 Smallest, 1 Balanced, 2 Fastest.
 static PACK_SPEED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
 
 /// Settings' "7z packing" (main.rs at start, the Settings window on a change).

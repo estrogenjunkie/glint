@@ -7,37 +7,53 @@
 //! the list is closed (Esc, a click anywhere else, Glint losing the front), and returns the pick.
 //! The arrows move the highlight, Enter picks it, the first letter jumps to a choice.
 
-use std::sync::Arc;
-
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, ValidateRect, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MonitorFromRect, ValidateRect, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassExW, SetTimer, ShowWindow, TranslateMessage, IDC_ARROW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassExW, SetTimer, ShowWindow, TranslateMessage, IDC_ARROW,
     MSG, SW_SHOWNOACTIVATE, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_NCRBUTTONDOWN,
     WM_PAINT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::log;
 use crate::skin::parts::{MenuPick, P};
-use crate::render::{Renderer, TextStyle};
+use crate::render::{Align, Renderer, TextStyle};
 use crate::theme::{Color, Theme};
-use crate::preview::thumbs::Picture;
+use crate::menu::lucide;
 use crate::ui::{MenuItem, MenuSlider, Point, Rect, WM_APP_MENU_SLIDER};
 
-/// One choice's row, in DIPs.
+/// One choice's row in the tests, in DIPs.
 #[cfg(test)]
 const ROW_H: f32 = 22.0;
-/// A separator's row (with the skin's `menu-groups: space`, this much space and no line).
-const LINE_H: f32 = 7.0;
-const SPACE_H: f32 = 10.0;
+/// A separator's row (with the skin's `menu-groups: space`, this much space and no line), and in an
+/// older Windows' skin.
+const LINE_H: f32 = 9.0;
+const SPACE_H: f32 = 8.0;
+const OLD_LINE_H: f32 = 7.0;
+/// Space between the list's edge and its rows, all round, and inside a row at either end; how
+/// round a row's box is at most. (Popup menus have the same: retro/skinmenu.rs.)
+pub const EDGE: f32 = 5.0;
+pub const SIDE: f32 = 10.0;
+pub const ROW_RADIUS: f32 = 6.0;
+/// The icon before a choice's words, the gap after it, and the room at the right for a tick or a
+/// side list's arrow.
+pub const ICON: f32 = 16.0;
+pub const ICON_GAP: f32 = 10.0;
+pub const END_W: f32 = 20.0;
+/// The gap between a menu's words and its shortcut.
+pub const KEYS_GAP: f32 = 26.0;
+/// The narrowest menu.
+const MENU_W: f32 = 170.0;
 /// With `menu-pick: tint-line`, the line on the picked row's left is this thick.
-const PICK_LINE_W: f32 = 3.0;
-/// Room left of a choice's words (and right of them, in the width).
-const PAD: f32 = 8.0;
+pub const PICK_LINE_W: f32 = 3.0;
+/// In an older Windows' skin: room left of a choice's words, the same for a menu's (its ticks and
+/// icons go there), and a menu's keys and arrow at the right.
+const OLD_PAD: f32 = 8.0;
+const OLD_TICK_W: f32 = 24.0;
 /// A slider row (`MenuItem::slider`): room for its words on the left, for its value on the right,
 /// and its knob's size.
 const SLIDER_WORDS_W: f32 = 40.0;
@@ -46,9 +62,6 @@ const KNOB_R: f32 = 6.0;
 /// At most this many rows show; the rest scroll (the wheel, or the arrows).
 const MOST: usize = 12;
 const WHEEL_ROWS: f32 = 3.0;
-/// A picture beside a choice (the Logo and Zip icon lists): this high, then this gap.
-const PICTURE_H: f32 = 16.0;
-const PICTURE_GAP: f32 = 6.0;
 
 /// How the list looks: the skin's colours and font, taken when it opens.
 #[derive(Clone, Debug)]
@@ -59,6 +72,8 @@ pub struct DropLook {
     pub muted: Color,
     pub pick: Color,
     pub on_pick: Color,
+    /// The ticks and sliders.
+    pub accent: Color,
     pub font: String,
     /// The skin's menu settings (parts.rs): a choice's row and a group gap's height, a line in
     /// that gap or only space, how the picked row looks (and its tint), the corners and a shadow.
@@ -69,31 +84,65 @@ pub struct DropLook {
     pub tint: Color,
     pub radius: f32,
     pub shadow: bool,
+    /// As an older Windows had them: rows from edge to edge, ticks on the left.
+    pub old: bool,
 }
 
 impl DropLook {
+    /// A drop-down box's list.
     pub fn of(theme: &Theme) -> DropLook {
-        let back = if theme.input.a > 0.5 { theme.input } else { theme.panel };
+        let old = theme.era.old();
+        let parts = &theme.parts;
         DropLook {
-            back: back.with_alpha(1.0),
-            line: if theme.era.old() { theme.text } else { theme.muted.with_alpha(0.6) },
+            back: if old && theme.input.a > 0.5 { theme.input } else { theme.panel }.with_alpha(1.0),
+            line: if old { theme.text } else { theme.muted.with_alpha(0.45) },
             text: theme.text,
             muted: theme.muted,
             pick: theme.accent,
             on_pick: theme.on_accent,
+            accent: theme.accent,
             font: theme.font.clone(),
-            row_h: theme.parts.num(P::MenuRowH),
-            line_h: if theme.parts.menu_space() { SPACE_H } else { LINE_H },
-            gap_line: !theme.parts.menu_space(),
+            row_h: parts.num(P::MenuRowH),
+            line_h: if parts.menu_space() { SPACE_H } else if old { OLD_LINE_H } else { LINE_H },
+            gap_line: !parts.menu_space(),
             // (Tint and line is just the tint while the skin has no selection lines.)
-            pick_look: match theme.parts.menu_pick() {
+            pick_look: match parts.menu_pick() {
                 MenuPick::TintLine if !theme.select_lines() => MenuPick::Tint,
                 look => look,
             },
             tint: theme.accent_tint.with_alpha(theme.accent_tint.a.max(0.35)),
-            radius: theme.parts.num(P::MenuRadius),
-            shadow: theme.parts.on(P::MenuShadow),
+            radius: parts.get(P::MenuRadius).unwrap_or_else(|| crate::kit::options::corner(theme, 9.0)),
+            shadow: parts.on(P::MenuShadow),
+            old,
         }
+    }
+
+    /// A menu: the same, in the skin's menu colours when it has them (`menu`, `menu-text`...).
+    pub fn menu(theme: &Theme) -> DropLook {
+        let look = DropLook::of(theme);
+        if theme.menu.a <= 0.0 {
+            return look;
+        }
+        DropLook {
+            back: theme.menu.with_alpha(1.0),
+            line: theme.menu_border,
+            text: theme.menu_text,
+            muted: theme.menu_text.with_alpha(0.65),
+            pick: theme.menu_selection,
+            on_pick: theme.menu_selection_text,
+            pick_look: MenuPick::Accent,
+            ..look
+        }
+    }
+
+    /// The space between the list's edge and its rows, its frame included.
+    fn edge(&self) -> f32 {
+        if self.old { 1.0 } else { EDGE }
+    }
+
+    /// How round the picked row's box is.
+    pub fn row_radius(&self) -> f32 {
+        if self.old { 0.0 } else { (self.radius - 3.0).clamp(0.0, ROW_RADIUS) }
     }
 }
 
@@ -121,12 +170,37 @@ fn split(label: &str) -> (String, Option<String>) {
     (words, parts.next().map(str::to_string))
 }
 
-/// The room a menu keeps on the left for ticks.
-const TICK_W: f32 = 22.0;
-/// The gap between a menu's words and its shortcut.
-const KEYS_GAP: f32 = 28.0;
-/// Room for a side list's arrow (›) at a row's right.
-const ARROW_W: f32 = 16.0;
+/// Where things are across a list's rows, in DIPs from the list's left (and right) edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Across {
+    /// A row's box starts here, and ends as far from the right.
+    row: f32,
+    /// The icon's middle, when some choice has one.
+    icon: Option<f32>,
+    words: f32,
+    /// From the right edge: where the words or the shortcut end, and the middle of the tick or the
+    /// side list's arrow.
+    end: f32,
+    mark: f32,
+}
+
+fn across(items: &[MenuItem], look: &DropLook, menu: bool) -> Across {
+    let icons = items.iter().any(|it| it.icon.is_some() || it.dot.is_some());
+    let marks = items.iter().any(|it| it.checked || !it.submenu.is_empty());
+    if look.old {
+        let words = 1.0 + if menu { OLD_TICK_W } else { OLD_PAD };
+        let end = OLD_PAD + if items.iter().any(|it| !it.submenu.is_empty()) { 10.0 } else { 0.0 };
+        return Across { row: 1.0, icon: (menu && icons).then_some(1.0 + OLD_TICK_W / 2.0), words, end, mark: OLD_PAD + 4.0 };
+    }
+    let first = EDGE + SIDE;
+    Across {
+        row: EDGE,
+        icon: icons.then_some(first + ICON / 2.0),
+        words: first + if icons { ICON + ICON_GAP } else { 0.0 },
+        end: first + if marks { END_W } else { 0.0 },
+        mark: first + 5.0,
+    }
+}
 
 /// Where each row is, top to bottom, in DIPs from the list's top (inside its frame).
 fn rows(items: &[MenuItem], row_h: f32, line_h: f32) -> Vec<(f32, f32)> {
@@ -237,7 +311,9 @@ struct Open {
     rows: Vec<(f32, f32)>,
     top: f32,
     hot: Option<usize>,
-    pictures: Vec<Option<(Arc<Picture>, f32, f32)>>,
+    /// The space over the first row and under the last, and where things are across.
+    edge: f32,
+    across: Across,
     /// The sliders' values as they are now (`MenuItem::slider`), and the one being dragged.
     sliders: Vec<Option<MenuSlider>>,
     dragging: Option<usize>,
@@ -245,7 +321,7 @@ struct Open {
 
 impl Open {
     fn inner_h(&self) -> f32 {
-        self.size.1 - 2.0
+        self.size.1 - 2.0 * self.edge
     }
 
     fn extent(&self) -> f32 {
@@ -267,23 +343,23 @@ impl Open {
 
     /// The row at `p` (client DIPs), if it's inside the list.
     fn row_at(&self, p: Point) -> Option<usize> {
-        if p.x < 0.0 || p.y < 1.0 || p.x >= self.size.0 || p.y >= self.size.1 - 1.0 {
+        if p.x < 0.0 || p.y < self.edge || p.x >= self.size.0 || p.y >= self.size.1 - self.edge {
             return None;
         }
-        let y = p.y - 1.0 + self.top;
+        let y = p.y - self.edge + self.top;
         self.rows.iter().position(|(top, h)| y >= *top && y < top + h)
     }
 
     /// Where a slider row's track runs across, in client DIPs.
-    fn track(&self, menu: bool) -> (f32, f32) {
-        let x0 = 1.0 + if menu { TICK_W } else { PAD } + SLIDER_WORDS_W + KNOB_R;
-        let x1 = (self.size.0 - PAD - SLIDER_VALUE_W - KNOB_R).max(x0 + 1.0);
+    fn track(&self) -> (f32, f32) {
+        let x0 = self.across.words + SLIDER_WORDS_W + KNOB_R;
+        let x1 = (self.size.0 - self.across.end - SLIDER_VALUE_W - KNOB_R).max(x0 + 1.0);
         (x0, x1)
     }
 
     /// Slider `i` set to the value under `x`, or a step either way; whether it changed.
-    fn slide(&mut self, i: usize, x: Option<f32>, steps: f32, menu: bool) -> bool {
-        let (x0, x1) = self.track(menu);
+    fn slide(&mut self, i: usize, x: Option<f32>, steps: f32) -> bool {
+        let (x0, x1) = self.track();
         let Some(s) = self.sliders.get_mut(i).and_then(Option::as_mut) else { return false };
         let v = match x {
             Some(x) => s.at((x - x0) / (x1 - x0)),
@@ -300,106 +376,97 @@ impl Open {
         p.x >= 0.0 && p.y >= 0.0 && p.x < self.size.0 && p.y < self.size.1
     }
 
-    fn paint(&mut self, items: &[MenuItem], look: &DropLook, menu: bool) {
+    fn paint(&mut self, items: &[MenuItem], look: &DropLook) {
         if !self.renderer.begin() {
             return;
         }
-        let (x0, x1) = self.track(menu);
-        // A picture whose copy went with a lost graphics device is made again.
-        let scale = self.renderer.scale();
-        for (pic, it) in self.pictures.iter_mut().zip(items) {
-            if let Some((p, ..)) = pic.as_mut().filter(|p| p.0.is_lost()) {
-                if let Some(again) = it.picture.and_then(|i| crate::menu::popup::picture_bytes(i, scale)).and_then(|(w, h, bytes)| Picture::new(w, h, bytes, false)) {
-                    *p = again;
-                }
-            }
-        }
+        let (x0, x1) = self.track();
+        let at = self.across;
         let r = &mut self.renderer;
         let (w, h) = self.size;
         r.clear(look.back);
-        r.push_clip(Rect::new(1.0, 1.0, w - 2.0, h - 2.0));
-        // The skin's menu-pick: the accent behind the words (as always), or a tint (with a line).
+        r.push_clip(Rect::new(1.0, self.edge, w - 2.0, h - 2.0 * self.edge));
+        // The skin's menu-pick: a tint (with a line), or the accent behind the words.
         let accent = look.pick_look == MenuPick::Accent;
-        let has_pictures = self.pictures.iter().any(Option::is_some);
         for (i, it) in items.iter().enumerate() {
             let (top, rh) = self.rows[i];
-            let y = top - self.top + 1.0;
+            let y = top - self.top + self.edge;
             if y + rh < 0.0 || y > h {
                 continue;
             }
             if it.label.is_empty() {
                 if look.gap_line {
-                    r.fill_rect(Rect::new(PAD, (y + rh / 2.0).floor(), w - 2.0 * PAD, 1.0), look.line.with_alpha(0.5));
+                    let x = at.row + if look.old { 7.0 } else { 8.0 };
+                    r.fill_rect(Rect::new(x, (y + rh / 2.0).floor(), w - 2.0 * x, 1.0), look.line.with_alpha(look.line.a * if look.old { 0.5 } else { 0.7 }));
                 }
                 continue;
             }
+            let mid = y + rh / 2.0;
+            let hot = self.hot == Some(i);
+            // The words on the picked row: the accent's own colour on the accent.
+            let lit = hot && accent;
+            let ink = |on: Color| if lit { look.on_pick } else if it.disabled { look.muted } else { on };
             if let Some(Some(s)) = self.sliders.get(i) {
-                let x = 1.0 + if menu { TICK_W } else { PAD };
-                let mid = (y + rh / 2.0).round();
-                r.text(&it.label, Rect::new(x, y, SLIDER_WORDS_W, rh), &TextStyle::new(look.text));
+                let mid = mid.round();
+                if let (Some(x), Some(icon)) = (at.icon, it.icon) {
+                    lucide::draw_at(r, icon.lines(), Point::new(x, mid), ICON, look.muted);
+                }
+                r.text(&it.label, Rect::new(at.words, y, SLIDER_WORDS_W, rh), &TextStyle::new(look.text));
                 r.fill_round_rect(Rect::new(x0, mid - 1.5, x1 - x0, 3.0), 1.5, look.muted.with_alpha(0.45));
-                let at = x0 + s.spot(s.value) * (x1 - x0);
-                r.fill_round_rect(Rect::new(x0, mid - 1.5, at - x0, 3.0), 1.5, look.pick);
+                let knob = x0 + s.spot(s.value) * (x1 - x0);
+                r.fill_round_rect(Rect::new(x0, mid - 1.5, knob - x0, 3.0), 1.5, look.accent);
                 for m in &s.marks {
                     let mx = (x0 + s.spot(*m) * (x1 - x0)).round();
                     r.fill_rect(Rect::new(mx - 0.5, mid + 4.0, 1.0, 4.0), look.muted);
                 }
-                let big = if self.hot == Some(i) || self.dragging == Some(i) { 1.0 } else { 0.0 };
-                r.fill_ellipse(Point::new(at, mid), KNOB_R + big, KNOB_R + big, look.pick);
+                let big = if hot || self.dragging == Some(i) { 1.0 } else { 0.0 };
+                r.fill_ellipse(Point::new(knob, mid), KNOB_R + big, KNOB_R + big, look.accent);
                 let value = format!("{} px", s.value.round() as i32);
-                r.text(&value, Rect::new(x1 + KNOB_R, y, (w - PAD - x1 - KNOB_R).max(0.0), rh), &TextStyle::new(look.muted).align(crate::render::Align::Right));
+                r.text(&value, Rect::new(x1 + KNOB_R, y, (w - at.end - x1 - KNOB_R).max(0.0), rh), &TextStyle::new(look.muted).align(Align::Right));
                 continue;
             }
-            let row = Rect::new(1.0, y, w - 2.0, rh);
-            let hot = self.hot == Some(i);
             if hot {
-                r.fill_rect(row, if accent { look.pick } else { look.tint });
+                let row = Rect::new(at.row, y, w - 2.0 * at.row, rh);
+                r.fill_round_rect(row, look.row_radius(), if accent { look.pick } else { look.tint });
                 if look.pick_look == MenuPick::TintLine {
                     r.fill_rect(Rect::new(row.x, row.y, PICK_LINE_W, row.h), look.pick);
                 }
             }
-            // The words on the picked row: the accent's own colour on the accent.
-            let lit = hot && accent;
-            let mut x = PAD + 1.0;
+            // An older Windows ticks a choice on the left (in its icon's place), today's on the right.
+            if it.checked {
+                let c = Point::new(if look.old { 1.0 + OLD_TICK_W / 2.0 } else { w - at.mark }, mid);
+                if !look.old || at.words > OLD_TICK_W {
+                    r.polyline(&[Point::new(c.x - 4.0, c.y), Point::new(c.x - 1.0, c.y + 3.0), Point::new(c.x + 4.5, c.y - 3.5)], 1.6, ink(if look.old { look.text } else { look.accent }));
+                }
+            }
+            if let Some(x) = at.icon.filter(|_| !(look.old && it.checked)) {
+                let faint = if it.disabled { 0.5 } else { 1.0 };
+                match (it.dot, it.icon) {
+                    (Some(color), _) => r.fill_ellipse(Point::new(x, mid), 5.0, 5.0, color.with_alpha(color.a * faint)),
+                    (None, Some(icon)) => {
+                        let c = if look.old { ink(look.text) } else if hot && !accent { look.pick } else { ink(look.muted) };
+                        lucide::draw_at(r, icon.lines(), Point::new(x, mid), ICON, c.with_alpha(c.a * faint));
+                    }
+                    (None, None) => {}
+                }
+            }
+            let style = TextStyle::new(ink(look.text));
+            let title = it.disabled && it.id == 0;
+            let style = if title || it.bold { style.semibold() } else { style };
             let (words, keys) = split(&it.label);
-            if menu {
-                if it.checked {
-                    let c = Point::new(1.0 + TICK_W / 2.0, y + rh / 2.0);
-                    let ink = if lit { look.on_pick } else { look.text };
-                    r.polyline(&[Point::new(c.x - 4.0, c.y), Point::new(c.x - 1.0, c.y + 3.0), Point::new(c.x + 4.5, c.y - 3.5)], 1.6, ink);
-                }
-                x = 1.0 + TICK_W;
-            }
-            if has_pictures {
-                if let Some((pic, pw, ph)) = &self.pictures[i] {
-                    let dest = Rect::new(x, y + (rh - ph) / 2.0, *pw, *ph);
-                    r.picture(pic, dest, None, 1.0, true);
-                }
-                x += self.pictures.iter().flatten().map(|(_, pw, _)| *pw).fold(0.0, f32::max) + PICTURE_GAP;
-            }
-            let color = if lit {
-                look.on_pick
-            } else if it.disabled {
-                look.muted
-            } else {
-                look.text
-            };
-            let style = TextStyle::new(color);
-            let style = if it.disabled || it.bold { style.semibold() } else { style };
+            let room = Rect::new(at.words, y, (w - at.words - at.end).max(0.0), rh);
             // A font's name in that font (only the rows that show are drawn, so only their fonts
             // are loaded).
             match &it.font {
-                Some(family) => r.text_in_font(&words, family, Rect::new(x, y, (w - x - PAD).max(0.0), rh), &style),
-                None => r.text(&words, Rect::new(x, y, (w - x - PAD).max(0.0), rh), &style),
+                Some(family) => r.text_in_font(&words, family, room, &style),
+                None => r.text(&words, room, &style),
             }
             // A side list's arrow, at the right.
             if !it.submenu.is_empty() {
-                let ink = if lit { look.on_pick } else { look.text };
-                crate::toolbar::pathbar::chevron_right(r, Point::new(w - PAD - 4.0, y + rh / 2.0), 4.0, ink);
+                crate::toolbar::pathbar::chevron_right(r, Point::new(w - at.mark, mid), 4.0, ink(look.muted));
             }
             if let Some(keys) = keys {
-                let keys_color = if lit { look.on_pick } else { look.muted };
-                r.text(&keys, Rect::new(x, y, (w - x - PAD - 4.0).max(0.0), rh), &TextStyle::new(keys_color).align(crate::render::Align::Right));
+                r.text(&keys, room, &TextStyle::new(ink(look.muted)).align(Align::Right));
             }
         }
         r.pop_clip();
@@ -446,15 +513,7 @@ fn run(owner: HWND, list: &DropList, parent: Option<Parent>) -> (u32, Closed) {
             }
         };
         renderer.set_font(&list.look.font, 1.0);
-        let pictures: Vec<Option<(Arc<Picture>, f32, f32)>> = items
-            .iter()
-            .map(|it| {
-                let (pw, ph, bytes) = crate::menu::popup::picture_bytes(it.picture?, scale)?;
-                let pic = Picture::new(pw, ph, bytes, false)?;
-                let h = PICTURE_H.min(ph as f32 / scale);
-                Some((pic, pw as f32 / scale * h / (ph as f32 / scale), h))
-            })
-            .collect();
+        let across = across(items, &list.look, list.menu);
         // As wide as the box, wider only when a choice wouldn't fit.
         let style = TextStyle::new(list.look.text).semibold();
         let words = items
@@ -464,20 +523,18 @@ fn run(owner: HWND, list: &DropList, parent: Option<Parent>) -> (u32, Closed) {
                 renderer.measure(&words, &style) + keys.map_or(0.0, |k| KEYS_GAP + renderer.measure(&k, &style))
             })
             .fold(0.0_f32, f32::max);
-        let words = if list.menu { words + TICK_W - PAD + 8.0 } else { words };
-        // (Room for a side list's arrow.)
-        let words = if items.iter().any(|it| !it.submenu.is_empty()) { words + ARROW_W } else { words };
         // (A slider wants a track of some length.)
         let words = if items.iter().any(|it| it.slider.is_some()) { words.max(SLIDER_WORDS_W + SLIDER_VALUE_W + 160.0) } else { words };
-        let picture_w = pictures.iter().flatten().map(|(_, pw, _)| *pw).fold(0.0_f32, f32::max);
-        let picture_w = if picture_w > 0.0 { picture_w + PICTURE_GAP } else { 0.0 };
+        let words = across.words + words + across.end;
         let box_w = (list.under.right - list.under.left) as f32 / scale;
+        let box_w = if list.menu && !list.look.old { box_w.max(MENU_W) } else { box_w };
         let rows = rows(items, list.look.row_h, list.look.line_h);
         let extent = rows.last().map_or(0.0, |(y, h)| y + h);
         // (A button's menu shows whole; long lists scroll.)
         let most = if list.menu { extent.max(MOST as f32 * list.look.row_h) } else { MOST as f32 * list.look.row_h };
-        let w = box_w.max((words + picture_w + 2.0 * PAD + 2.0 + if extent > most { 12.0 } else { 0.0 }).ceil());
-        let h = extent.min(most) + 2.0;
+        let w = box_w.max((words + if extent > most { 12.0 } else { 0.0 }).ceil());
+        let edge = list.look.edge();
+        let h = extent.min(most) + 2.0 * edge;
         let (pw, ph) = ((w * scale).round() as i32, (h * scale).round() as i32);
         // Under the box, its top on the box's bottom line - or above it when the screen ends.
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -491,6 +548,12 @@ fn run(owner: HWND, list: &DropList, parent: Option<Parent>) -> (u32, Closed) {
             Some(p) if x + pw > work.right => p.list.left - pw + one,
             _ => x,
         };
+        // A button's menu keeps inside its window where there's room for it.
+        let (mut window, mut corner) = (RECT::default(), POINT::default());
+        // (By what it draws: the window's own place has an edge nobody sees.)
+        let inside = list.menu && parent.is_none() && GetClientRect(owner, &mut window).is_ok() && ClientToScreen(owner, &mut corner).as_bool();
+        (window.left, window.right) = (window.left + corner.x, window.right + corner.x);
+        let x = if inside { x.min(window.right - pw - (EDGE * scale).round() as i32).max(window.left.min(x)) } else { x };
         let x = x.min(work.right - pw).max(work.left);
         use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
         let _ = SetWindowPos(hwnd, None, x, y, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -506,12 +569,12 @@ fn run(owner: HWND, list: &DropList, parent: Option<Parent>) -> (u32, Closed) {
         let current = current.or_else(|| parent.is_some().then(|| next_pick(items, None, 1)).flatten().filter(|_| list.keyboard));
         let place = RECT { left: x, top: y, right: x + pw, bottom: y + ph };
         let sliders = items.iter().map(|it| it.slider.clone()).collect();
-        let mut open = Open { hwnd, renderer, size: (w, h), rows, top: 0.0, hot: current, pictures, sliders, dragging: None };
+        let mut open = Open { hwnd, renderer, size: (w, h), rows, top: 0.0, hot: current, edge, across, sliders, dragging: None };
         if let Some(c) = current {
             open.scroll_to_show(c);
         }
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        open.paint(items, &list.look, list.menu);
+        open.paint(items, &list.look);
         // Whoever had the mouse (the window whose button was pressed) lets it go first: it finishes
         // its press then, and its ReleaseCapture can't take the mouse from the list later.
         if !GetCapture().is_invalid() {
@@ -531,10 +594,12 @@ fn run(owner: HWND, list: &DropList, parent: Option<Parent>) -> (u32, Closed) {
         // picked; None when it closed, after which this list goes on (or closes too: `closed`).
         let side = |open: &Open, i: usize, keyboard: bool, closed: &mut Closed| -> Option<u32> {
             let (top, rh) = open.rows[i];
-            let row_top = y + ((top - open.top + 1.0) * scale).round() as i32;
+            let row_top = y + ((top - open.top + open.edge) * scale).round() as i32;
             let row = RECT { left: x, top: row_top, right: x + pw, bottom: row_top + (rh * scale).round() as i32 };
             let at = x + pw - one;
-            let sub = DropList { items: items[i].submenu.clone(), under: RECT { left: at, top: row_top - one, right: at, bottom: row_top + one }, look: list.look.clone(), menu: true, right: false, keyboard };
+            // (Its first row level with this one.)
+            let up = ((open.edge - 1.0) * scale).round() as i32;
+            let sub = DropList { items: items[i].submenu.clone(), under: RECT { left: at, top: row_top - one, right: at, bottom: row_top + one - up }, look: list.look.clone(), menu: true, right: false, keyboard };
             let (id, how) = run(owner, &sub, Some(Parent { list: place, row }));
             if id != 0 {
                 return Some(id);
@@ -582,12 +647,12 @@ fn run(owner: HWND, list: &DropList, parent: Option<Parent>) -> (u32, Closed) {
                 WM_PAINT if msg.hwnd == hwnd => {
                     // (Validated first: a paint that asks for one more isn't swallowed.)
                     let _ = ValidateRect(Some(hwnd), None);
-                    open.paint(items, &list.look, list.menu);
+                    open.paint(items, &list.look);
                     continue;
                 }
                 WM_MOUSEMOVE if msg.hwnd == hwnd && open.dragging.is_some() => {
                     let i = open.dragging.unwrap_or(0);
-                    if open.slide(i, Some(point(msg.lParam).x), 0.0, list.menu) {
+                    if open.slide(i, Some(point(msg.lParam).x), 0.0) {
                         tell(&open, i);
                         repaint = true;
                     }
@@ -625,7 +690,7 @@ fn run(owner: HWND, list: &DropList, parent: Option<Parent>) -> (u32, Closed) {
                         repaint = true;
                         // Over a choice with a side list: it opens.
                         if let Some(i) = at.filter(|i| !items[*i].submenu.is_empty()) {
-                            open.paint(items, &list.look, list.menu);
+                            open.paint(items, &list.look);
                             if let Some(id) = side(&open, i, false, &mut closed) {
                                 picked = id;
                                 break;
@@ -646,7 +711,7 @@ fn run(owner: HWND, list: &DropList, parent: Option<Parent>) -> (u32, Closed) {
                     if let Some(i) = open.row_at(p).filter(|i| msg.message == WM_LBUTTONDOWN && is_slider(&open, *i)) {
                         open.dragging = Some(i);
                         open.hot = Some(i);
-                        if open.slide(i, Some(p.x), 0.0, list.menu) {
+                        if open.slide(i, Some(p.x), 0.0) {
                             tell(&open, i);
                         }
                         repaint = true;
@@ -666,7 +731,7 @@ fn run(owner: HWND, list: &DropList, parent: Option<Parent>) -> (u32, Closed) {
                     // A click on a choice with a side list opens it (again).
                     if let Some(i) = at.filter(|i| selectable(&items[*i]) && !items[*i].submenu.is_empty()) {
                         open.hot = Some(i);
-                        open.paint(items, &list.look, list.menu);
+                        open.paint(items, &list.look);
                         if let Some(id) = side(&open, i, false, &mut closed) {
                             picked = id;
                             break;
@@ -692,7 +757,7 @@ fn run(owner: HWND, list: &DropList, parent: Option<Parent>) -> (u32, Closed) {
                     // Over a slider: a step per notch.
                     match open.hot.filter(|i| is_slider(&open, *i)) {
                         Some(i) => {
-                            if open.slide(i, None, notches.signum(), list.menu) {
+                            if open.slide(i, None, notches.signum()) {
                                 tell(&open, i);
                             }
                         }
@@ -732,7 +797,7 @@ fn run(owner: HWND, list: &DropList, parent: Option<Parent>) -> (u32, Closed) {
                         // Left and Right move a slider a step.
                         k if (k == VK_LEFT.0 || k == VK_RIGHT.0) && open.hot.is_some_and(|i| is_slider(&open, i)) => {
                             let i = open.hot.unwrap_or(0);
-                            if open.slide(i, None, if k == VK_RIGHT.0 { 1.0 } else { -1.0 }, list.menu) {
+                            if open.slide(i, None, if k == VK_RIGHT.0 { 1.0 } else { -1.0 }) {
                                 tell(&open, i);
                             }
                         }
@@ -771,7 +836,7 @@ fn run(owner: HWND, list: &DropList, parent: Option<Parent>) -> (u32, Closed) {
                 }
             }
             if repaint {
-                open.paint(items, &list.look, list.menu);
+                open.paint(items, &list.look);
             }
         }
         if GetCapture() == hwnd {

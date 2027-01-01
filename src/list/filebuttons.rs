@@ -241,12 +241,9 @@ impl Component for FileButtons {
         }
         if b == Button::New {
             let at = b.rect(self.rect).unwrap_or_default();
-            return Effect::Menu(Menu {
-                tag: MENU_NEW,
-                at: Point::new(at.x, at.bottom() + 2.0),
-                items: vec![MenuItem::new(NEW_FOLDER, "New folder\tCtrl+Shift+N"), MenuItem::new(NEW_TEXT, "New text file")],
-                right_aligned: false,
-            });
+            let mut items = vec![MenuItem::new(NEW_FOLDER, "New folder\tCtrl+Shift+N"), MenuItem::new(NEW_TEXT, "New text file")];
+            crate::menu::menuicons::dress(&mut items);
+            return Effect::Menu(Menu { tag: MENU_NEW, at: Point::new(at.x, at.bottom() + 2.0), items, right_aligned: false });
         }
         self.pressed = Some(b);
         Effect::Redraw

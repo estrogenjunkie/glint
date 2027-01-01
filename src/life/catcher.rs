@@ -1,4 +1,4 @@
-//! "Temp Win+E fix" (Settings > General, under "Win+E opens Glint"): a tiny glint.exe that keeps
+//! "Temp Win+E fix" (Settings > Startup, under "Win+E opens Glint"): a tiny glint.exe that keeps
 //! Win+E pointed at Glint even after Ctrl+Q.
 //!
 //! Why: newer Windows 11 (seen on 25H2, build 26200) hands Win+E to File Explorer's own "direct

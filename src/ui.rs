@@ -364,6 +364,8 @@ pub enum Command {
     OpenFileLocation,
     /// Show or hide the sidebar (Ctrl+B). Handled by the window.
     ToggleSidebar,
+    /// Opens the command box (the toolbar's button).
+    CommandBox,
     /// Show or hide the sidebar (the Settings window's "Show the sidebar").
     ShowSidebar(bool),
     /// Show or hide the details panel on the right of the list (Alt+P). Handled by the window.
@@ -471,13 +473,9 @@ pub struct MenuItem {
     /// When not empty, the item opens this submenu (and `id` is not used). Picks in it come back
     /// through `menu_pick` like any other, so give its items ids unique within the whole menu.
     pub submenu: Vec<MenuItem>,
-    /// A round dot of this colour beside the text (Tag ›'s colours), where Windows draws the menu.
+    /// A round dot of this colour beside the text (Tag ›'s colours).
     pub dot: Option<Color>,
-    /// A little picture beside the text (Settings' Logo list), where Windows draws
-    /// the menu.
-    pub picture: Option<MenuPicture>,
-    /// A line icon beside the text (the file list's right-click menus), in the menu's own text
-    /// colour, where Windows or the skin draws the menu.
+    /// A line icon beside the text (menuicons.rs gives every item its own).
     pub icon: Option<crate::menu::menuicons::MenuIcon>,
     /// In bold (the menu's default item): the skin in use in Settings' skin list.
     pub bold: bool,
@@ -524,15 +522,6 @@ impl MenuSlider {
 /// A menu's slider moved (see `MenuSlider`).
 pub const WM_APP_MENU_SLIDER: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 90;
 
-/// A little picture beside a menu item's words; popup.rs makes it at the menu's DPI.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MenuPicture {
-    /// The chrome wordmark (logo.rs): "glint", or GLiNT with `caps`, for a dark or a light menu.
-    Wordmark { caps: bool, dark: bool },
-    /// The slanted box logo, in this colour.
-    Box(Color),
-}
-
 impl MenuItem {
     pub fn new(id: u32, label: &str) -> MenuItem {
         MenuItem { id, label: label.to_string(), ..Default::default() }
@@ -553,10 +542,6 @@ impl MenuItem {
     /// With a dot of `color` beside the text.
     pub fn dot(mut self, color: Color) -> MenuItem {
         self.dot = Some(color);
-        self
-    }
-    pub fn picture(mut self, picture: MenuPicture) -> MenuItem {
-        self.picture = Some(picture);
         self
     }
     /// With a line icon beside the text.

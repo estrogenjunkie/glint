@@ -1498,7 +1498,7 @@ impl ListView {
         let sample = 3_247_000;
         let sizes = |id, label: &str, f: SizeFormat| MenuItem::new(id, &format!("{label} ({})", folder::format_size_as(sample, f))).checked(s.size_format == f);
         let rows = |id, label: &str, l: ListSize| MenuItem::new(id, label).checked(s.size == l);
-        let items = vec![
+        let mut items = vec![
             MenuItem::new(0, "Name").checked(true).disabled(true),
             col(HEAD_MODIFIED, "Date modified", "modified"),
             col(HEAD_CREATED, "Date created", "created"),
@@ -1513,7 +1513,7 @@ impl ListView {
             MenuItem::new(HEAD_FOLDER_SIZES, "Folder sizes").checked(s.folder_sizes),
             MenuItem::separator(),
             MenuItem::submenu(
-                "Dates",
+                "Date format",
                 vec![
                     MenuItem::new(HEAD_DATE_DEFAULT, &format!("System ({})", folder::format_date(now)).replace('&', "&&"))
                         .checked(s.date_format == DateFormat::Default),
@@ -1521,7 +1521,7 @@ impl ListView {
                     date(HEAD_DATE_ISO, "Year first", DateFormat::Iso, now),
                 ],
             ),
-            MenuItem::submenu("Sizes", vec![sizes(HEAD_SIZE_AUTO, "Automatic", SizeFormat::Auto), sizes(HEAD_SIZE_KB, "Always KB", SizeFormat::Kb)]),
+            MenuItem::submenu("Size format", vec![sizes(HEAD_SIZE_AUTO, "Automatic", SizeFormat::Auto), sizes(HEAD_SIZE_KB, "Always in KB", SizeFormat::Kb)]),
             MenuItem::submenu(
                 "Row size",
                 vec![
@@ -1531,6 +1531,7 @@ impl ListView {
                 ],
             ),
         ];
+        crate::menu::menuicons::dress(&mut items);
         Effect::Menu(Menu { tag: MENU_HEADER, at, items, right_aligned: false })
     }
 

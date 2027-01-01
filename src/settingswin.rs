@@ -1648,7 +1648,7 @@ impl SettingsWindow {
             } else {
                 // (The name out of sight in the narrow column.)
                 let row = Rect::new(rect.x - NAV_PAD_X.min(rect.x), rect.y, rect.w + 2.0 * NAV_PAD_X.min(rect.x), rect.h);
-                kit::nav_item_inset(r, theme, row, if narrow { "" } else { name }, on, look, NAV_PAD_X + NAV_TEXT_X);
+                kit::nav_item(r, theme, row, if narrow { "" } else { name }, on, look, NAV_PAD_X + NAV_TEXT_X);
                 if self.classic && !narrow {
                     icon_x += 9.0;
                 }
@@ -3412,15 +3412,5 @@ mod tests {
         assert!(!pick_usable(&values, git) && pick_usable(&values, &columns[0]));
         values.insert("GitStatus".into(), Value::Bool(true));
         assert!(pick_usable(&values, git));
-    }
-
-    /// Every row the command box can jump to has a title a page shows.
-    #[test]
-    fn the_command_box_finds_every_setting() {
-        let values = values_of(&Settings::default());
-        for (title, page) in pages::findable(&Settings::default()) {
-            let (on, ..) = pages::row_named(&values, &title).unwrap_or_else(|| panic!("{title}"));
-            assert_eq!(on, page, "{title}");
-        }
     }
 }

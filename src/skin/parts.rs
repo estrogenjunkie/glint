@@ -230,9 +230,9 @@ pub const SPECS: [Spec; COUNT] = [
     words("scrollbar-show", "when the file list's scroll bar shows: always, using (while the mouse is over it or you scroll) or never", SHOW_WORDS),
     words("sidebar-scrollbar-show", "when the sidebar's scroll bar shows: always, using or never (as scrollbar-show if not set)", SHOW_WORDS),
     auto("scrollbar-gap", "the space beside the scroll bars, 0 to 8 (3 if not set)", 0.0, 8.0, &[0.0, 1.0, 2.0, 3.0, 4.0, 6.0]),
-    num("menu-row-height", "how tall a row of Glint's menus is, 18 to 40", 18.0, 40.0, 22.0, &[20.0, 22.0, 24.0, 26.0, 28.0, 32.0]),
-    words("menu-pick", "how a menu's picked row looks: accent, tint, or tint-line (a tint and a line)", &[("accent", "Accent colour"), ("tint", "Light tint"), ("tint-line", "Tint and line")]),
-    num("menu-radius", "the corners of Glint's menus, 0 to 12", 0.0, 12.0, 0.0, &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0]),
+    num("menu-row-height", "how tall a row of Glint's menus is, 18 to 40", 18.0, 40.0, 22.0, &[20.0, 22.0, 24.0, 26.0, 29.0, 32.0]),
+    words("menu-pick", "how a menu's picked row looks: tint, accent, or tint-line (a tint and a line)", &[("tint", "Light tint"), ("accent", "Accent colour"), ("tint-line", "Tint and line")]),
+    auto("menu-radius", "the corners of Glint's menus, 0 to 12 (the shape's if not set)", 0.0, 12.0, &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0]),
     flag("menu-shadow", "a shadow under Glint's menus: true or false", false),
     words("menu-groups", "what's between a menu's groups: line or space", &[("line", "A line"), ("space", "A space")]),
     auto("see-through-title-bar", "how see-through the title bar and tabs are over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0, SEE_OFFER),
@@ -392,6 +392,14 @@ impl Parts {
         self.v[p as usize]
     }
 
+    /// An older Windows' skin has its menus as that Windows did, unless it says otherwise: low rows,
+    /// square, the accent behind the one under the mouse.
+    pub fn old_menus(&mut self) {
+        for (p, then) in [(P::MenuRowH, 22.0), (P::MenuRadius, 0.0), (P::MenuPick, 1.0)] {
+            self.v[p as usize].get_or_insert(then);
+        }
+    }
+
     /// Number `p`: as set, or its standard.
     pub fn num(&self, p: P) -> f32 {
         match (self.get(p), SPECS[p as usize].kind) {
@@ -506,7 +514,7 @@ impl Parts {
         self.word(P::SidebarIcons) == 1
     }
     pub fn menu_pick(&self) -> MenuPick {
-        [MenuPick::Accent, MenuPick::Tint, MenuPick::TintLine][self.word(P::MenuPick).min(2)]
+        [MenuPick::Tint, MenuPick::Accent, MenuPick::TintLine][self.word(P::MenuPick).min(2)]
     }
     /// A menu's groups are parted by space, not a line.
     pub fn menu_space(&self) -> bool {
@@ -609,6 +617,10 @@ mod tests {
         assert!(!p.on(P::SelectBold));
         assert!(!p.on(P::SelectLines), "no selection lines unless a skin turns them on");
         assert_eq!(p.num(P::MenuRowH), 22.0);
+        assert_eq!(p.menu_pick(), MenuPick::Tint);
+        let mut old = Parts::default();
+        old.old_menus();
+        assert_eq!((old.num(P::MenuRowH), old.num(P::MenuRadius), old.menu_pick()), (22.0, 0.0, MenuPick::Accent));
         assert_eq!(p.path_sep(), None);
         // Keys are unique, and each standard is in range and among what's offered.
         for (i, s) in SPECS.iter().enumerate() {

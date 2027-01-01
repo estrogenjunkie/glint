@@ -60,14 +60,14 @@ is the file jobs, and `fileops/` holds what only belongs to them.
 | `retro/retroctl.rs` | The controls of Glint's own windows and the scroll bars, as an older Windows drew them. |
 | `retro/retrolist.rs` | The column titles, Home and the status bar, as an older Windows drew them. |
 | `retro/retrotool.rs` | The toolbar as an older Windows drew it: its buttons, and the Address band or breadcrumbs. |
-| `retro/skinmenu.rs` | Popup menus drawn as an older Windows did, for a skin with menu colours. |
-| `skinwin.rs` | The Skins window (Settings > Appearance > EDIT SKINS…): picking, changing and making skins. |
+| `retro/skinmenu.rs` | Popup menus (right-click) in the skin's look, or as an older Windows drew them. |
+| `skinwin.rs` | The Skins window (Settings > Appearance > EDIT SKINS): picking, changing and making skins. |
 | `titlebar.rs` | The logo, tabs and their menu, "+", and the minimise / maximise / close buttons. |
-| `toolbar.rs` | Sidebar switch, back / forward / up / refresh, the box that shows the path or the search bar, and the SORT and VIEW buttons. |
+| `toolbar.rs` | Sidebar switch, back / forward / up / refresh, the box that shows the path or the search bar, and the SORT, VIEW and Commands buttons. |
 | `toolbar/pathbar.rs` | The clickable path, plus the shared box shapes (slanted, straight, rounded). |
 | `menu.rs` | The file list's right-click menus and which of Windows' items they keep. |
-| `menu/commandbox.rs` | The command box (Ctrl+U): actions with their shortcuts, Go to a path, search here, and select by pattern. |
-| `menu/menuicons.rs` | The line icons beside the words in those menus. |
+| `menu/commandbox.rs` | The command box (Ctrl+U, or the toolbar's button): actions with their shortcuts, Go to a path, search here, and select by pattern. |
+| `menu/menuicons.rs` | The line icons beside the words in every menu: the same words, the same icon. |
 | `menu/popup.rs` | Showing those menus, with Windows' items merged in. |
 | `convertring.rs` | The ring of formats round the pointer that a middle-click on a picture opens. |
 | `menu/shellmenu.rs` | Windows' own right-click menu (IContextMenu) on a thread of its own. |
@@ -133,13 +133,13 @@ is the file jobs, and `fileops/` holds what only belongs to them.
 | `kit/ask.rs` | The question box ("Delete 3 items permanently?"). |
 | `kit/form.rs` | The form box: a small panel for typing a few things in, with a preview of what will happen. |
 | `kit/textbox.rs` | The EDIT control wrapper for the path box, the search bar, and the name and folder boxes. |
-| `kit/droplist.rs` | The open part of a drop-down box, drawn by Glint. |
+| `kit/droplist.rs` | The open part of a drop-down box and the menus of the toolbar's buttons, drawn by Glint, and the look every menu has. |
+| `kit/options.rs` | A setting's choices side by side or in a drop-down (Settings > Appearance > Option style), switches, buttons and cards, for the Settings window. |
 | `keymap.rs` | The keyboard shortcuts: which keys run what, and the ones changed in Settings. |
 | `shell.rs` | Doors into Windows: open, Open with, the terminal, the clipboard, known folders, `shell:` places, light or dark. |
 | `settings.rs` | settings.json and Glint's folder with config / cache / logs (and portable mode, which moves it). |
 | `settingswin.rs` | Settings: a tab of the main window (a child window over the list), or a window of its own. |
 | `settingswin/pages.rs` | The Settings window's pages, row by row, each bound to a setting. |
-| `settingswin/flat.rs` | The Settings window drawn flat and small, as its approved mockup. |
 | `settingswin/bugreport.rs` | "System info" (Settings > About > COPY): a few lines about this Glint and Windows for a bug report. |
 | `life.rs` | How Glint runs: one main Glint, extra windows, background mode, command-line switches. |
 | `life/registry.rs` | Default file explorer, Win+E, Start with Windows and the zip and 7z icon in the registry, per user. |

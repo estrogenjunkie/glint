@@ -1068,7 +1068,6 @@ pub mod size {
     /// Caption glyphs (minimise, maximise, close) are 10 DIPs across.
     pub const CAPTION_GLYPH: f32 = 10.0;
 
-    pub const TOOLBAR_H: f32 = 44.0;
     pub const NAV_BUTTON: f32 = 32.0;
     pub const INPUT_H: f32 = 30.0;
 

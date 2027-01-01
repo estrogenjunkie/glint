@@ -1,5 +1,5 @@
 //! Disk space's page (Ctrl+Shift+U), drawn in the file list's place while a tab shows it. Four
-//! small buttons beside SCAN AGAIN pick how it looks (Settings > Files > Disk space has the same
+//! small buttons beside SCAN AGAIN pick how it looks (Settings > Tools > Disk space view has the same
 //! choice, and Glint keeps it, whatever the skin):
 //! - Big ring (diskpage/ring.rs): rings round the drive, each a folder deeper;
 //! - Tree and map (diskpage/tree.rs): the folders as a tree, the biggest files, and a map of it all;

@@ -16,7 +16,6 @@ use std::cell::{Cell, RefCell};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateDIBSection, DeleteObject, GetSysColor, ScreenToClient, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLOR_MENUTEXT, DIB_RGB_COLORS, HBITMAP, HGDIOBJ};
-use windows::Win32::Graphics::Imaging::{GUID_WICPixelFormat32bppPBGRA, WICBitmapInterpolationModeHighQualityCubic};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -32,7 +31,7 @@ use crate::menu::menuicons::MenuIcon;
 use crate::log;
 use crate::menu::shellmenu::{self, Built, Forwarded, ShellItem, SHELL_FIRST, SHELL_LAST};
 use crate::theme::Color;
-use crate::ui::{Menu, MenuItem, MenuPicture, SHELL_SLOT};
+use crate::ui::{Menu, MenuItem, SHELL_SLOT};
 
 /// MFT_BITMAP: an old-style item whose "text" is a bitmap handle (not copied).
 const MFT_BITMAP: u32 = 0x4;
@@ -48,6 +47,8 @@ thread_local! {
     /// What a right-click picks in the menu on screen (see `right_clicks`), and what one picked.
     static RIGHT_CLICKS: RefCell<Vec<(isize, u32, u32)>> = const { RefCell::new(Vec::new()) };
     static RIGHT_CLICKED: Cell<u32> = const { Cell::new(0) };
+    /// The menu on screen is Windows' own ("Show more options"), in Windows' look.
+    static WHOLE: Cell<bool> = const { Cell::new(false) };
     /// A menu is on screen.
     static OPEN: Cell<bool> = const { Cell::new(false) };
 }
@@ -78,7 +79,7 @@ fn menu_ink() -> Color {
 }
 
 /// Whether one of Windows' contrast themes is on: menus are then in its colours, never "dark".
-fn high_contrast() -> bool {
+pub fn high_contrast() -> bool {
     let mut now = HIGHCONTRASTW { cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
     // SAFETY: Windows fills in `now`, whose size it's told.
     let asked = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, now.cbSize, Some(&mut now as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
@@ -109,10 +110,13 @@ fn show_now(owner: HWND, at: POINT, menu: &Menu, default_item: u32, built: Optio
     let flags = (TPM_RETURNCMD | right | side | TPM_TOPALIGN).0;
     if let Some(b) = built.filter(|b| whole && b.hmenu != 0) {
         SHOWING.with(|s| s.set(b.session));
+        WHOLE.with(|w| w.set(true));
+        crate::retro::skinmenu::leave_plain();
         // SAFETY: Windows' menu stays alive until the session is released, which only happens after
         // this returns (the window releases it).
         let picked = unsafe { TrackPopupMenuEx(HMENU(b.hmenu as *mut _), flags, at.x, at.y, owner, None) };
         SHOWING.with(|s| s.set(0));
+        WHOLE.with(|w| w.set(false));
         log::line(&format!("shell menu {}: Windows' menu closed, picked {}", b.session, picked.0));
         return to_pick(picked.0, &[]);
     }
@@ -140,6 +144,7 @@ fn show_now(owner: HWND, at: POINT, menu: &Menu, default_item: u32, built: Optio
             picked.0 = id as i32;
         }
         SHOWING.with(|s| s.set(0));
+        crate::retro::skinmenu::undress(None);
         if let Some(b) = built {
             log::line(&format!("shell menu {}: menu closed, picked {}", b.session, picked.0));
         }
@@ -161,9 +166,8 @@ fn show_now(owner: HWND, at: POINT, menu: &Menu, default_item: u32, built: Optio
     }
 }
 
-/// Puts each item's dot (`MenuItem::dot`: Tag ›'s colours) or picture (`MenuItem::picture`) beside
-/// its words - on the items Windows draws: a skin's own menus (skinmenu.rs) draw their items
-/// themselves, words only. The pictures go in `made`, to be deleted once the menu is gone.
+/// Puts each item's dot (`MenuItem::dot`: Tag ›'s colours) beside its words, on the items Windows
+/// draws (skinmenu.rs draws the dots of its items itself). The pictures go in `made`, to be deleted once the menu is gone.
 ///
 /// # Safety
 /// `h` must be a live menu.
@@ -175,15 +179,8 @@ unsafe fn add_dots(h: HMENU, items: &[MenuItem], dpi: u32, made: &mut Vec<HBITMA
         if !item.submenu.is_empty() || item.id == 0 {
             continue;
         }
-        let art = match (item.dot, item.picture) {
-            (Some(color), _) => {
-                let side = (16.0 * scale).round() as usize;
-                Some(Art { width: side, height: side, pixels: dot_pixels(color, side, scale) })
-            }
-            (None, Some(picture)) => picture_art(picture, scale),
-            (None, None) => None,
-        };
-        let Some(art) = art else { continue };
+        let Some(color) = item.dot else { continue };
+        let side = (16.0 * scale).round() as usize;
         let size = std::mem::size_of::<MENUITEMINFOW>() as u32;
         let mut now = MENUITEMINFOW { cbSize: size, fMask: MIIM_FTYPE, ..Default::default() };
         // (By its id: Windows finds it in the submenus too.)
@@ -191,7 +188,7 @@ unsafe fn add_dots(h: HMENU, items: &[MenuItem], dpi: u32, made: &mut Vec<HBITMA
         if unsafe { GetMenuItemInfoW(h, item.id, false, &mut now) }.is_err() || now.fType.0 & MFT_OWNERDRAW.0 != 0 {
             continue;
         }
-        let Some(picture) = bitmap(&art) else { continue };
+        let Some(picture) = picture_of(side, side, &dot_pixels(color, side, scale)) else { continue };
         let set = MENUITEMINFOW { cbSize: size, fMask: MIIM_BITMAP, hbmpItem: picture, ..Default::default() };
         // SAFETY: as above. The picture lives until the caller deletes it, after the menu.
         if unsafe { SetMenuItemInfoW(h, item.id, false, &set) }.is_ok() {
@@ -203,12 +200,13 @@ unsafe fn add_dots(h: HMENU, items: &[MenuItem], dpi: u32, made: &mut Vec<HBITMA
     }
 }
 
-/// An item of a menu that has a line icon.
+/// An item of a menu that has a line icon or a dot.
 pub struct IconAt {
     /// The menu it's in (an HMENU), and its place there.
     pub menu: isize,
     pub pos: u32,
-    pub icon: MenuIcon,
+    pub icon: Option<MenuIcon>,
+    pub dot: Option<Color>,
     disabled: bool,
     /// Its menu has dots too (Tag ›), which stay beside a tick.
     by_dots: bool,
@@ -231,7 +229,8 @@ unsafe fn add_icons(icons: &[IconAt], dpi: u32) {
     let side = crate::menu::menuicons::side_at(dpi.max(96) as f32 / 96.0);
     let mut menus: Vec<isize> = Vec::new();
     for i in icons {
-        let Some(picture) = crate::menu::menuicons::picture(i.icon, side, if i.disabled { ink.with_alpha(DIMMED) } else { ink }) else { continue };
+        let Some(icon) = i.icon else { continue };
+        let Some(picture) = crate::menu::menuicons::picture(icon, side, if i.disabled { ink.with_alpha(DIMMED) } else { ink }) else { continue };
         let set = MENUITEMINFOW { cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_BITMAP, hbmpItem: picture, ..Default::default() };
         // SAFETY: a live menu; menuicons.rs keeps the picture for as long as the menu is there.
         let _ = unsafe { SetMenuItemInfoW(HMENU(i.menu as *mut _), i.pos, true, &set) };
@@ -246,91 +245,8 @@ unsafe fn add_icons(icons: &[IconAt], dpi: u32) {
     }
 }
 
-/// A menu item's picture: its size in pixels and its pixels, top row first, each see-through, red,
-/// green and blue from the top byte down, the colours already times the see-through.
-struct Art {
-    width: usize,
-    height: usize,
-    pixels: Vec<u32>,
-}
-
-/// The pixels of `picture` at `scale`: the logos 16 DIPs high.
-fn picture_art(picture: MenuPicture, scale: f32) -> Option<Art> {
-    let high = (16.0 * scale).round().max(1.0) as usize;
-    match picture {
-        MenuPicture::Wordmark { caps, dark } => {
-            let source = crate::skin::logo::pixels(dark, caps, crate::skin::logo::pick(scale))?;
-            // The wordmark fills a 40-DIP title bar; here it is as high as the icon beside its words.
-            let height = (high as f32 * 1.6).round() as u32;
-            let width = (source.width as f32 * height as f32 / source.height as f32).round().max(1.0) as u32;
-            shrink(source, width, height)
-        }
-        MenuPicture::Box(color) => Some(box_art(color, high, scale)),
-    }
-}
-
-/// The same picture as premultiplied BGRA bytes and its size, for a list drawn by Glint itself
-/// (the Settings window's drop-downs).
-pub fn picture_bytes(picture: MenuPicture, scale: f32) -> Option<(u32, u32, Vec<u8>)> {
-    let art = picture_art(picture, scale)?;
-    Some((art.width as u32, art.height as u32, art.pixels.iter().flat_map(|p| p.to_le_bytes()).collect()))
-}
-
-/// `source` shrunk smoothly to `width` x `height`.
-fn shrink(source: &crate::preview::thumbs::Pixels, width: u32, height: u32) -> Option<Art> {
-    let wic = crate::preview::thumbs::wic_factory()?;
-    // SAFETY: WIC copies `source`'s pixels when it makes the bitmap; the buffer holds exactly
-    // `height` rows of `width * 4` bytes.
-    unsafe {
-        let from = wic.CreateBitmapFromMemory(source.width, source.height, &GUID_WICPixelFormat32bppPBGRA, source.width * 4, &source.pixels).ok()?;
-        let scaler = wic.CreateBitmapScaler().ok()?;
-        scaler.Initialize(&from, width, height, WICBitmapInterpolationModeHighQualityCubic).ok()?;
-        let mut buf = vec![0u8; width as usize * height as usize * 4];
-        scaler.CopyPixels(std::ptr::null(), width * 4, &mut buf).ok()?;
-        Some(Art { width: width as usize, height: height as usize, pixels: words(&buf) })
-    }
-}
-
-/// Blue, green, red, see-through bytes as one number a pixel.
-fn words(bytes: &[u8]) -> Vec<u32> {
-    bytes.chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]])).collect()
-}
-
-/// The slanted box logo in `color`: `high` pixels high, its right edge leaning in at the bottom
-/// (edges smoothed).
-fn box_art(color: Color, high: usize, scale: f32) -> Art {
-    const SAMPLES: usize = 4;
-    let width = (26.0 * scale).round() as usize;
-    let (top, bottom) = (2.0 * scale, high as f32 - 2.0 * scale);
-    let lean = 5.0 * scale;
-    let n = (SAMPLES * SAMPLES) as f32;
-    let byte = |v: f32| ((v / n).clamp(0.0, 1.0) * 255.0).round() as u32;
-    let mut pixels = vec![0u32; width * high];
-    for y in 0..high {
-        for x in 0..width {
-            let mut a = 0.0;
-            for sy in 0..SAMPLES {
-                for sx in 0..SAMPLES {
-                    let px = x as f32 + (sx as f32 + 0.5) / SAMPLES as f32;
-                    let py = y as f32 + (sy as f32 + 0.5) / SAMPLES as f32;
-                    let right = width as f32 - lean * (py - top) / (bottom - top).max(1.0);
-                    if py >= top && py <= bottom && px <= right {
-                        a += 1.0;
-                    }
-                }
-            }
-            pixels[y * width + x] = (byte(a) << 24) | (byte(a * color.r) << 16) | (byte(a * color.g) << 8) | byte(a * color.b);
-        }
-    }
-    Art { width, height: high, pixels }
-}
-
-/// `art` as a 32-bit picture for a menu item.
-fn bitmap(art: &Art) -> Option<HBITMAP> {
-    picture_of(art.width, art.height, &art.pixels)
-}
-
-/// These pixels (as in [`Art`]) as a 32-bit picture for a menu item. The caller deletes it.
+/// These pixels (top row first, each see-through, red, green and blue from the top byte down, the
+/// colours already times the see-through) as a 32-bit picture for a menu item. The caller deletes it.
 pub fn picture_of(width: usize, height: usize, pixels: &[u32]) -> Option<HBITMAP> {
     if width == 0 || height == 0 || pixels.len() != width * height {
         return None;
@@ -441,7 +357,17 @@ pub fn forward(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         HUNG.with(|h| h.set(0));
         log::line(&format!("shell menu {session}: Windows' items answer again"));
     }
+    // (A list of theirs that opens from Glint's menu looks like it, once it has filled itself.)
+    let list = (msg == WM_INITMENUPOPUP).then_some(HMENU(wparam.0 as *mut _));
+    if list.is_some() {
+        // SAFETY: the lists stay alive until the session is released, after the menu closed.
+        unsafe { crate::retro::skinmenu::undress(list) };
+    }
     let answer = shellmenu::forward(session, msg, wparam, lparam);
+    if let Some(list) = list.filter(|_| WHOLE.with(|w| !w.get()) && !matches!(answer, Forwarded::TimedOut)) {
+        // SAFETY: as above.
+        unsafe { crate::retro::skinmenu::dress_late(list) };
+    }
     if msg == WM_INITMENUPOPUP {
         // What a submenu had when it opened (an empty one doesn't open at all): for the log.
         // SAFETY: wparam is the submenu's handle, as the menu passed it.
@@ -541,8 +467,8 @@ unsafe fn build(items: &[MenuItem], built: Option<&Built>, shared: &mut Vec<isiz
             let pos = GetMenuItemCount(Some(h)).max(0) as u32;
             let added = AppendMenuW(h, flags, id, PCWSTR(label.as_ptr())).is_ok();
             // (Items only ever go on at the end, so its place stays the same.)
-            if let Some(icon) = item.icon.filter(|_| added) {
-                icons.push(IconAt { menu: h.0 as isize, pos, icon, disabled: item.disabled, by_dots: items.iter().any(|i| i.dot.is_some()) });
+            if added && (item.icon.is_some() || item.dot.is_some()) {
+                icons.push(IconAt { menu: h.0 as isize, pos, icon: item.icon, dot: item.dot, disabled: item.disabled, by_dots: items.iter().any(|i| i.dot.is_some()) });
             }
         }
         Some(h)
@@ -643,7 +569,7 @@ mod tests {
             MenuItem::new(1, "Open").icon(MenuIcon::Open),
             MenuItem::separator(),
             MenuItem::submenu("Compress", vec![MenuItem::new(90, "To zip").icon(MenuIcon::Compress), MenuItem::new(91, "To 7z")]).icon(MenuIcon::Compress),
-            MenuItem::submenu("Tag", vec![MenuItem::new(92, "Red").dot(Color::hex(0xff0000)), MenuItem::new(98, "Remove tag").disabled(true).icon(MenuIcon::NoTag)]),
+            MenuItem::submenu("Tag", vec![MenuItem::new(92, "Red").dot(Color::hex(0xff0000)), MenuItem::new(98, "Remove tag").disabled(true).icon(MenuIcon::Remove)]),
         ];
         let (mut shared, mut icons) = (Vec::new(), Vec::new());
         // SAFETY: a menu made, looked at and destroyed here.
@@ -657,10 +583,11 @@ mod tests {
             };
             let (compress, tag) = (side_list(2), side_list(3));
             assert_eq!(GetMenuItemCount(Some(compress)), 2, "Compress really opens a list");
-            assert_eq!(icons.len(), 4);
-            assert_eq!(at(h.0 as isize, 0).map(|i| i.icon), Some(MenuIcon::Open));
-            assert_eq!(at(h.0 as isize, 2).map(|i| i.icon), Some(MenuIcon::Compress), "the item that opens a list has one too");
-            assert_eq!(at(compress.0 as isize, 0).map(|i| i.icon), Some(MenuIcon::Compress));
+            assert_eq!(icons.len(), 5);
+            assert_eq!(at(tag.0 as isize, 0).map(|i| (i.icon, i.dot)), Some((None, Some(Color::hex(0xff0000)))));
+            assert_eq!(at(h.0 as isize, 0).and_then(|i| i.icon), Some(MenuIcon::Open));
+            assert_eq!(at(h.0 as isize, 2).and_then(|i| i.icon), Some(MenuIcon::Compress), "the item that opens a list has one too");
+            assert_eq!(at(compress.0 as isize, 0).and_then(|i| i.icon), Some(MenuIcon::Compress));
             assert!(at(tag.0 as isize, 1).is_some_and(|i| i.disabled && i.by_dots));
             add_icons(&icons, 144);
             let _ = DestroyMenu(h);
@@ -670,22 +597,9 @@ mod tests {
     }
 
     #[test]
-    fn menu_pictures_are_whole_and_never_panic() {
-        for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
-            let b = box_art(Color::rgba(200, 30, 40, 1.0), (16.0 * scale) as usize, scale);
-            assert_eq!(b.pixels.len(), b.width * b.height);
-            // Solid in the middle, see-through above and below the box and at the leaning corner.
-            assert_eq!(b.pixels[(b.height / 2) * b.width + 2] >> 24, 255);
-            assert_eq!(b.pixels[0] >> 24, 0);
-            assert_eq!(b.pixels[(b.height - 1) * b.width + b.width - 1] >> 24, 0);
-            for p in [MenuPicture::Wordmark { caps: true, dark: false }] {
-                if let Some(a) = picture_art(p, scale) {
-                    assert_eq!(a.pixels.len(), a.width * a.height);
-                }
-            }
-        }
-        assert!(bitmap(&Art { width: 0, height: 0, pixels: Vec::new() }).is_none());
-        assert!(bitmap(&Art { width: 4, height: 4, pixels: vec![0; 3] }).is_none(), "wrong size");
+    fn a_menu_picture_needs_its_whole_size() {
+        assert!(picture_of(0, 0, &[]).is_none());
+        assert!(picture_of(4, 4, &[0; 3]).is_none(), "wrong size");
     }
 
     #[test]

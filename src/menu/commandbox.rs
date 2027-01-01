@@ -1,4 +1,4 @@
-//! The command box (Ctrl+U): a small box at the top of the files where you type what you want to
+//! The command box (Ctrl+U, or the toolbar's button): a small box in the middle of the window where you type what you want to
 //! do ("split", "dark", "sort size") and pick it from a short list, each with its shortcut.
 //!
 //! The list of things it can do is made when the box opens (`actions`), so names like "Hide
@@ -25,11 +25,15 @@ use windows::Win32::UI::WindowsAndMessaging::{GetParent, SendMessageW, WM_CHAR, 
 use crate::app::{AppState, SortKey, Tab};
 use crate::folder::NameFilter;
 use crate::kit;
+use crate::kit::droplist::DropLook;
+use crate::kit::options::corner;
+use crate::menu::lucide;
+use crate::menu::menuicons::{self, MenuIcon};
 use crate::retro::retroctl::Hold;
 use crate::render::{Align, Renderer, TextStyle};
 use crate::settings::ViewMode;
 use crate::kit::textbox::{TextBox, TextEvent, TextEventKind};
-use crate::theme::{Color, Theme};
+use crate::theme::{size, Color, Theme};
 use crate::ui::{Command, Mods, Point, Rect};
 
 /// The box's text box id (textbox.rs: 700-799 are the command box's).
@@ -43,11 +47,18 @@ const FIRST_AMONG_EQUALS: [&str; 1] = ["New folder"];
 const WIDTH: f32 = 560.0;
 /// The guide (help or ?) is this wide, room allowing.
 const GUIDE_WIDTH: f32 = 780.0;
-/// A group's title in the guide.
-const HEADING_H: f32 = 30.0;
+/// A group's title.
+const HEADING_H: f32 = 28.0;
 const PAD: f32 = 8.0;
-const FIELD_H: f32 = 34.0;
-const ROW_H: f32 = 30.0;
+const FIELD_H: f32 = 38.0;
+const ROW_H: f32 = 32.0;
+/// A row's icon, and where it and the words start.
+const ICON: f32 = 16.0;
+const ICON_X: f32 = 11.0;
+const NAME_X: f32 = ICON_X + ICON + 11.0;
+/// The line under the list with things to try.
+const TIP_H: f32 = 32.0;
+const TIP: &str = "Try \u{201c}dark\u{201d}, \u{201c}sort size\u{201d} or *.pdf";
 
 /// What a row does.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,11 +102,32 @@ impl Item {
     fn guide(self, group: Group, about: &'static str) -> Item {
         Item { group, about, ..self }
     }
+
+    /// Its icon: the one its words have in the menus, or one for what it does.
+    fn icon(&self) -> MenuIcon {
+        let words = self.name.strip_prefix("View: ").unwrap_or(&self.name);
+        if let Some(icon) = menuicons::of(words) {
+            return icon;
+        }
+        match &self.action {
+            Action::Skin(_) => MenuIcon::Palette,
+            Action::SelectPattern(_) | Action::SelectAll => MenuIcon::SelectAll,
+            Action::Run(Command::SetSort(..)) => MenuIcon::Sort,
+            Action::Run(Command::OpenSetting(..)) => MenuIcon::Settings,
+            Action::Run(Command::Navigate(_)) => MenuIcon::Folder,
+            Action::Run(Command::RemoveWorkspace(_)) => MenuIcon::Delete,
+            Action::Run(Command::SaveWorkspaceChanges) => MenuIcon::Save,
+            Action::Run(Command::OpenWorkspace(_)) => MenuIcon::Workspace,
+            _ => MenuIcon::Search,
+        }
+    }
 }
 
 /// The guide's groups (help or ?), in the order it shows them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Group {
+    /// Before anything is typed: what's done most.
+    Suggested,
     Typing,
     Tabs,
     Places,
@@ -110,6 +142,7 @@ impl Group {
     /// The title the guide shows above the group.
     pub fn title(self) -> &'static str {
         match self {
+            Group::Suggested => "Suggested",
             Group::Typing => "Things to type",
             Group::Tabs => "Tabs and windows",
             Group::Places => "Going places",
@@ -159,7 +192,7 @@ pub fn actions(app: &AppState) -> Vec<Item> {
         Item::new("Redo", "Ctrl+Y", Run(Command::Redo)).guide(G::Files, "Does it again after Undo"),
         Item::new("Select all", "Ctrl+A", Action::SelectAll).guide(G::Select, "Selects everything here"),
         // (The guide shows *.pdf under its things to type instead.)
-        Item::new("Select by pattern\u{2026}", "", Action::Fill("*.")),
+        Item::new("Select by pattern", "", Action::Fill("*.")),
         Item::new("Copy path", "Ctrl+Shift+C", Run(Command::CopyPath)).guide(G::Files, "Copies where the selected items are, as text"),
         Item::new("Type a path", "Ctrl+L", Run(Command::EditPath)).guide(G::Places, "Puts the cursor in the address bar"),
         Item::new("Search bar", "Ctrl+F", Run(Command::FocusFilter)).guide(G::Select, "Shows only the items with what you type in their name"),
@@ -176,7 +209,7 @@ pub fn actions(app: &AppState) -> Vec<Item> {
         v.push(Item::new("Switch pane", "F6", Run(Command::OtherPane)).guide(G::Tabs, "Moves to the other side of split view"));
     }
     // Workspaces, as in the sidebar.
-    v.push(Item::new("Save tabs as a workspace\u{2026}", "", Run(Command::SaveWorkspace)).guide(G::Tabs, "Keeps these tabs, to open them all again later"));
+    v.push(Item::new("Save tabs as a workspace", "", Run(Command::SaveWorkspace)).guide(G::Tabs, "Keeps these tabs, to open them all again later"));
     if let Some(i) = app.open_workspace_index().filter(|_| app.workspace_changed()) {
         v.push(Item::new(&format!("Save changes to workspace: {}", s.workspaces[i].name), "", Run(Command::SaveWorkspaceChanges)));
     }
@@ -222,7 +255,7 @@ pub fn actions(app: &AppState) -> Vec<Item> {
     let custom_on = s.custom_sort && !tab.column_now;
     let about = if custom_on { "Sorts by the columns again" } else { "Sorts with your own rules" };
     v.push(Item::new(&on_off(custom_on, "sort rules"), "", Run(Command::SetCustomSort(!custom_on))).guide(G::Sort, about));
-    v.push(Item::new("Edit folder rules\u{2026}", "", Run(Command::OpenSortEditor)).guide(G::Sort, "Opens the editor for your own sort rules"));
+    v.push(Item::new("Edit folder rules", "", Run(Command::OpenSortEditor)).guide(G::Sort, "Opens the editor for your own sort rules"));
     let about = if s.custom_views { "Every folder uses the same view" } else { "Folders keep the view you gave them" };
     v.push(Item::new(&on_off(s.custom_views, "view rules"), "", Run(Command::SetCustomViews(!s.custom_views))).guide(G::View, about));
     let about = if s.folder_sizes { "Stops adding up how big folders are" } else { "Shows how big each folder is" };
@@ -232,7 +265,7 @@ pub fn actions(app: &AppState) -> Vec<Item> {
         true => Item::new("Stop searching subfolders", "Ctrl+Shift+F", Run(Command::ToggleSubfolders)).guide(G::Select, "The search bar looks only in this folder"),
         false => Item::new("Search subfolders", "Ctrl+Shift+F", Run(Command::ToggleSubfolders)).guide(G::Select, "The search bar also looks inside the folders here"),
     });
-    v.push(Item::new("Rename all\u{2026}", "F2", Action::RenameMany).guide(G::Files, "Renames all the selected items at once"));
+    v.push(Item::new("Rename all", "F2", Action::RenameMany).guide(G::Files, "Renames all the selected items at once"));
     v.push(Item::new("Properties", "Alt+Enter", Run(Command::Properties)).guide(G::Files, "Opens Windows' Properties window"));
     if !here.is_empty() && !crate::sidebar::extraplaces::is_machines(&here) && !crate::sidebar::extraplaces::is_tag_page(&here) {
         v.push(Item::new("Open in terminal", "Ctrl+`", Run(Command::OpenTerminal(here.clone()))).guide(G::Places, "Opens a terminal in this folder"));
@@ -246,6 +279,7 @@ pub fn actions(app: &AppState) -> Vec<Item> {
         });
     }
     v.push(Item::new("Light/dark mode", "Ctrl+Shift+L", Run(Command::ToggleTheme)).guide(G::View, "Switches between the light and dark look"));
+    v.push(Item::new("Change skin", "", Action::Fill("skin ")).guide(G::Glint, "Type skin to pick a different look"));
     v.push(Item::new("Settings", "Ctrl+,", Run(Command::OpenSettings(None))).guide(G::Glint, "Opens Glint's settings"));
     v.push(Item::new("Exit Glint", "Ctrl+Q", Run(Command::Quit)).guide(G::Glint, "Closes Glint completely"));
     v.push(Item::new("Help", "", Action::Fill("?")));
@@ -287,9 +321,6 @@ pub fn guide(all: &[Item]) -> Vec<Item> {
     ];
     let mut v: Vec<Item> = typed.iter().map(|&(name, about, start)| Item::new(name, "", Action::Fill(start)).guide(Group::Typing, about)).collect();
     v.extend(all.iter().filter(|it| !it.about.is_empty()).cloned());
-    if all.iter().any(|it| matches!(it.action, Action::Skin(_))) {
-        v.push(Item::new("Skins", "", Action::Fill("skin ")).guide(Group::Glint, "Type skin to pick a different look"));
-    }
     if all.iter().any(|it| matches!(it.action, Action::Run(Command::OpenWorkspace(_)))) {
         v.push(Item::new("Workspaces", "", Action::Fill("workspace ")).guide(Group::Tabs, "Type workspace to open one you saved"));
     }
@@ -298,6 +329,17 @@ pub fn guide(all: &[Item]) -> Vec<Item> {
     }
     v.sort_by_cached_key(|it| (it.group, it.name.to_lowercase()));
     v
+}
+
+/// Before anything is typed: what's done most, then Glint's own.
+fn suggested(all: &[Item]) -> Vec<Item> {
+    let most = |a: &Action| matches!(a, Action::Run(Command::NewFolder | Command::ToggleSplit | Command::ToggleHidden | Command::CopyPath));
+    let glint = |a: &Action| matches!(a, Action::Fill("skin ") | Action::Run(Command::OpenSettings(None)));
+    let mut rows: Vec<Item> = all.iter().filter(|it| most(&it.action)).map(|it| Item { group: Group::Suggested, ..it.clone() }).collect();
+    let place = |it: &Item| ["New folder", "Split view", "Close split view", "Show hidden files", "Stop showing hidden files"].iter().position(|n| *n == it.name).unwrap_or(9);
+    rows.sort_by_key(place);
+    rows.extend(all.iter().filter(|it| glint(&it.action)).cloned());
+    rows
 }
 
 /// Whether typed text is a place to go to: a drive ("C:\Users", "d:"), a network path
@@ -353,7 +395,7 @@ pub fn score(name: &str, query: &str) -> Option<u32> {
 }
 
 /// Other words a row answers to besides its name: what people call the thing it does, and what
-/// it was called before. "Edit folder rules…" is what sorts folders your own way, so "sort" has
+/// it was called before. "Edit folder rules" is what sorts folders your own way, so "sort" has
 /// to find it.
 fn other_words(action: &Action) -> &'static [&'static str] {
     match action {
@@ -398,7 +440,7 @@ pub fn is_pattern(text: &str) -> bool {
 /// The rows to show for `text`: the best matches first (ties keep the list's order), a "Go to"
 /// row first for a path, a "Select" row first for a pattern, and a "Search for" row last for
 /// anything but a path. At most MAX_ROWS. A row found by its other words, typed whole, goes
-/// first among the rows that match as well ("sort" lists "Edit folder rules…" above the sorts).
+/// first among the rows that match as well ("sort" lists "Edit folder rules" above the sorts).
 pub fn rows_for(all: &[Item], text: &str) -> Vec<Item> {
     let t = text.trim();
     if t.is_empty() {
@@ -483,6 +525,8 @@ pub struct CommandBox {
     row_rects: Vec<Rect>,
     /// The rows are the guide (help or ?): wider, with each group's title, and it scrolls.
     guide: bool,
+    /// The rows come in groups with their titles: the guide, and what shows before anything is typed.
+    titled: bool,
     scroll: kit::Scroller,
     /// Scroll the picked row into view on the next paint.
     reveal: bool,
@@ -523,7 +567,9 @@ impl CommandBox {
     /// The rows for `text`: the guide for help or ?, otherwise what matches it.
     fn show(&mut self, text: &str) {
         self.guide = is_help(text);
-        self.rows = if self.guide { guide(&self.all) } else { rows_for(&self.all, text) };
+        let blank = text.trim().is_empty();
+        self.titled = self.guide || blank;
+        self.rows = if self.guide { guide(&self.all) } else if blank { suggested(&self.all) } else { rows_for(&self.all, text) };
         (self.pick, self.hover) = (0, None);
         self.scroll.jump_to(0.0);
     }
@@ -554,62 +600,70 @@ impl CommandBox {
         i == 0 || self.rows.get(i - 1).map(|p| p.group) != self.rows.get(i).map(|it| it.group)
     }
 
-    /// Draws the box at the top middle of `area` (the files) and puts its text box in place. The
-    /// guide is wider, as tall as the files allow, and scrolls.
-    pub fn paint(&mut self, r: &mut Renderer, theme: &Theme, scale: f32, area: Rect) {
+    /// Draws the box in the middle of the window (`window_w` wide), its top at the top of `area` (the
+    /// files), and puts its text box in place. The guide is wider, as tall as the files allow, and
+    /// scrolls.
+    pub fn paint(&mut self, r: &mut Renderer, theme: &Theme, scale: f32, window_w: f32, area: Rect) {
         if !self.open {
             return;
         }
-        let guide = self.guide;
-        let w = (if guide { GUIDE_WIDTH } else { WIDTH }).min(area.w - 32.0).max(240.0);
-        let x = area.x + ((area.w - w) / 2.0).max(0.0);
+        let (guide, titled) = (self.guide, self.titled);
+        let w = (if guide { GUIDE_WIDTH } else { WIDTH }).min(window_w - 32.0).max(240.0);
+        let x = ((window_w - w) / 2.0).max(0.0).round();
+        let old = theme.era.old();
+        let look = DropLook::of(theme);
         let y = area.y + 16.0;
         // Each row's top, from the top of the list (in the guide, a group's title goes above it).
         let mut tops = Vec::with_capacity(self.rows.len());
         let mut at = 0.0;
         for i in 0..self.rows.len() {
-            if guide && self.starts_group(i) {
+            if titled && self.starts_group(i) {
                 at += HEADING_H;
             }
             tops.push(at);
             at += ROW_H;
         }
-        let room = area.bottom() - 16.0 - y - (PAD + FIELD_H + 6.0 + PAD);
+        let room = area.bottom() - 16.0 - y - (PAD + FIELD_H + 4.0 + PAD);
         let list_h = if guide { at.min(room.max(3.0 * ROW_H)) } else { at };
-        let h = PAD + FIELD_H + 6.0 + list_h + PAD;
+        let tip_h = if guide { 0.0 } else { TIP_H };
+        let h = PAD + FIELD_H + 4.0 + list_h + tip_h + PAD;
         self.panel = Rect::new(x, y, w, h);
 
-        // A soft shadow, then the panel in the skin's style (as the form box).
-        if kit::glass(theme) {
-            let radius = theme.corner(h).max(6.0);
-            r.fill_round_rect(Rect::new(x - 1.0, y + 2.0, w + 2.0, h + 3.0), radius + 1.0, Color::rgba(0, 0, 0, 0.22));
-            r.fill_paint(self.panel, radius, &theme.toolbar_paint);
-            r.stroke_round_rect(self.panel.inset(0.5, 0.5), radius - 0.5, 1.0, theme.line);
-        } else {
+        // A soft shadow, then the panel, as the menus look (an older Windows': as its boxes).
+        let field = Rect::new(x + PAD, y + PAD, w - 2.0 * PAD, FIELD_H);
+        if old {
             r.fill_rect(Rect::new(x + 2.0, y + 3.0, w, h), Color::rgba(0, 0, 0, 0.25));
             r.fill_rect(self.panel.inset(-1.0, -1.0), theme.line);
             r.fill_rect(self.panel, theme.toolbar);
+            r.fill_rect(field, theme.input);
+            r.stroke_rect(field.inset(0.5, 0.5), 1.0, theme.input_border);
+        } else {
+            let round = corner(theme, 12.0);
+            for (grow, strength) in [(7.0, 0.05), (4.0, 0.08), (1.5, 0.14)] {
+                r.fill_round_rect(Rect::new(x - grow, y + 5.0 - grow, w + 2.0 * grow, h + 2.0 * grow), round + grow, Color::rgba(0, 0, 0, strength));
+            }
+            r.fill_round_rect(self.panel, round, look.back);
+            r.stroke_round_rect(self.panel.inset(0.5, 0.5), (round - 0.5).max(0.0), 1.0, look.line);
+            let round = corner(theme, 8.0);
+            r.fill_round_rect(field, round, theme.input_solid());
+            r.stroke_round_rect(field.inset(0.5, 0.5), (round - 0.5).max(0.0), 1.0, theme.accent);
         }
-
-        let field = Rect::new(x + PAD, y + PAD, w - 2.0 * PAD, FIELD_H);
-        r.fill_rect(field, theme.input);
-        r.stroke_rect(field.inset(0.5, 0.5), 1.0, theme.input_border);
         if let Some(b) = self.edit.as_mut() {
-            b.place(field.inset(8.0, 4.0), 0.0, scale);
+            b.place(field.inset(10.0, 5.0), 0.0, scale);
             b.show();
             if std::mem::take(&mut self.fresh) {
                 b.focus();
             }
         }
 
-        let list = Rect::new(x + PAD, field.bottom() + 6.0, w - 2.0 * PAD, list_h);
+        let list = Rect::new(x + PAD, field.bottom() + 4.0, w - 2.0 * PAD, list_h);
         self.list = list;
         self.scroll.set_extent(at, list_h);
         self.page = ((list_h / ROW_H) as usize).saturating_sub(1).max(1);
         if std::mem::take(&mut self.reveal) {
             if let Some(&top) = tops.get(self.pick) {
                 // (The first row of a group with its title.)
-                let from = if guide && self.starts_group(self.pick) { top - HEADING_H } else { top };
+                let from = if titled && self.starts_group(self.pick) { top - HEADING_H } else { top };
                 if from < self.scroll.offset {
                     self.scroll.jump_to(from);
                 } else if top + ROW_H > self.scroll.offset + list_h {
@@ -623,7 +677,8 @@ impl CommandBox {
         let dy = list.y - self.scroll.offset;
         let keys_style = TextStyle::new(theme.muted).align(Align::Right);
         let about_style = TextStyle::new(theme.muted);
-        let head_style = TextStyle::new(theme.muted).semibold();
+        let head_style = TextStyle::new(theme.muted).semibold().size(size::FONT - 1.0);
+        let row_round = if old { 0.0 } else { corner(theme, 7.0) };
         // The guide: the names in a column of their own, what each does after it.
         let name_w = if guide {
             let plain = TextStyle::new(theme.text);
@@ -637,35 +692,43 @@ impl CommandBox {
             let row = Rect::new(list.x, dy + tops[i], row_w, ROW_H);
             self.row_rects.push(row);
             let item = &self.rows[i];
-            if guide && self.starts_group(i) {
-                r.text(item.group.title(), Rect::new(row.x + 10.0, row.y - HEADING_H + 6.0, row.w - 20.0, HEADING_H - 6.0), &head_style);
+            if titled && self.starts_group(i) {
+                r.text(item.group.title(), Rect::new(row.x + 10.0, row.y - HEADING_H + 7.0, row.w - 20.0, HEADING_H - 9.0), &head_style);
             }
             if row.bottom() <= list.y || row.y >= list.bottom() {
                 continue;
             }
             let picked = i == self.pick;
             if picked {
-                r.fill_rect(row, theme.accent_tint);
+                r.fill_round_rect(row, row_round, if old { theme.accent_tint } else { look.tint });
                 if theme.select_lines() {
                     r.fill_rect(Rect::new(row.x, row.y, theme.select_edge_w, row.h), theme.select_edge);
                 }
             } else if self.hover == Some(i) {
-                r.fill_rect(row, theme.hover);
+                r.fill_round_rect(row, row_round, theme.hover);
             }
+            let ink = if !picked { theme.muted } else if old { theme.selection_text } else { theme.accent };
+            let keys_ink = if picked && old { theme.selection_text } else { theme.muted };
+            lucide::draw(r, item.icon().lines(), Rect::new(row.x + ICON_X, row.y + (ROW_H - ICON) / 2.0, ICON, ICON), ink);
             let keys_w = if item.keys.is_empty() { 0.0 } else { r.measure(item.keys, &keys_style) + 16.0 };
             if !item.keys.is_empty() {
-                r.text(item.keys, Rect::new(row.x, row.y, row.w - 10.0, row.h), &keys_style);
+                r.text(item.keys, Rect::new(row.x, row.y, row.w - 10.0, row.h), &keys_style.color(keys_ink));
             }
             let name_style = if picked { TextStyle::new(theme.selection_text) } else { TextStyle::new(theme.text) };
             if guide {
-                r.text(&item.name, Rect::new(row.x + 10.0, row.y, name_w + 1.0, row.h), &name_style);
-                let about_x = row.x + 10.0 + name_w + 24.0;
-                r.text(item.about, Rect::new(about_x, row.y, (row.right() - 10.0 - keys_w - about_x).max(0.0), row.h), &about_style);
+                r.text(&item.name, Rect::new(row.x + NAME_X, row.y, name_w + 1.0, row.h), &name_style);
+                let about_x = row.x + NAME_X + name_w + 24.0;
+                r.text(item.about, Rect::new(about_x, row.y, (row.right() - 10.0 - keys_w - about_x).max(0.0), row.h), &about_style.color(keys_ink));
             } else {
-                r.text(&item.name, Rect::new(row.x + 10.0, row.y, (row.w - 20.0 - keys_w).max(0.0), row.h), &name_style);
+                r.text(&item.name, Rect::new(row.x + NAME_X, row.y, (row.w - NAME_X - 10.0 - keys_w).max(0.0), row.h), &name_style);
             }
         }
         r.pop_clip();
+        if !guide {
+            let top = list.bottom() + 7.0;
+            r.fill_rect(Rect::new(x + PAD + 3.0, top, w - 2.0 * PAD - 6.0, 1.0), look.line.with_alpha(look.line.a * 0.7));
+            r.text(TIP, Rect::new(x + PAD + 10.0, top + 3.0, w - 2.0 * PAD - 20.0, TIP_H - 9.0), &TextStyle::new(theme.muted).size(size::FONT - 0.5));
+        }
         if scrolls {
             kit::scrollbar(r, theme, kit::Bar::of(theme).track(list), &self.scroll, false, Hold::None);
         }
@@ -935,9 +998,9 @@ mod tests {
             assert_eq!(g.iter().filter(|x| x.name == it.name).count(), 1, "{}", it.name);
         }
         let quiet: Vec<&str> = all.iter().filter(|it| it.about.is_empty() && !matches!(it.action, Action::Skin(_) | Action::Run(Command::OpenSetting(..)))).map(|it| it.name.as_str()).collect();
-        assert_eq!(quiet, ["Select by pattern\u{2026}", "Help"]);
+        assert_eq!(quiet, ["Select by pattern", "Help"]);
         assert!(g.iter().any(|it| it.name == "*.pdf" && it.action == Action::Fill("*.")));
-        assert!(g.iter().any(|it| it.name == "Skins"));
+        assert!(g.iter().any(|it| it.name == "Change skin"));
         assert!(g.iter().any(|it| it.name == "Settings by name"));
         // By group, things to type first, A to Z in each; a short line each.
         assert_eq!(g[0].group, Group::Typing);
@@ -1044,7 +1107,7 @@ mod tests {
         use crate::settings::Settings;
         let named = |app: &AppState, action: Action| actions(app).into_iter().find(|i| i.action == action).map(|i| i.name).expect("listed");
         let off = AppState::for_tests(Settings { custom_sort: false, custom_views: false, ..Default::default() });
-        assert_eq!(named(&off, Action::Run(Command::OpenSortEditor)), "Edit folder rules\u{2026}");
+        assert_eq!(named(&off, Action::Run(Command::OpenSortEditor)), "Edit folder rules");
         assert_eq!(named(&off, Action::Run(Command::SetCustomSort(true))), "Turn on sort rules");
         assert_eq!(named(&off, Action::Run(Command::SetCustomViews(true))), "Turn on view rules");
         let on = AppState::for_tests(Settings { custom_sort: true, custom_views: true, ..Default::default() });
@@ -1062,7 +1125,7 @@ mod tests {
         }
     }
 
-    /// Typing "sort" lists "Edit folder rules…" first, above the sorts, and the words people know
+    /// Typing "sort" lists "Edit folder rules" first, above the sorts, and the words people know
     /// it by find it too.
     #[test]
     fn sort_and_other_words_find_the_folder_rules() {
@@ -1071,7 +1134,7 @@ mod tests {
         let edit = Action::Run(Command::OpenSortEditor);
         for typed in ["sort", "SORT", "  Sort  "] {
             let rows = rows_for(&all, typed);
-            assert_eq!(rows[0].name, "Edit folder rules\u{2026}", "{typed}");
+            assert_eq!(rows[0].name, "Edit folder rules", "{typed}");
             assert_eq!(rows[0].action, edit);
             assert_eq!(names(&rows)[1..4], ["Sort by name", "Sort by date modified", "Sort by date created"], "the sorts follow, in their order");
             assert_eq!(rows.len(), MAX_ROWS);
@@ -1135,7 +1198,7 @@ mod tests {
     /// Odd and huge things typed find nothing by the other words, and nothing breaks.
     #[test]
     fn other_words_cope_with_odd_text() {
-        let mut row = items(&["Edit folder rules\u{2026}"]).remove(0);
+        let mut row = items(&["Edit folder rules"]).remove(0);
         // A row without other words is never found by them.
         assert_eq!(by_other_words(&row, "sort"), None);
         row.action = Action::Run(Command::OpenSortEditor);
@@ -1278,7 +1341,8 @@ mod tests {
         b.show("  HELP ");
         assert!(b.guide);
         b.show("");
-        assert!(!b.guide && b.rows.len() == MAX_ROWS && b.pick == 0);
+        assert_eq!(names(&b.rows), ["New folder", "Split view", "Show hidden files", "Copy path", "Change skin", "Settings"]);
+        assert!(!b.guide && b.titled && b.pick == 0);
     }
 
     #[test]
@@ -1307,7 +1371,7 @@ mod tests {
     #[test]
     fn up_and_down_go_round_the_rows() {
         let mut b = CommandBox { all: items(&LIST), ..Default::default() };
-        b.show("");
+        b.show("t");
         let n = b.rows.len();
         b.key(VK_UP.0, Mods::default());
         assert_eq!(b.pick, n - 1, "up from the first goes to the last");

@@ -85,11 +85,11 @@ Requires Windows 10 or 11, 64-bit.
 - **Navigation:** tabs, workspaces, split view, sidebar, path bar, Home and a command box
 - **Viewing files:** icons, list, details and tree, grouping by date or type, preview (also the first page of a PDF), details panel, folder sizes and colour tags
 - **File management:** copy, move, rename and delete through Windows, drag and drop, undo and redo, a copy queue, Rename all, Find duplicates, and an eject button for USB drives and discs
-- **Disk space:** four views, Big ring, Tree and map, All drives and Changes. Pick one in **Settings > Files > Disk space**
+- **Disk space:** four views, Big ring, Tree and map, All drives and Changes. Pick one in **Settings > Tools > Disk space view**
 - **Checking a download:** the details panel shows the MD5, SHA-1 and SHA-256 of a file
-- **Archives:** zip, 7z and rar open like folders, also with a password. Zip and 7z can be created, edited and split. Packing options, such as Zstandard, are in **Settings > Files > Compress**
+- **Archives:** zip, 7z and rar open like folders, also with a password. Zip and 7z can be created, edited and split. Packing options, such as Zstandard, are in **Settings > Tools > Compress**
 - **Customisation:** skins (Lilac, dark and light, and Chrome are built in, and AMD Radeon, NVIDIA and Gunmetal are there to [download](more-skins)), [folder rules](DOCUMENTATION.md), and keyboard shortcuts you can change in **Settings > Keyboard shortcuts**. Make or import a skin in **Settings > Appearance > EDIT SKINS…**
-- **Windows:** default file explorer, if you turn it on. Glint keeps running in the background when you close it, so it opens again instantly. You can turn that off in **Settings > General**
+- **Windows:** default file explorer, if you turn it on. Glint keeps running in the background when you close it, so it opens again instantly. You can turn that off in **Settings > Startup**
 
 </details>
 
@@ -119,7 +119,7 @@ You can change these in **Settings > Keyboard shortcuts**. [All shortcuts](DOCUM
 
 Glint can open folders and drives instead of File Explorer, if you like.
 
-- **Turn it on:** in **Settings > General**, turn on **Open folders and drives in Glint**, and **Win+E opens Glint** if you want that too.
+- **Turn it on:** in **Settings > Startup**, turn on **Open folders and drives in Glint**, and **Win+E opens Glint** if you want that too.
 - **If Windows takes Win+E back:** turn on **Alternative Win+E handling**, right under it.
 - **Turn it off:** turn the same settings off. Your previous setup comes back.
 - **If Glint won't start or has been deleted:** [these steps](DOCUMENTATION.md#if-glint-wont-start-or-has-been-deleted) give everything back to File Explorer.
@@ -140,7 +140,7 @@ Glint keeps its settings in `%APPDATA%\Glint`.
 
 **Portable mode** keeps them in a `Glint data` folder next to `Glint.exe` instead, so you can carry everything on a USB stick. Turn it on in **Settings > About > Portable mode**.
 
-**Settings > About** also has buttons to open the settings and log folders, clear the cache, copy system info for a bug report, and read the licenses.
+**Settings > About** also has buttons to open the settings and log folders, clear the cache, copy system info for a bug report, and see the license on GitHub.
 
 </details>
 
@@ -160,7 +160,7 @@ cargo build --release
 <details>
 <summary><b>Uninstalling</b></summary>
 
-1. In **Settings > General**, turn off **Open folders and drives in Glint**, **Win+E opens Glint** and **Start with Windows**.
+1. In **Settings > Startup**, turn off **Open folders and drives in Glint**, **Win+E opens Glint** and **Start with Windows**.
 2. Press Ctrl+Q to close Glint completely.
 3. Delete `Glint.exe`.
 4. Delete the `%APPDATA%\Glint` folder, or the `Glint data` folder if you use portable mode.

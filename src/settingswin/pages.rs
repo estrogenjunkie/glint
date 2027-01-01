@@ -93,23 +93,6 @@ pub fn findable(settings: &Settings) -> Vec<(String, usize)> {
     out
 }
 
-/// The row the command box's "Setting: `title`" is about, as [`findable`] names it: its page and key,
-/// and which of several to pick from.
-pub fn row_named(values: &Map<String, Value>, title: &str) -> Option<(usize, &'static str, Option<usize>)> {
-    let mut found = None;
-    each_row(&plain_facts(values), |page, _, row| {
-        if found.is_some() || matches!(row.ctl, Ctl::Text(_) | Ctl::Shortcut(..)) {
-            return;
-        }
-        if !row.title.is_empty() && row.title == title.trim() {
-            found = Some((page, row.key, None));
-        } else if let Ctl::Several(picks) = &row.ctl {
-            found = picks.iter().position(|p| p.label == title.trim()).map(|n| (page, row.key, Some(n)));
-        }
-    });
-    found
-}
-
 /// The pages' facts without anything looked up (the command box, `title_of`).
 pub fn plain_facts(values: &Map<String, Value>) -> Facts<'_> {
     Facts {
@@ -839,17 +822,15 @@ mod tests {
     }
 
     #[test]
-    fn every_setting_the_command_box_finds_names_a_row() {
-        let values = values();
+    fn every_setting_the_command_box_finds_is_on_its_page() {
         let found = findable(&Settings::default());
-        for (title, page) in &found {
-            assert_eq!(row_named(&values, title).map(|(p, ..)| p), Some(*page), "{title}");
-        }
-        assert_eq!(row_named(&values, "Ask before deleting"), Some((4, "ConfirmDelete", None)));
-        assert_eq!(row_named(&values, "Date format"), Some((2, "DateFormat", None)));
-        assert_eq!(row_named(&values, "Memory usage"), Some((1, "@StatusShows", Some(6))));
-        assert_eq!(row_named(&values, "Duration"), Some((2, "Columns", Some(5))));
-        assert_eq!(row_named(&values, "No such setting"), None);
+        let page_of = |title: &str| found.iter().find(|(t, _)| t == title).map(|(_, p)| PAGES[*p]);
+        assert_eq!(page_of("Ask before deleting"), Some("Tools"));
+        assert_eq!(page_of("Date format"), Some("File list"));
+        // (One of several to pick from.)
+        assert_eq!(page_of("Memory usage"), Some("Appearance"));
+        assert_eq!(page_of("Duration"), Some("File list"));
+        assert_eq!(page_of("No such setting"), None);
         assert_eq!(found.iter().filter(|(t, _)| t == "Git status").count(), 1);
         // (The command box has the shortcuts' actions themselves.)
         assert!(!found.iter().any(|(t, _)| t.is_empty() || t == "New tab" || t == "Rename"));

@@ -1363,6 +1363,9 @@ fn parse_in(text: &str, fallback_name: &str, dir: Option<&Path>) -> Parsed {
         theme.logo_style = own;
     }
     theme.parts = parts::read(&own, &base, &mut notes);
+    if theme.era.old() {
+        theme.parts.old_menus();
+    }
     let (mine, theirs) = value("title-font");
     theme.title_font = font_list(&mine.map(|(v, _)| v).or(theirs).unwrap_or_default());
 

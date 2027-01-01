@@ -403,28 +403,30 @@ pub fn list(app: &AppState) -> Vec<MenuItem> {
             1 => "1 tab".to_string(),
             n => format!("{n} tabs"),
         };
-        MenuItem::new(OPEN + n as u32, &format!("{}\t{tabs}", label(&w.name))).checked(open == Some(n)).right_click(MORE + n as u32)
+        MenuItem::new(OPEN + n as u32, &format!("{}\t{tabs}", label(&w.name))).checked(open == Some(n)).right_click(MORE + n as u32).icon(MenuIcon::Workspace)
     };
     app.settings.workspaces.iter().enumerate().map(item).collect()
 }
 
-/// "Save changes to ..." (when there are any), "Save tabs as a workspace…" and "Leave workspace" (in one).
+/// "Save changes to ..." (when there are any), "Save tabs as a workspace" and "Leave workspace" (in one).
 pub fn saving(app: &AppState) -> Vec<MenuItem> {
     let changed = app.open_workspace_index().filter(|_| app.workspace_changed()).map(|i| MenuItem::new(SAVE_CHANGES, &format!("Save changes to {}", label(&app.settings.workspaces[i].name))));
     let leave = app.can_leave_workspace().then(|| MenuItem::new(LEAVE, "Leave workspace"));
-    changed.into_iter().chain([MenuItem::new(SAVE_AS, "Save tabs as a workspace\u{2026}")]).chain(leave).collect()
+    changed.into_iter().chain([MenuItem::new(SAVE_AS, "Save tabs as a workspace")]).chain(leave).collect()
 }
 
 /// What can be done with workspace `n`.
 pub fn about(n: usize) -> Vec<MenuItem> {
     let n = n as u32;
-    vec![
-        MenuItem::new(OPEN + n, "Open").icon(MenuIcon::Open),
-        MenuItem::new(ADD + n, "Add to open tabs").icon(MenuIcon::NewTab),
+    let mut items = vec![
+        MenuItem::new(OPEN + n, "Open"),
+        MenuItem::new(ADD + n, "Add to open tabs"),
         MenuItem::separator(),
-        MenuItem::new(RENAME + n, "Rename").icon(MenuIcon::Rename),
-        MenuItem::new(REMOVE + n, "Remove").icon(MenuIcon::Delete),
-    ]
+        MenuItem::new(RENAME + n, "Rename"),
+        MenuItem::new(REMOVE + n, "Remove"),
+    ];
+    crate::menu::menuicons::dress(&mut items);
+    items
 }
 
 /// What a pick in one of these menus does (None: it isn't one of theirs). `tag`: the menu's, for the
@@ -467,7 +469,7 @@ mod menu_tests {
         a.settings.open_workspace = Some("R&D".into());
         let items = list(&a);
         assert_eq!(items.iter().map(|i| (i.label.as_str(), i.checked)).collect::<Vec<_>>(), [("Work\t2 tabs", false), ("R&&D\t1 tab", true)]);
-        assert_eq!(saving(&a).iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Save tabs as a workspace\u{2026}", "Leave workspace"], "nothing changed");
+        assert_eq!(saving(&a).iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Save tabs as a workspace", "Leave workspace"], "nothing changed");
         a.tabs[0].path = "C:\\elsewhere".into();
         assert_eq!(saving(&a)[0].label, "Save changes to R&&D");
     }

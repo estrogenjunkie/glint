@@ -474,8 +474,8 @@ The editor checks every line as you type.
 
 ## Where to find it
 
-- **SORT > Edit folder rules…** opens the editor. So does **Settings > Files > Sort rules > EDIT…**
-- **SORT > Sort rules** turns your sort rules on or off. Same switch: **Settings > Files**.
+- **SORT > Edit folder rules** opens the editor. So does the button beside **Settings > File list > Sort rules**
+- **SORT > Sort rules** turns your sort rules on or off. Same switch: **Settings > File list**.
 - **VIEW > View rules** turns your views and groups on or off. They're on unless you switch them off.
 - **GUIDE** in the editor shows a short example under the rules.
 - **DOCS** in the editor opens this page.

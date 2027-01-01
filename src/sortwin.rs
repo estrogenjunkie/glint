@@ -1,5 +1,5 @@
 //! Folder rules, the editor for the custom sort order and folders' views (SORT > Edit folder
-//! rules…, Settings > Files > Sort rules > EDIT…):
+//! rules…, Settings > File list > Sort rules):
 //! a window of Glint's own, drawn in the Settings window's style (kit.rs). It opens on its own, in
 //! the middle of the screen and wide enough for its longest line; it moves and resizes like
 //! Settings, and is remembered where it was left ("SortBounds"). DOCK in its title bar puts it
@@ -1312,7 +1312,7 @@ impl SortWindow {
         let paste = unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_ok() };
         let (first, last) = whole_lines(&self.text, a, b);
         let note = if all_notes(&self.text[first..last]) { "Make it a rule again\tCtrl+/" } else { "Make it a note\tCtrl+/" };
-        let items = vec![
+        let mut items = vec![
             MenuItem::new(EDIT_UNDO, "Undo\tCtrl+Z").disabled(self.undo.is_empty()),
             MenuItem::new(EDIT_REDO, "Redo\tCtrl+Y").disabled(self.redo.is_empty()),
             MenuItem::separator(),
@@ -1327,6 +1327,7 @@ impl SortWindow {
             MenuItem::separator(),
             MenuItem::new(EDIT_SUGGEST, "Suggest words\tCtrl+Space"),
         ];
+        crate::menu::menuicons::dress(&mut items);
         Menu { tag: MENU_EDIT, at: self.menu_at(at), items, right_aligned: false }
     }
 

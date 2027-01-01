@@ -1289,7 +1289,7 @@ impl DetailsPanel {
 
         if open_with {
             let (hover, pressed) = self.look(Hit::OpenWith);
-            button(r, theme, f.open_with, "Open with\u{2026}", hover, pressed, None);
+            button(r, theme, f.open_with, "Open with", hover, pressed, None);
         }
         if can_copy {
             let copied = one.is_some_and(|o| self.copied.as_deref() == Some(o.key.as_str())) && app.note() == Some("Path copied.");

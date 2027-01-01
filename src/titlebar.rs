@@ -461,6 +461,7 @@ impl TitleBar {
             MenuItem::separator(),
             MenuItem::new(PICK_REOPEN, "Reopen closed tab\tCtrl+Shift+T").disabled(!app.can_reopen_tab()),
         ]);
+        crate::menu::menuicons::dress(&mut items);
         Effect::Menu(Menu { tag: MENU_TAB, at, items, right_aligned: false })
     }
 
