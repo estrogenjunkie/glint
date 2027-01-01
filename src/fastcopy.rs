@@ -8,13 +8,16 @@
 //! Only where nothing can go another way than with Windows' engine: every item is new in the
 //! folder it goes to (so there is nothing to ask), there are enough files to be worth it, and
 //! nothing among them is special (links, files that are only online, encrypted files). It never
-//! writes over anything. When something goes wrong on the way, all it made is taken away again and
-//! Windows' engine does the whole copy, with its own questions and messages. So [`copy`] either
-//! did everything, was cancelled, or did nothing.
+//! writes over anything. What can't be copied (a file another program holds, a folder that can't be
+//! read) is left for Windows' engine, which does just those, with its own questions and messages
+//! ([`Copied::left`]). When it's the drive that can't go on (it's full, or gone), all that was made is
+//! taken away again and Windows' engine does the whole copy.
 
 use std::cell::Cell;
 use std::os::windows::fs::MetadataExt;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use windows::core::PCWSTR;
@@ -26,8 +29,8 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::IO::DeviceIoControl;
 
-use crate::fileops::{attributes, distinct_parents, exists, is_same_or_inside, volume_of};
-use crate::folder::{file_name, join, wide_path};
+use crate::fileops::{attributes, distinct_parents, exists, is_same_or_inside, volume_of, win32_code};
+use crate::folder::{file_name, join, parent, wide_path};
 use crate::{copyqueue, fastbin, log, peek};
 
 /// Fewer small files than this: Windows' engine, which is quick enough then.
@@ -48,11 +51,14 @@ const DIRECTORY: u32 = 0x10;
 /// reparse points, offline.
 const SPECIAL: u32 = 0x4000 | 0x400 | peek::NOT_HERE;
 
-/// How a fast copy ended. (Something in the way: None from [`copy`], and nothing is left of it.)
+/// How a fast copy ended. (The drive couldn't go on: None from [`copy`], and nothing is left of it.)
+#[derive(Default)]
 pub struct Copied {
-    /// The full path of each item in the folder it went to.
+    /// The full path of each item it made in the folder it copied to (not of those inside them).
     pub made: Vec<String>,
     pub cancelled: bool,
+    /// What it couldn't copy, for Windows' engine: each item, and the folder its copy goes in.
+    pub left: Vec<(String, String)>,
 }
 
 /// One file or folder to make.
@@ -73,6 +79,8 @@ struct Plan {
     /// How many of `files` are big (over SMALL).
     big: usize,
     bytes: u64,
+    /// Folders that can't be read, as in [`Copied::left`].
+    left: Vec<(String, String)>,
 }
 
 impl Plan {
@@ -95,6 +103,12 @@ pub fn copy(sources: &[String], dest: &str) -> Option<Copied> {
         return None;
     }
     run(sources, dest, &plan, threads())
+}
+
+/// [`copy`] on whatever drive the tests run on, however few files there are.
+#[cfg(test)]
+pub fn copy_anywhere(sources: &[String], dest: &str) -> Option<Copied> {
+    run(sources, dest, &plan(sources, dest)?, threads())
 }
 
 /// Whether `sources` and `dest` are all on solid-state NTFS drives of this PC. Each drive is asked
@@ -120,13 +134,17 @@ fn threads() -> usize {
     std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, THREADS)
 }
 
-/// Goes through `sources`. None when something among them isn't plain, can't be read, or is already
-/// in `dest`.
+/// Goes through `sources`. None when something among them isn't plain, or is already in `dest`.
 fn plan(sources: &[String], dest: &str) -> Option<Plan> {
     let mut plan = Plan::default();
     let mut folders = Vec::new();
+    let mut names = HashSet::new();
     for s in sources {
         let to = join(dest, file_name(s));
+        // (Two of the same name, from two folders: Windows asks what to do.)
+        if !names.insert(file_name(s).to_lowercase()) {
+            return None;
+        }
         let attrs = attributes(s)?;
         if exists(&to) || attrs & SPECIAL != 0 || !plain_name(file_name(s)) {
             return None;
@@ -135,15 +153,23 @@ fn plan(sources: &[String], dest: &str) -> Option<Plan> {
             folders.push((s.clone(), to));
         } else {
             let size = std::fs::metadata(crate::fileops::std_path(s)).ok()?.len();
-            plan.bytes += size;
             plan.files.push(Item { from: s.clone(), to, size, turn: plan.files.len() });
         }
     }
     while let Some((from, to)) = folders.pop() {
-        let first = plan.files.len();
-        // (A folder that can't be opened, or stops half-way, is never taken for an empty one.)
-        for item in std::fs::read_dir(crate::fileops::std_path(&from)).ok()? {
-            let item = item.ok()?;
+        let (first, first_folder) = (plan.files.len(), folders.len());
+        let mut whole = false;
+        // (A folder that can't be opened, or stops half-way, is never taken for an empty one:
+        // Windows' engine does that one.)
+        for item in std::fs::read_dir(crate::fileops::std_path(&from)).into_iter().flat_map(|d| d.map(Some).chain([None])) {
+            let item = match item {
+                Some(Ok(item)) => item,
+                Some(Err(_)) => break,
+                None => {
+                    whole = true;
+                    break;
+                }
+            };
             let about = item.metadata().ok()?; // (as listed: the file isn't opened)
             // (A name that isn't proper text can't be written down as a path here.)
             let name = item.file_name().into_string().ok()?;
@@ -154,12 +180,18 @@ fn plan(sources: &[String], dest: &str) -> Option<Plan> {
             if about.file_attributes() & DIRECTORY != 0 {
                 folders.push((from, to));
             } else {
-                plan.bytes = plan.bytes.saturating_add(about.len());
                 plan.files.push(Item { from, to, size: about.len(), turn: plan.files.len() - first });
             }
         }
+        if !whole {
+            plan.files.truncate(first);
+            folders.truncate(first_folder);
+            plan.left.push((from, parent(&to)?));
+            continue;
+        }
         plan.folders.push(Item { from, to, size: 0, turn: 0 });
     }
+    plan.bytes = plan.files.iter().fold(0, |sum, f| sum.saturating_add(f.size));
     // Small files, one from each folder in turn: threads that make files in the same folder wait
     // for each other, as Windows lets only one at a time change a folder. Big ones by size.
     plan.files.sort_by_key(|f| if f.size > SMALL { (0, u64::MAX - f.size) } else { (1, f.turn as u64) });
@@ -196,16 +228,20 @@ fn run(sources: &[String], dest: &str, plan: &Plan, threads: usize) -> Option<Co
         let small = || Some(next_small.fetch_add(1, Ordering::SeqCst)).filter(|&i| i < plan.files.len());
         if big_first { big().or_else(small) } else { small().or_else(big) }
     };
-    let (bytes, stop) = (AtomicU64::new(0), AtomicBool::new(failed));
+    let (bytes, stop) = (AtomicU64::new(0), AtomicBool::new(false));
+    let left = Mutex::new(plan.left.clone());
     let share = copyqueue::share();
     let work = |big_first: bool| {
         share.enter();
         while !stop.load(Ordering::SeqCst) && copyqueue::between_items() {
             let Some(i) = next(big_first) else { break };
-            if copy_file(&plan.files[i], &bytes, &stop) {
-                made[i].store(true, Ordering::SeqCst);
-            } else if copyqueue::between_items() {
-                stop.store(true, Ordering::SeqCst);
+            let f = &plan.files[i];
+            match copy_file(f, &bytes, &stop) {
+                Ok(()) => made[i].store(true, Ordering::SeqCst),
+                // (Stopped in the middle, by Cancel or a problem in another thread.)
+                Err(_) if stop.load(Ordering::SeqCst) || !copyqueue::between_items() => break,
+                Err(code) if drive_trouble(code) => stop.store(true, Ordering::SeqCst),
+                Err(_) => left.lock().unwrap_or_else(|e| e.into_inner()).push((f.from.clone(), parent(&f.to).unwrap_or_default())),
             }
         }
     };
@@ -224,23 +260,44 @@ fn run(sources: &[String], dest: &str, plan: &Plan, threads: usize) -> Option<Co
             }
         });
     }
-    failed |= stop.load(Ordering::SeqCst);
-    let done = whole && !failed && made.iter().all(|m| m.load(Ordering::SeqCst));
-    if !done && failed {
-        for (f, _) in plan.files.iter().zip(&made).filter(|(_, m)| m.load(Ordering::SeqCst)) {
-            remove_file(&f.to);
-        }
-        // (Inner folders first. One that something else has put a file in meanwhile isn't empty,
-        // so Windows leaves it.)
-        for f in plan.folders[..folders_made].iter().rev() {
-            remove_folder(&f.to);
-        }
+    let made: Vec<&Item> = plan.files.iter().zip(&made).filter(|(_, m)| m.load(Ordering::SeqCst)).map(|(f, _)| f).collect();
+    if failed || stop.load(Ordering::SeqCst) {
+        take_back(&plan.folders[..folders_made], &made);
         log::line("fast copy: something was in the way, Windows' copy engine does it");
         return None;
     }
-    log::line(&format!("fast copy: {} files in {:.0} ms", plan.files.len(), started.elapsed().as_secs_f64() * 1000.0));
-    let made = sources.iter().map(|s| join(dest, file_name(s))).filter(|p| exists(p)).collect();
-    Some(Copied { made, cancelled: !done })
+    let mut left = left.into_inner().unwrap_or_else(|e| e.into_inner());
+    // (Only reads as cancelled when something is missing: a Cancel at the very end stopped nothing.)
+    let cancelled = !whole || made.len() + left.len() < plan.files.len() + plan.left.len();
+    if cancelled {
+        left.clear();
+    }
+    log::line(&format!("fast copy: {} files in {:.0} ms, {} left for Windows", made.len(), started.elapsed().as_secs_f64() * 1000.0, left.len()));
+    // In `dest` itself, only what this copy made: not something of that name that came meanwhile.
+    let new: HashSet<&str> = plan.folders[..folders_made].iter().chain(made).map(|f| f.to.as_str()).collect();
+    let made = sources.iter().map(|s| join(dest, file_name(s))).filter(|p| new.contains(p.as_str())).collect();
+    Some(Copied { made, cancelled, left })
+}
+
+/// Removes the copies `files` and then the folders made for them. (Inner folders first. One that
+/// something else has put a file in meanwhile isn't empty, so Windows leaves it.)
+fn take_back(folders: &[Item], files: &[&Item]) {
+    for f in files {
+        // (Never the only one there is.)
+        if exists(&f.from) {
+            remove_file(&f.to);
+        }
+    }
+    for f in folders.iter().rev() {
+        remove_folder(&f.to);
+    }
+}
+
+/// Whether Windows' error `code` is about the whole drive (full, write-protected, gone), not one file.
+fn drive_trouble(code: u32) -> bool {
+    // ERROR_WRITE_PROTECT, NOT_READY, HANDLE_DISK_FULL, DEV_NOT_EXIST, DISK_FULL, NO_SUCH_DEVICE,
+    // MEDIA_CHANGED, DEVICE_NOT_CONNECTED, DISK_QUOTA_EXCEEDED
+    matches!(code, 19 | 21 | 39 | 55 | 112 | 433 | 1110 | 1167 | 1295)
 }
 
 /// A new folder with the attributes of the one it is a copy of. False if it can't be made, or is
@@ -273,9 +330,9 @@ unsafe extern "system" fn on_part(_: i64, so_far: i64, _: i64, _: i64, _: u32, _
     if copyqueue::between_items() && !watch.stop.load(Ordering::SeqCst) { PROGRESS_CONTINUE } else { PROGRESS_CANCEL }
 }
 
-/// Copies a file, and counts it in `bytes`. False if it couldn't be copied; nothing of it is left
-/// then (CopyFileEx takes a half-made copy away itself).
-fn copy_file(f: &Item, bytes: &AtomicU64, stop: &AtomicBool) -> bool {
+/// Copies a file, and counts it in `bytes`. Windows' error number if it couldn't be copied; nothing
+/// of it is left then (CopyFileEx takes a half-made copy away itself).
+fn copy_file(f: &Item, bytes: &AtomicU64, stop: &AtomicBool) -> Result<(), u32> {
     let (from, to) = (wide_path(&f.from), wide_path(&f.to));
     let watch = Watch { bytes, stop, size: f.size, counted: Cell::new(0) };
     // (A small file is done before there is anything to follow.)
@@ -283,14 +340,13 @@ fn copy_file(f: &Item, bytes: &AtomicU64, stop: &AtomicBool) -> bool {
     // SAFETY: NUL-terminated paths and `watch` outlive the call.
     let copied = unsafe {
         CopyFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), if big { Some(on_part) } else { None }, big.then_some((&raw const watch).cast()), None, COPY_FILE_FAIL_IF_EXISTS)
-    }
-    .is_ok();
-    if copied {
+    };
+    if copied.is_ok() {
         bytes.fetch_add(f.size.max(1) - watch.counted.get(), Ordering::SeqCst);
     } else {
         bytes.fetch_sub(watch.counted.get(), Ordering::SeqCst);
     }
-    copied
+    copied.map_err(|e| win32_code(e.code()).unwrap_or(0))
 }
 
 fn remove_file(path: &str) {
@@ -410,32 +466,78 @@ mod tests {
         assert!(all(from.as_ref()) == all(out.made[0].as_ref()), "the same files, contents and dates");
     }
 
+    fn read_only(path: &std::path::Path, on: bool) {
+        let mut p = std::fs::metadata(path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(on);
+        std::fs::set_permissions(path, p).unwrap();
+    }
+
     #[test]
-    fn a_file_that_cant_be_copied_leaves_nothing_behind() {
+    fn a_file_that_cant_be_copied_is_left_and_the_rest_arrives() {
         use std::os::windows::fs::OpenOptionsExt;
         let s = Scratch::new("locked");
         let from = filled(&s, 300);
-        let mut read_only = std::fs::metadata(s.0.join("Bilder æøå\\nothing.txt")).unwrap().permissions();
-        read_only.set_readonly(true);
-        std::fs::set_permissions(s.0.join("Bilder æøå\\nothing.txt"), read_only).unwrap();
-        let mine = s.0.join("to\\mine.txt");
-        std::fs::write(&mine, "mine").unwrap();
+        let nothing = s.0.join("Bilder æøå\\nothing.txt");
+        read_only(&nothing, true);
+        std::fs::write(s.0.join("to\\mine.txt"), "mine").unwrap();
         let plan = plan(&[from.clone()], &s.at("to")).unwrap();
-        let before = all(from.as_ref());
-        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(s.0.join("Bilder æøå\\3\\inner\\file 150 \u{1f600}.txt"));
-        let held = held.expect("held open");
-        assert!(run(&[from.clone()], &s.at("to"), &plan, threads()).is_none());
+        let held_name = "3\\inner\\file 150 \u{1f600}.txt";
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(join(&from, held_name)).expect("held open");
+        let out = run(&[from.clone()], &s.at("to"), &plan, threads()).expect("the rest is copied");
         drop(held);
-        let left: Vec<_> = std::fs::read_dir(s.0.join("to")).unwrap().flatten().map(|e| e.file_name()).collect();
-        assert_eq!(left, ["mine.txt"], "only what was there before");
-        assert!(before == all(from.as_ref()), "what was to be copied is untouched");
-        #[allow(clippy::permissions_set_readonly_false)]
-        {
-            let nothing = s.0.join("Bilder æøå\\nothing.txt");
-            let mut p = std::fs::metadata(&nothing).unwrap().permissions();
-            p.set_readonly(false);
-            let _ = std::fs::set_permissions(&nothing, p);
+        assert!(!out.cancelled);
+        let to = s.at("to\\Bilder æøå");
+        assert_eq!(out.made, [to.clone()]);
+        assert_eq!(out.left, [(join(&from, held_name), join(&to, "3\\inner"))]);
+        let before = all(from.as_ref());
+        assert!(all(to.as_ref()) == before.iter().filter(|(name, ..)| name != held_name).cloned().collect::<Vec<_>>(), "everything else, as it was");
+        assert!(std::fs::metadata(join(&to, "nothing.txt")).unwrap().permissions().readonly());
+        assert_eq!(std::fs::read_to_string(s.0.join("to\\mine.txt")).unwrap(), "mine");
+        read_only(&nothing, false);
+        read_only(join(&to, "nothing.txt").as_ref(), false);
+    }
+
+    #[test]
+    fn taking_back_removes_the_copies_and_nothing_else() {
+        let s = Scratch::new("back");
+        let from = filled(&s, 40);
+        read_only(&s.0.join("Bilder æøå\\nothing.txt"), true);
+        let to = s.at("to");
+        let plan = plan(&[from.clone()], &to).unwrap();
+        run(&[from.clone()], &to, &plan, 4).expect("copied");
+        let before = all(from.as_ref());
+        // Put in one of the new folders by something else, and one copy whose first is gone.
+        let theirs = s.at("to\\Bilder æøå\\2\\theirs.txt");
+        std::fs::write(&theirs, "theirs").unwrap();
+        let only = plan.files.iter().find(|f| f.from.contains("\\5\\")).unwrap();
+        std::fs::remove_file(&only.from).unwrap();
+        take_back(&plan.folders, &plan.files.iter().collect::<Vec<_>>());
+        let left: Vec<String> = all(to.as_ref()).into_iter().map(|(name, ..)| name).filter(|n| !n.ends_with('\\')).collect();
+        assert_eq!(left, ["Bilder æøå\\2\\theirs.txt".to_string(), only.to[to.len() + 1..].to_string()]);
+        assert_eq!(before.len(), all(from.as_ref()).len() + 1, "what was to be copied is untouched");
+        read_only(&s.0.join("Bilder æøå\\nothing.txt"), false);
+    }
+
+    #[test]
+    fn only_trouble_with_the_drive_stops_everything() {
+        for full_or_gone in [112, 39, 21, 1167] {
+            assert!(drive_trouble(full_or_gone));
         }
+        for one_file in [5, 32, 33, 80, 183, 2, 3, 23, 206, 0] {
+            assert!(!drive_trouble(one_file));
+        }
+    }
+
+    #[test]
+    fn two_items_of_one_name_go_through_windows() {
+        let s = Scratch::new("twins");
+        for dir in ["a", "b"] {
+            std::fs::create_dir(s.0.join(dir)).unwrap();
+        }
+        std::fs::write(s.0.join("a\\Same.txt"), "a").unwrap();
+        std::fs::write(s.0.join("b\\same.TXT"), "b").unwrap();
+        assert!(plan(&[s.at("a\\Same.txt"), s.at("b\\same.TXT")], &s.at("to")).is_none());
     }
 
     #[test]
@@ -513,7 +615,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         assert!(!job.is_finished(), "held");
         copyqueue::cancel(id);
-        assert_eq!(job.join().unwrap(), (false, 0), "cancelled, and nothing of it counted");
+        assert_eq!(job.join().unwrap(), (Err(1235), 0), "cancelled, and nothing of it counted");
         assert_eq!(std::fs::read_dir(join(&to, "big")).unwrap().count(), 0, "no half file is left");
         std::fs::remove_dir(join(&to, "big")).unwrap();
         // On again after a pause, it's all there.

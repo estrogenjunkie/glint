@@ -427,13 +427,14 @@ fn transfer_with(sources: &[String], dest: &str, moving: bool, same_folder: bool
     // was merged into, replaced or skipped - it isn't what this job made or moved, for Ctrl+Z.
     let there: HashSet<String> = sources.iter().map(|s| file_name(s)).filter(|n| exists(&join(dest, n))).map(str::to_lowercase).collect();
     let was_there = |p: &str| parent(p).is_some_and(|d| same_path(&d, dest)) && there.contains(&file_name(p).to_lowercase());
-    // Many files on this PC's own drives: several at once (fastcopy.rs). It does all of them or
-    // leaves nothing behind, and then Windows' engine does the copy as always.
+    // Many files on this PC's own drives: several at once (fastcopy.rs). What it couldn't copy is
+    // Windows' engine's; when nothing goes the fast way, that does the copy as always.
     let fast = if queue && !moving && !same_folder && there.is_empty() { crate::fastcopy::copy(&sources, dest) } else { None };
     let (done, made) = match fast.map(Err).unwrap_or_else(|| Ok(Engine::new(flags))) {
         Err(copied) => {
-            let made = names_in_folder(&copied.made, dest);
-            (Done { aborted: copied.cancelled, made: copied.made, ..Default::default() }, made)
+            let done = after_fast(copied, moving, flags);
+            let made = names_in_folder(&done.made, dest);
+            (done, made)
         }
         Ok(Some(engine)) => {
             let Some(target) = shell_item(dest) else {
@@ -533,6 +534,61 @@ fn transfer_with(sources: &[String], dest: &str, moving: bool, same_folder: bool
     let mut out = Outcome { ok: done.ok() && gone.is_empty(), changed, created: Some((dest.to_string(), names)), moved_folders, undo, ..Default::default() };
     out.note = done.problem(&format!("Failed to {verb} everything")).or(gone_note);
     out
+}
+
+/// What the fast way ([`crate::fastcopy`]) did, with Windows' engine for what it left: each of those
+/// goes into its own folder, with Windows' questions and messages. One result for both.
+fn after_fast(fast: crate::fastcopy::Copied, moving: bool, flags: FILEOPERATION_FLAGS) -> Done {
+    let mut done = Done { aborted: fast.cancelled, made: fast.made, ..Default::default() };
+    if !fast.left.is_empty() {
+        crate::copyqueue::rest_follows();
+        let rest = into_folders(&fast.left, moving, flags);
+        done.made.extend(rest.made);
+        done = Done { made: done.made, aborted: done.aborted || rest.aborted, ..rest };
+    }
+    done
+}
+
+/// Copies or moves each item into the folder beside it, as (item, folder), with Windows' engine.
+fn into_folders(items: &[(String, String)], moving: bool, flags: FILEOPERATION_FLAGS) -> Done {
+    let Some(engine) = Engine::new(flags) else {
+        let from: Vec<String> = items.iter().map(|(item, _)| item.clone()).collect();
+        let to: Vec<String> = items.iter().map(|(item, dir)| join(dir, file_name(item))).collect();
+        return legacy(if moving { FO_MOVE } else { FO_COPY }, &from, &to, FILEOPERATION_FLAGS(flags.0 | FOF_MULTIDESTFILES.0));
+    };
+    let mut folders: HashMap<&str, Option<IShellItem>> = HashMap::new();
+    let mut queued = 0;
+    let failed = |hr: HRESULT| {
+        engine.done.lock().unwrap_or_else(|e| e.into_inner()).error.get_or_insert(hr);
+    };
+    for (path, dir) in items {
+        let folder = folders.entry(dir).or_insert_with(|| engine.item(dir));
+        let (Some(item), Some(folder)) = (engine.item(path), folder) else {
+            // (One that is there but can't be opened is noted by `Engine::item`.)
+            if !exists(path) || !exists(dir) {
+                failed(HRESULT::from_win32(2)); // ERROR_FILE_NOT_FOUND
+            }
+            continue;
+        };
+        // SAFETY: COM calls on live objects of this thread; a null name keeps the item's own.
+        let added = unsafe {
+            if moving {
+                engine.op.MoveItem(&item, &*folder, PCWSTR::null(), None)
+            } else {
+                engine.op.CopyItem(&item, &*folder, PCWSTR::null(), None)
+            }
+        };
+        match added {
+            Ok(()) => queued += 1,
+            Err(e) => failed(e.code()),
+        }
+    }
+    if queued > 0 {
+        return engine.run();
+    }
+    // (Nothing to do is an error of its own to the engine: not asked then.)
+    let mut done = engine.done.lock().unwrap_or_else(|e| e.into_inner());
+    std::mem::take(&mut *done)
 }
 
 /// Extract here / Extract to "Name" (see [`Job::Extract`]), in the copy queue. A cancel removes
@@ -3154,6 +3210,65 @@ mod tests {
         assert!(first.ok && second.ok, "{:?} {:?}", first.note, second.note);
         assert_eq!(first.undo, Some(Step::Made { paths: vec![join(&dest, "a.txt")], what: "copy" }));
         assert_eq!(second.undo, Some(Step::Made { paths: vec![join(&dest, "b.txt")], what: "copy" }), "not the other copy's file");
+    }
+
+    /// `n` small files in a few folders in the folder `name` of `s`, and one in it itself.
+    fn small_files(s: &Scratch, name: &str, n: usize) -> String {
+        let top = s.at(name);
+        std::fs::create_dir(&top).unwrap();
+        put(&top, "top.txt", "top");
+        for i in 0..n {
+            let dir = join(&top, &format!("{}", i % 5));
+            let _ = std::fs::create_dir(&dir);
+            put(&dir, &format!("{i}.txt"), &format!("text {i}"));
+        }
+        top
+    }
+
+    const COPY_FLAGS: FILEOPERATION_FLAGS = FILEOPERATION_FLAGS(FOF_ALLOWUNDO.0 | FOF_NOCONFIRMMKDIR.0);
+
+    #[test]
+    fn what_the_fast_copy_left_goes_into_its_own_folder_through_windows() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _com = ComGuard::init();
+        let s = Scratch::new("after-fast");
+        let from = small_files(&s, "from", 60);
+        let dest = s.at("dest");
+        std::fs::create_dir(&dest).unwrap();
+        let loose = put(&s.0, "loose.txt", "loose");
+        let held: Vec<_> = [join(&from, "3\\33.txt"), loose.clone()].iter().map(|p| std::fs::OpenOptions::new().read(true).share_mode(0).open(p).unwrap()).collect();
+        let fast = crate::fastcopy::copy_anywhere(&[from.clone(), loose.clone()], &dest).expect("the rest is copied");
+        assert!(!fast.cancelled);
+        assert_eq!(fast.made, [join(&dest, "from")], "the file in the way isn't there yet");
+        let mut left = fast.left.clone();
+        left.sort();
+        assert_eq!(left, [(join(&from, "3\\33.txt"), join(&dest, "from\\3")), (loose.clone(), dest.clone())]);
+        assert_eq!(files_below(&dest), 60);
+        // Still held: Windows can't either, and says so. What was copied stays.
+        let again = crate::fastcopy::Copied { made: fast.made.clone(), cancelled: false, left: fast.left.clone() };
+        let done = after_fast(again, false, COPY_FLAGS);
+        assert!(!done.ok(), "{done:?}");
+        assert_eq!(files_below(&dest), 60);
+        // Let go of: it goes to its own place, and counts as part of the same copy.
+        drop(held);
+        let done = after_fast(fast, false, COPY_FLAGS);
+        assert!(done.ok(), "{done:?}");
+        assert_eq!(read(&join(&dest, "from\\3\\33.txt")), "text 33");
+        assert_eq!(read(&join(&dest, "loose.txt")), "loose");
+        let mut names = names_in_folder(&done.made, &dest);
+        names.sort();
+        assert_eq!(names, ["from", "loose.txt"]);
+        assert_eq!(files_below(&dest), 62);
+        assert_eq!(read(&loose), "loose", "a copy: the first is still there");
+    }
+
+    #[test]
+    fn a_left_item_that_went_away_meanwhile_is_told() {
+        let _com = ComGuard::init();
+        let s = Scratch::new("left-gone");
+        let done = into_folders(&[(s.at("never.txt"), s.0.clone())], false, COPY_FLAGS);
+        assert!(!done.ok());
+        assert_eq!(done.problem("Failed to copy everything").as_deref(), Some("Failed to copy everything: it isn't there any more."));
     }
 
     #[test]

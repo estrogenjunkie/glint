@@ -20,6 +20,8 @@ pub struct Task {
     total: AtomicU64,
     /// How far it is, in millionths (from the copy engine's reports).
     done_ppm: AtomicU64,
+    /// Where the reports of its present part start from ([`rest_follows`]).
+    floor_ppm: AtomicU64,
     paused: AtomicBool,
     cancelled: AtomicBool,
     /// Its size is being counted ([`Ticket::counting`]): the list says so instead of "Waiting".
@@ -100,6 +102,7 @@ impl Ticket {
             label,
             total: AtomicU64::new(0),
             done_ppm: AtomicU64::new(0),
+            floor_ppm: AtomicU64::new(0),
             paused: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             counting: AtomicBool::new(false),
@@ -188,7 +191,8 @@ impl Share {
 pub fn progress(total: u32, so_far: u32) -> bool {
     let Some(task) = CURRENT.with(|c| c.borrow().clone()) else { return true };
     if total > 0 {
-        let ppm = (so_far as u64 * 1_000_000 / total as u64).min(1_000_000);
+        let floor = task.floor_ppm.load(Ordering::SeqCst);
+        let ppm = floor + (so_far as u64 * (1_000_000 - floor) / total as u64).min(1_000_000 - floor);
         let before = task.done_ppm.swap(ppm, Ordering::SeqCst);
         // (About four repaints a second at most: the window repaints the list when it's woken.)
         if ppm / 2_500 != before / 2_500 {
@@ -196,6 +200,16 @@ pub fn progress(total: u32, so_far: u32) -> bool {
         }
     }
     still_on(&task)
+}
+
+/// Another part of this thread's task starts, whose reports count from nothing again (Windows' copy
+/// engine does what the fast way left): the bar goes on from where it is.
+pub fn rest_follows() {
+    CURRENT.with(|c| {
+        if let Some(task) = c.borrow().as_ref() {
+            task.floor_ppm.store(task.done_ppm.load(Ordering::SeqCst), Ordering::SeqCst);
+        }
+    });
 }
 
 /// Whether this thread's task is paused now ([`progress`] would hold it).
@@ -374,6 +388,21 @@ mod tests {
         let paused_for = t.0.timing.lock().unwrap().1;
         assert!(paused_for >= Duration::from_millis(300), "{paused_for:?}");
         assert!(paused_for < Duration::from_millis(1200) + before.elapsed(), "once, not eight times: {paused_for:?}");
+    }
+
+    #[test]
+    fn a_second_part_goes_on_from_where_the_first_stopped() {
+        let t = Ticket::join("queue test: two parts".into());
+        Share(Some(t.0.clone())).enter();
+        let done = || t.0.done_ppm.load(Ordering::SeqCst);
+        assert!(progress(100, 80));
+        rest_follows();
+        assert!(progress(10, 0));
+        assert_eq!(done(), 800_000, "never back to the start");
+        assert!(progress(10, 5));
+        assert_eq!(done(), 900_000);
+        assert!(progress(10, 20));
+        assert_eq!(done(), 1_000_000);
     }
 
     #[test]
