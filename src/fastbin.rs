@@ -118,6 +118,21 @@ pub fn drive_letter(path: &str) -> Option<char> {
 
 /// The drive ("C:\\") a full path is on, if that is a fixed NTFS drive of this PC.
 pub fn ntfs_drive_of(path: &str) -> Option<String> {
+    fixed_drive_of(path).filter(|d| d.system == "NTFS").map(|d| d.root)
+}
+
+/// A fixed drive of this PC.
+pub struct FixedDrive {
+    /// "C:\\".
+    pub root: String,
+    /// "NTFS", "exFAT", "ReFS"...
+    pub system: String,
+    /// Whether its files can have extra streams (the "came from the internet" mark is one).
+    pub streams: bool,
+}
+
+/// The drive a full path is on, if that is a fixed drive of this PC.
+pub fn fixed_drive_of(path: &str) -> Option<FixedDrive> {
     let root = format!("{}:\\", drive_letter(path)?);
     let w = wide(&root);
     // SAFETY: NUL-terminated root that outlives the call.
@@ -125,10 +140,12 @@ pub fn ntfs_drive_of(path: &str) -> Option<String> {
         return None; // not DRIVE_FIXED
     }
     let mut system = [0u16; 32];
-    // SAFETY: as above; `system` is a valid buffer.
-    unsafe { GetVolumeInformationW(PCWSTR(w.as_ptr()), None, None, None, None, Some(&mut system)) }.ok()?;
+    let mut can = 0u32;
+    // SAFETY: as above; `system` is a valid buffer, `can` a valid out-pointer.
+    unsafe { GetVolumeInformationW(PCWSTR(w.as_ptr()), None, None, None, Some(&mut can), Some(&mut system)) }.ok()?;
     let len = system.iter().position(|&c| c == 0).unwrap_or(system.len());
-    (String::from_utf16_lossy(&system[..len]) == "NTFS").then_some(root)
+    let streams = can & 0x40000 != 0; // FILE_NAMED_STREAMS
+    Some(FixedDrive { root, system: String::from_utf16_lossy(&system[..len]), streams })
 }
 
 /// Whether drive `root`'s bin can take items the fast way: your bin folder is there (Windows

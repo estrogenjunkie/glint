@@ -5,6 +5,9 @@
 //! dates, its attributes and its extra streams (the "came from the internet" mark) along. Big files
 //! among them go along: a few threads start with those, so none is left for the end on its own.
 //!
+//! That is for fixed drives with NTFS, exFAT or ReFS. What a drive can't hold (extra streams, on
+//! exFAT) isn't dropped without a word: such files are left for Windows' engine.
+//!
 //! Only where nothing can go another way than with Windows' engine: every item is new in the
 //! folder it goes to (so there is nothing to ask), there are enough files to be worth it, and
 //! nothing among them is special (links, files that are only online, encrypted files). It never
@@ -23,9 +26,9 @@ use std::time::Duration;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    CopyFileExW, CreateDirectoryExW, CreateFileW, DeleteFileW, GetDiskFreeSpaceExW, RemoveDirectoryW, SetFileAttributesW, COPYPROGRESSROUTINE_PROGRESS,
+    CopyFileExW, CreateDirectoryExW, CreateFileW, DeleteFileW, FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard, GetDiskFreeSpaceExW, RemoveDirectoryW, SetFileAttributesW, COPYPROGRESSROUTINE_PROGRESS,
     COPY_FILE_FAIL_IF_EXISTS, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, LPPROGRESS_ROUTINE_CALLBACK_REASON,
-    OPEN_EXISTING, PROGRESS_CANCEL, PROGRESS_CONTINUE,
+    OPEN_EXISTING, PROGRESS_CANCEL, PROGRESS_CONTINUE, WIN32_FIND_STREAM_DATA,
 };
 use windows::Win32::System::IO::DeviceIoControl;
 
@@ -81,6 +84,9 @@ struct Plan {
     bytes: u64,
     /// Folders that can't be read, as in [`Copied::left`].
     left: Vec<(String, String)>,
+    /// The drive it goes to can't hold extra streams (exFAT): a file that has some is left for
+    /// Windows' engine, which knows which matter, and asks.
+    no_streams: bool,
 }
 
 impl Plan {
@@ -95,10 +101,11 @@ impl Plan {
 /// Copies `sources` into the folder `dest`, if this way is right for them. None: Windows' engine
 /// should do it; nothing has changed.
 pub fn copy(sources: &[String], dest: &str) -> Option<Copied> {
-    if !drives_fit(sources, dest) || sources.iter().any(|s| is_same_or_inside(dest, s)) {
+    let no_streams = !drives_fit(sources, dest)?;
+    if sources.iter().any(|s| is_same_or_inside(dest, s)) {
         return None;
     }
-    let plan = plan(sources, dest)?;
+    let plan = plan(sources, dest, no_streams)?;
     if !plan.worth_it() || room(dest)? < plan.bytes.saturating_add(plan.bytes / 8) + 64 * 1024 * 1024 {
         return None;
     }
@@ -108,25 +115,28 @@ pub fn copy(sources: &[String], dest: &str) -> Option<Copied> {
 /// [`copy`] on whatever drive the tests run on, however few files there are.
 #[cfg(test)]
 pub fn copy_anywhere(sources: &[String], dest: &str) -> Option<Copied> {
-    run(sources, dest, &plan(sources, dest)?, threads())
+    run(sources, dest, &plan(sources, dest, false)?, threads())
 }
 
-/// Whether `sources` and `dest` are all on solid-state NTFS drives of this PC. Each drive is asked
-/// once, however many items there are.
-fn drives_fit(sources: &[String], dest: &str) -> bool {
-    let mut asked: Vec<(char, bool)> = Vec::new();
+/// Whether `sources` and `dest` are all on solid-state drives of this PC, with a file system whose
+/// copies this knows about; if so, whether the one of `dest` can hold extra streams. Each drive is
+/// asked once, however many items there are.
+fn drives_fit(sources: &[String], dest: &str) -> Option<bool> {
+    let mut asked: Vec<(char, Option<bool>)> = Vec::new();
     let mut fits = |path: &str| {
-        let Some(letter) = fastbin::drive_letter(path) else { return false };
-        if let Some(&(_, fits)) = asked.iter().find(|(l, _)| *l == letter) {
-            return fits;
+        let letter = fastbin::drive_letter(path)?;
+        if let Some(&(_, streams)) = asked.iter().find(|(l, _)| *l == letter) {
+            return streams;
         }
-        let fits = fastbin::ntfs_drive_of(path).is_some_and(|d| solid_state(&d));
-        asked.push((letter, fits));
-        fits
+        let drive = fastbin::fixed_drive_of(path).filter(|d| matches!(d.system.as_str(), "NTFS" | "exFAT" | "ReFS") && solid_state(&d.root));
+        let streams = drive.map(|d| d.streams);
+        asked.push((letter, streams));
+        streams
     };
     // (Another disk can be mounted in a folder of a drive: what the letter says isn't true there.)
     let on_its_letter = |dir: &str| volume_of(dir).len() == 2;
-    fits(&join(dest, "x")) && sources.iter().all(|s| fits(s)) && on_its_letter(dest) && distinct_parents(sources).iter().all(|d| on_its_letter(d))
+    let streams = fits(&join(dest, "x"))?;
+    (sources.iter().all(|s| fits(s).is_some()) && on_its_letter(dest) && distinct_parents(sources).iter().all(|d| on_its_letter(d))).then_some(streams)
 }
 
 /// How many files at once on this PC.
@@ -135,8 +145,8 @@ fn threads() -> usize {
 }
 
 /// Goes through `sources`. None when something among them isn't plain, or is already in `dest`.
-fn plan(sources: &[String], dest: &str) -> Option<Plan> {
-    let mut plan = Plan::default();
+fn plan(sources: &[String], dest: &str, no_streams: bool) -> Option<Plan> {
+    let mut plan = Plan { no_streams, ..Default::default() };
     let mut folders = Vec::new();
     let mut names = HashSet::new();
     for s in sources {
@@ -182,6 +192,9 @@ fn plan(sources: &[String], dest: &str) -> Option<Plan> {
             } else {
                 plan.files.push(Item { from, to, size: about.len(), turn: plan.files.len() - first });
             }
+        }
+        if whole && no_streams && has_streams(&from) {
+            return None;
         }
         if !whole {
             plan.files.truncate(first);
@@ -236,7 +249,8 @@ fn run(sources: &[String], dest: &str, plan: &Plan, threads: usize) -> Option<Co
         while !stop.load(Ordering::SeqCst) && copyqueue::between_items() {
             let Some(i) = next(big_first) else { break };
             let f = &plan.files[i];
-            match copy_file(f, &bytes, &stop) {
+            let copied = if plan.no_streams && has_streams(&f.from) { Err(0) } else { copy_file(f, &bytes, &stop) };
+            match copied {
                 Ok(()) => made[i].store(true, Ordering::SeqCst),
                 // (Stopped in the middle, by Cancel or a problem in another thread.)
                 Err(_) if stop.load(Ordering::SeqCst) || !copyqueue::between_items() => break,
@@ -298,6 +312,34 @@ fn drive_trouble(code: u32) -> bool {
     // ERROR_WRITE_PROTECT, NOT_READY, HANDLE_DISK_FULL, DEV_NOT_EXIST, DISK_FULL, NO_SUCH_DEVICE,
     // MEDIA_CHANGED, DEVICE_NOT_CONNECTED, DISK_QUOTA_EXCEEDED
     matches!(code, 19 | 21 | 39 | 55 | 112 | 433 | 1110 | 1167 | 1295)
+}
+
+/// Whether a file or folder has more than its contents: extra streams, which not every drive can
+/// hold. True when Windows can't say.
+fn has_streams(path: &str) -> bool {
+    let w = wide_path(path);
+    let mut data = WIN32_FIND_STREAM_DATA::default();
+    // SAFETY: a NUL-terminated path and a valid structure, which outlive the calls; the handle is
+    // closed.
+    unsafe {
+        let found = match FindFirstStreamW(PCWSTR(w.as_ptr()), FindStreamInfoStandard, (&raw mut data).cast(), None) {
+            Ok(found) => found,
+            // ERROR_HANDLE_EOF: none at all (a folder). ERROR_INVALID_PARAMETER: its own drive
+            // has no streams either.
+            Err(e) => return !matches!(win32_code(e.code()), Some(38 | 87)),
+        };
+        let more = loop {
+            let len = data.cStreamName.iter().position(|&c| c == 0).unwrap_or(data.cStreamName.len());
+            if String::from_utf16_lossy(&data.cStreamName[..len]) != "::$DATA" {
+                break true;
+            }
+            if let Err(e) = FindNextStreamW(found, (&raw mut data).cast()) {
+                break win32_code(e.code()) != Some(38);
+            }
+        };
+        let _ = FindClose(found);
+        more
+    }
 }
 
 /// A new folder with the attributes of the one it is a copy of. False if it can't be made, or is
@@ -458,7 +500,7 @@ mod tests {
     fn everything_arrives_as_it_was() {
         let s = Scratch::new("all");
         let from = filled(&s, 500);
-        let plan = plan(&[from.clone()], &s.at("to")).expect("plain files");
+        let plan = plan(&[from.clone()], &s.at("to"), false).expect("plain files");
         assert_eq!(plan.files.len(), 501);
         let out = run(&[from.clone()], &s.at("to"), &plan, threads()).expect("copied");
         assert!(!out.cancelled);
@@ -481,7 +523,7 @@ mod tests {
         let nothing = s.0.join("Bilder æøå\\nothing.txt");
         read_only(&nothing, true);
         std::fs::write(s.0.join("to\\mine.txt"), "mine").unwrap();
-        let plan = plan(&[from.clone()], &s.at("to")).unwrap();
+        let plan = plan(&[from.clone()], &s.at("to"), false).unwrap();
         let held_name = "3\\inner\\file 150 \u{1f600}.txt";
         let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(join(&from, held_name)).expect("held open");
         let out = run(&[from.clone()], &s.at("to"), &plan, threads()).expect("the rest is copied");
@@ -504,7 +546,7 @@ mod tests {
         let from = filled(&s, 40);
         read_only(&s.0.join("Bilder æøå\\nothing.txt"), true);
         let to = s.at("to");
-        let plan = plan(&[from.clone()], &to).unwrap();
+        let plan = plan(&[from.clone()], &to, false).unwrap();
         run(&[from.clone()], &to, &plan, 4).expect("copied");
         let before = all(from.as_ref());
         // Put in one of the new folders by something else, and one copy whose first is gone.
@@ -517,6 +559,27 @@ mod tests {
         assert_eq!(left, ["Bilder æøå\\2\\theirs.txt".to_string(), only.to[to.len() + 1..].to_string()]);
         assert_eq!(before.len(), all(from.as_ref()).len() + 1, "what was to be copied is untouched");
         read_only(&s.0.join("Bilder æøå\\nothing.txt"), false);
+    }
+
+    #[test]
+    fn a_file_with_a_mark_the_drive_cant_hold_is_left_for_windows() {
+        let s = Scratch::new("streams");
+        let from = filled(&s, 60);
+        // (The drive the tests run on has streams: NTFS.)
+        let marked = join(&from, "4\\inner\\file 4 \u{1f600}.txt");
+        std::fs::write(format!("{marked}:Zone.Identifier"), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        assert!(has_streams(&marked) && !has_streams(&join(&from, "nothing.txt")) && !has_streams(&from));
+        assert!(has_streams(&join(&from, "not there")), "can't say: Windows' engine");
+        let to = s.at("to");
+        let out = run(&[from.clone()], &to, &plan(&[from.clone()], &to, true).unwrap(), threads()).expect("copied");
+        assert_eq!(out.left, [(marked, join(&to, "Bilder æøå\\4\\inner"))]);
+        // A drive that can: it all goes, marks too.
+        std::fs::remove_dir_all(&out.made[0]).unwrap();
+        let out = run(&[from.clone()], &to, &plan(&[from.clone()], &to, false).unwrap(), threads()).expect("copied");
+        assert!(out.left.is_empty() && has_streams(&join(&to, "Bilder æøå\\4\\inner\\file 4 \u{1f600}.txt")));
+        // A folder with one: Windows does it all.
+        std::fs::write(format!("{from}\\2:note"), "x").unwrap();
+        assert!(plan(&[from], &s.at("to2"), true).is_none());
     }
 
     #[test]
@@ -537,7 +600,7 @@ mod tests {
         }
         std::fs::write(s.0.join("a\\Same.txt"), "a").unwrap();
         std::fs::write(s.0.join("b\\same.TXT"), "b").unwrap();
-        assert!(plan(&[s.at("a\\Same.txt"), s.at("b\\same.TXT")], &s.at("to")).is_none());
+        assert!(plan(&[s.at("a\\Same.txt"), s.at("b\\same.TXT")], &s.at("to"), false).is_none());
     }
 
     #[test]
@@ -545,10 +608,10 @@ mod tests {
         let s = Scratch::new("over");
         let from = filled(&s, 300);
         let there = s.0.join("to\\Bilder æøå");
-        let ready = plan(&[from.clone()], &s.at("to")).unwrap();
+        let ready = plan(&[from.clone()], &s.at("to"), false).unwrap();
         std::fs::create_dir(&there).unwrap();
         std::fs::write(there.join("nothing.txt"), "already here").unwrap();
-        assert!(plan(&[from.clone()], &s.at("to")).is_none(), "seen before it starts");
+        assert!(plan(&[from.clone()], &s.at("to"), false).is_none(), "seen before it starts");
         // And when it came after the look: the folder isn't new, so nothing is done or taken away.
         assert!(run(&[from], &s.at("to"), &ready, threads()).is_none());
         assert_eq!(std::fs::read_to_string(there.join("nothing.txt")).unwrap(), "already here");
@@ -598,7 +661,7 @@ mod tests {
             std::fs::write(from.join(format!("{i}.bin")), vec![i as u8; 64 * 1024 * 1024]).unwrap();
         }
         let (sources, to) = (vec![from.to_string_lossy().into_owned()], s.at("to"));
-        let plan = plan(&sources, &to).unwrap();
+        let plan = plan(&sources, &to, false).unwrap();
         assert_eq!((plan.big, plan.files.len()), (4, 4));
         // The first report about the file finds the copy paused.
         assert!(make_folder(&plan.folders[0]));
@@ -619,7 +682,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(join(&to, "big")).unwrap().count(), 0, "no half file is left");
         std::fs::remove_dir(join(&to, "big")).unwrap();
         // On again after a pause, it's all there.
-        let again = super::plan(&sources, &to).unwrap();
+        let again = super::plan(&sources, &to, false).unwrap();
         let (id, job) = queued("fast copy test: on again", {
             let (sources, to) = (sources.clone(), to.clone());
             move || run(&sources, &to, &again, 4)
@@ -654,7 +717,7 @@ mod tests {
         for (name, mb) in [("a.bin", 3), ("b.bin", 40), ("c.bin", 9)] {
             std::fs::write(join(&from, name), (0..mb * 1024 * 1024u32).map(|i| (i % 251) as u8).collect::<Vec<_>>()).unwrap();
         }
-        let plan = plan(&[from.clone()], &s.at("to")).unwrap();
+        let plan = plan(&[from.clone()], &s.at("to"), false).unwrap();
         assert_eq!(plan.files[..plan.big].iter().map(|f| file_name(&f.from)).collect::<Vec<_>>(), ["b.bin", "c.bin", "a.bin"], "biggest first");
         for threads in [1, 3, 16] {
             let out = run(&[from.clone()], &s.at("to"), &plan, threads).expect("copied");
@@ -678,7 +741,7 @@ mod tests {
     fn files_come_from_each_folder_in_turn() {
         let s = Scratch::new("turn");
         let from = filled(&s, 70);
-        let plan = plan(&[from], &s.at("to")).unwrap();
+        let plan = plan(&[from], &s.at("to"), false).unwrap();
         let folder = |i: usize| crate::folder::parent(&plan.files[i].to);
         // Seven folders of ten files, and the one file at the top: the first eight are all from
         // different folders.
@@ -700,7 +763,7 @@ mod tests {
             for i in 0..counts.len() {
                 let n = counts[(i + round) % counts.len()];
                 let start = std::time::Instant::now();
-                let plan = plan(&[from.clone()], &to).expect("plain files, and nothing there yet");
+                let plan = plan(&[from.clone()], &to, false).expect("plain files, and nothing there yet");
                 let listed = start.elapsed();
                 let out = run(&[from.clone()], &to, &plan, n).expect("copied");
                 println!("{n:>2} at once: {:>5} ms, of which listing {} ms ({} files)", start.elapsed().as_millis(), listed.as_millis(), plan.files.len());
