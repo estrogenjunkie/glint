@@ -1587,7 +1587,20 @@ impl AppState {
     fn go(&mut self, input: &str) {
         // (Typed in other capitals: the folder's real names show. Not waited for long: a disk
         // that has spun down, or a link to a server that's away, would freeze the window.)
-        let path = folder::real_case_within(&folder::resolve(input, &self.tab().path), folder::REAL_CASE_WAIT);
+        self.go_to(folder::real_case_within(&folder::resolve(input, &self.tab().path), folder::REAL_CASE_WAIT));
+    }
+
+    /// Goes to `path`, an item in the listing of `place`. The disk named it, so its capitals are
+    /// right and the disk isn't asked again before anything happens. (Home, a tag's page: kept from
+    /// before, maybe in other capitals, so those are looked up as typed ones are.)
+    fn go_to_listed(&mut self, path: &str, place: &str) {
+        if folder::is_place(place) {
+            return self.navigate(path);
+        }
+        self.go_to(folder::resolve(path, &self.tab().path));
+    }
+
+    fn go_to(&mut self, path: String) {
         let t = self.tab_mut();
         if path == t.path {
             self.refresh();
@@ -2410,8 +2423,9 @@ impl AppState {
         let t = self.tab();
         let Some(e) = t.folder.entries.get(index) else { return };
         let path = e.path_in(&t.folder.path);
+        let place = t.folder.path.clone();
         if e.is_container() {
-            self.navigate(&path);
+            self.go_to_listed(&path, &place);
         } else if recent::guessed(&t.folder, index) || extraplaces::guessed(&t.folder, index) {
             // A favorite on another computer (or a tagged item on a drive that didn't answer) that
             // looks like a file by its name: going there shows it if it's a folder after all, and
@@ -2421,7 +2435,7 @@ impl AppState {
             // A .zip or .7z opens like a folder (archive.rs) - one inside another too, at its path
             // inside that one ("outer.zip\sub\inner.zip"), so Up, Back and the path bar go back
             // into the outer archive, not to Glint's temporary folder it's read from.
-            self.navigate(&path);
+            self.go_to_listed(&path, &place);
         } else if let Some((archive, inner)) = crate::archive::split(&t.folder.path) {
             // A file inside a .zip or .7z: taken out to Glint's temporary folder, then opened there.
             let item = if inner.is_empty() { e.name.to_string() } else { format!("{inner}\\{}", e.name) };
@@ -3669,6 +3683,67 @@ mod tests {
         t.view_mode = ViewMode::Details;
         t.set_group(GroupBy::Type);
         assert_eq!(t.group_by, GroupBy::Type);
+    }
+
+    /// A click on a listed folder goes there without asking the disk how it spells it: the listing
+    /// says so already. A typed path, and one from a page that only remembers it, are looked up.
+    #[test]
+    fn a_click_on_a_listed_folder_asks_the_disk_nothing() {
+        let dir = std::env::temp_dir().join(format!("glint-listed-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Photos")).unwrap();
+        let d = dir.to_string_lossy().into_owned();
+        // (A listing that spells it another way than the disk shows which of the two is used.)
+        let (listed, real) = (format!("{d}\\PHOTOS"), folder::real_case(&format!("{d}\\PHOTOS")));
+        assert_ne!(listed, real);
+        let mut a = AppState::for_tests(Settings::default());
+        let show = |a: &mut AppState, place: &str, e: Entry| {
+            let t = &mut a.tabs[0];
+            t.path = place.into();
+            t.loading = None;
+            apply_listing(t, Folder { path: place.into(), entries: vec![e], ..Default::default() });
+        };
+        let photos = |target: Option<String>| Entry { kind: EntryKind::Folder, rare: target.and_then(folder::Rare::at), ..file("PHOTOS") };
+        show(&mut a, &d, photos(None));
+        a.open_entry(0);
+        assert_eq!((a.tab().path.as_str(), a.tab().back.last()), (listed.as_str(), Some(&d)), "as listed");
+        assert!(a.tab().loading.is_some());
+        // Typed, and from Home. (Tried again: a busy PC may not answer in time, and then it's as typed.)
+        let looked_up = |a: &mut AppState, go: &dyn Fn(&mut AppState)| {
+            (0..50).any(|_| {
+                std::thread::sleep(Duration::from_millis(20));
+                go(a);
+                a.tab().path == real
+            })
+        };
+        assert!(looked_up(&mut a, &|a| {
+            show(a, &d, photos(None));
+            a.navigate("photos");
+        }));
+        assert!(looked_up(&mut a, &|a| {
+            show(a, recent::LOCATION, photos(Some(listed.clone())));
+            a.open_entry(0);
+        }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Last seen files that come after a server's first rows (it went away on the way) take their
+    /// place, marked as what they are.
+    #[test]
+    fn last_seen_files_take_the_place_of_first_rows() {
+        let mut app = AppState::for_tests(Settings::default());
+        let path = "\\\\nas\\shared";
+        let of = |names: &[&str], last_seen| Folder { path: path.into(), entries: names.iter().map(|n| file(n)).collect(), last_seen, ..Default::default() };
+        let t = &mut app.tabs[0];
+        t.path = path.into();
+        t.loading = Some(Pending { generation: 77, started: Instant::now() });
+        let tab_id = t.id;
+        app.tx.send(Loaded::Early { tab_id, generation: 77, folder: of(&["a.txt"], None) }).unwrap();
+        assert!(app.receive());
+        assert!(app.tabs[0].folder.early && app.tabs[0].view.len() == 1);
+        app.tx.send(Loaded::Folder { tab_id, generation: 77, folder: of(&["a.txt", "b.txt"], Some(5)), finished: Instant::now() }).unwrap();
+        assert!(app.receive());
+        let t = &app.tabs[0];
+        assert!(!t.folder.early && t.folder.last_seen == Some(5) && t.view.len() == 2 && t.loading.is_none());
     }
 
     /// The last seen files of a slow server give way to its real answer, an error too.

@@ -108,9 +108,9 @@ impl AppState {
         if !e.is_container() {
             return;
         }
-        let path = e.path_in(&t.folder.path);
+        let (path, place) = (e.path_in(&t.folder.path), t.folder.path.clone());
         let keep = std::mem::replace(&mut self.active, other);
-        self.go(&path);
+        self.go_to_listed(&path, &place);
         self.active = keep;
     }
 
