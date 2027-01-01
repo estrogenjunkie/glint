@@ -342,7 +342,25 @@ pub fn read(path: &str) -> Folder {
 }
 
 /// When a read that is still going first shows what it has. (Most folders are done long before.)
-const EARLY_AFTER: Duration = Duration::from_millis(250);
+const EARLY_AFTER: Duration = Duration::from_millis(100);
+/// From this many items by then on, the drive is a quick one with a big folder: all of it is
+/// probably there in a moment, so it gets a little longer (BIG_EARLY_AFTER).
+const EARLY_BIG: usize = 20_000;
+const BIG_EARLY_AFTER: Duration = Duration::from_millis(250);
+/// The second showing comes no sooner than this, so in a folder read within a second the rows move
+/// once at most: when the rest of them comes.
+const EARLY_AGAIN: Duration = Duration::from_secs(1);
+
+/// How far into a read what it has so far (`count` items) is shown: `last` is when that was done
+/// before, if it was. Each time three times later than the last, so showing them costs little of
+/// the read.
+fn early_at(last: Option<Duration>, count: usize) -> Duration {
+    match last {
+        None if count >= EARLY_BIG => BIG_EARLY_AFTER,
+        None => EARLY_AFTER,
+        Some(at) => (at * 3).max(EARLY_AGAIN),
+    }
+}
 
 fn read_with(path: &str, mut early: Option<&mut dyn FnMut(Folder)>) -> Folder {
     let start = Instant::now();
@@ -368,12 +386,11 @@ fn read_with(path: &str, mut early: Option<&mut dyn FnMut(Folder)>) -> Folder {
         crate::archive::read(&archive, &inner, path)
     } else {
         let mut f = Folder { path: path.to_string(), ..Default::default() };
-        // Each time three times later than the last, so showing them costs little of the read.
-        let mut next = EARLY_AFTER;
+        let mut last = None;
         let listed = list_dir(path, |so_far| {
-            if let Some(show) = early.as_mut().filter(|_| start.elapsed() >= next) {
+            if let Some(show) = early.as_mut().filter(|_| start.elapsed() >= early_at(last, so_far.len())) {
                 show(Folder { path: path.to_string(), entries: so_far.to_vec(), ..Default::default() });
-                next = start.elapsed() * 3;
+                last = Some(start.elapsed());
             }
         });
         match listed {
@@ -2112,6 +2129,19 @@ mod tests {
     }
     fn sort_view_by<K: Ord + Sync>(entries: &[Entry], view: &mut [u32], descending: bool, folders_first: bool, values: &[Option<K>]) {
         super::sort_view_by(&names_for(entries, view, &mut None), view, descending, folders_first, values);
+    }
+
+    /// A slow read shows its first rows soon, and the next ones only after a while: in one that takes
+    /// less than a second the rows move once at most.
+    #[test]
+    fn a_slow_read_shows_its_first_rows_once_within_a_second() {
+        let ms = Duration::from_millis;
+        assert_eq!(early_at(None, 128), ms(100));
+        assert_eq!(early_at(None, EARLY_BIG), ms(250), "a quick drive with a big folder");
+        assert_eq!(early_at(Some(ms(100)), 256), ms(1000));
+        assert_eq!(early_at(Some(ms(330)), 256), ms(1000));
+        assert_eq!(early_at(Some(ms(1000)), 100_000), ms(3000));
+        assert_eq!(early_at(Some(ms(3000)), 100_000), ms(9000));
     }
 
     #[test]

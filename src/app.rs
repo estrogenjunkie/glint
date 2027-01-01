@@ -1809,12 +1809,20 @@ impl AppState {
         let started = shell::background("read folder", move || {
             let _com = ComGuard::init();
             armed.wait();
+            let (tx1, hwnd1) = (tx.clone(), hwnd.clone());
+            let mut early = move |folder| {
+                if tx1.send(Loaded::Early { tab_id, generation, folder }).is_ok() {
+                    wake(&hwnd1);
+                }
+            };
             // A network folder that doesn't answer within a second shows its last seen files
             // meanwhile (lastseen.rs). (Not a computer's own list of what it shares: that isn't kept.)
             if crate::lastseen::is_network(&path) && !extraplaces::is_server(&path) && crate::archive::split(&path).is_none() {
                 let (tx2, hwnd2) = (tx.clone(), hwnd.clone());
                 crate::lastseen::read(
                     &path,
+                    by,
+                    early,
                     |folder| {
                         if tx.send(Loaded::Folder { tab_id, generation, folder, finished: Instant::now() }).is_ok() {
                             wake(&hwnd);
@@ -1828,11 +1836,7 @@ impl AppState {
                 );
                 return;
             }
-            let folder = folder::read_sorted(&path, by, Some(&mut |folder| {
-                if tx.send(Loaded::Early { tab_id, generation, folder }).is_ok() {
-                    wake(&hwnd);
-                }
-            }));
+            let folder = folder::read_sorted(&path, by, Some(&mut early));
             // Send first, then wake the window (see `attach_window` for why this order matters).
             if tx.send(Loaded::Folder { tab_id, generation, folder, finished: Instant::now() }).is_ok() {
                 wake(&hwnd);
@@ -2098,7 +2102,8 @@ impl AppState {
                     // Looking into an archive that needs its password first: asked for, and read
                     // again with it (on the tab on screen only; another tab says so in its list).
                     let ask = folder.ask.clone().filter(|_| on_screen);
-                    if t.folder.early && t.select_after_load.is_none() && folder.error.is_none() {
+                    // (Last seen files, of a server that went away on the way, take their place instead.)
+                    if t.folder.early && t.select_after_load.is_none() && folder.error.is_none() && folder.last_seen.is_none() {
                         // Its first items are on screen: the rest joins them, and nothing jumps.
                         merge_listing(t, folder, &[], row_height(self.settings.size, self.theme.row_h));
                         t.folder.early = false;

@@ -3,18 +3,19 @@
 //! (`last-seen-<number>.dat`, so Settings > About > Clear cache takes them too). When the server
 //! doesn't answer within a second, or answers that it can't be reached, the folder shows those
 //! files at once, marked offline and read only; the real listing takes their place as soon as it
-//! comes.
+//! comes. (A server that is only slow shows its first rows instead, as a slow drive does.)
 //!
 //! Only network folders (\\server\share, and drives mapped to one): local drives answer at once.
 
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 use windows::core::PCWSTR;
 use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 
-use crate::folder::{self, Entry, EntryKind, Folder};
+use crate::folder::{self, Entry, EntryKind, Folder, Sorting};
 
 /// How long a network folder gets to answer before its last seen files show.
 pub const WAIT: std::time::Duration = std::time::Duration::from_secs(1);
@@ -138,44 +139,77 @@ fn load_from(cache: &std::path::Path, path: &str) -> Option<Folder> {
 
 /// Reads network folder `path`: what's there now if the server answers within WAIT, else its last
 /// seen files (`early` gets them at once), then what's there once the server answers (`late`
-/// gets that, unless it still can't be reached). Returns the listing for the tab.
-pub fn read(path: &str, early: impl FnOnce(Folder), late: impl FnOnce(Folder)) {
-    let (tx, rx) = std::sync::mpsc::channel();
+/// gets that, unless it still can't be reached). Returns the listing for the tab. A folder that
+/// takes long to read gives what it has so far to `rows`, a few times on the way
+/// (folder::read_sorted, which sorts it all by `by` too) - then its last seen files don't show.
+pub fn read(path: &str, by: Option<Sorting>, rows: impl FnMut(Folder) + Send + 'static, early: impl FnOnce(Folder), late: impl FnOnce(Folder)) {
     let p = path.to_string();
-    let started = crate::shell::background("read network folder", move || {
+    let ask = move |rows: Option<&mut dyn FnMut(Folder)>| {
         let _com = crate::shell::ComGuard::init();
-        let _ = tx.send(folder::read(&p));
+        folder::read_sorted(&p, by, rows)
+    };
+    let late = |f: Folder| {
+        if f.error.is_some() {
+            forget(path);
+        }
+        late(f)
+    };
+    read_with(WAIT, ask, || load(path), keep, rows, early, late)
+}
+
+/// Nothing of the folder shows yet; its first rows do; its last seen files do.
+const NOTHING: u8 = 0;
+const ROWS: u8 = 1;
+const SEEN: u8 = 2;
+
+/// [`read`], with where the listing (`ask`) and the last seen files (`seen`) come from, and what
+/// keeps them.
+fn read_with(
+    wait: std::time::Duration,
+    ask: impl FnOnce(Option<&mut dyn FnMut(Folder)>) -> Folder + Clone + Send + 'static,
+    seen: impl Fn() -> Option<Folder>,
+    keep: impl Fn(&Folder),
+    mut rows: impl FnMut(Folder) + Send + 'static,
+    early: impl FnOnce(Folder),
+    late: impl FnOnce(Folder),
+) {
+    // The first rows and the last seen files never both show: whichever comes first.
+    let shows = Arc::new(AtomicU8::new(NOTHING));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (ask_there, shows_there) = (ask.clone(), shows.clone());
+    let started = crate::shell::background("read network folder", move || {
+        let _ = tx.send(ask_there(Some(&mut |f| {
+            if shows_there.compare_exchange(NOTHING, ROWS, Ordering::SeqCst, Ordering::SeqCst) != Err(SEEN) {
+                rows(f);
+            }
+        })));
     });
     if !started {
-        return early(folder::read(path));
+        return early(ask(None));
     }
-    match rx.recv_timeout(WAIT) {
-        Ok(f) if unreachable(&f) => early(load(path).unwrap_or(f)),
-        Ok(f) => {
-            keep(&f);
-            early(f)
-        }
-        Err(_) => match load(path) {
-            Some(seen) => {
-                early(seen);
+    let answer = match rx.recv_timeout(wait) {
+        Ok(f) => f,
+        Err(_) => {
+            let last = seen().filter(|_| shows.compare_exchange(NOTHING, SEEN, Ordering::SeqCst, Ordering::SeqCst).is_ok());
+            if let Some(last) = last {
+                early(last);
                 if let Ok(f) = rx.recv() {
                     if replaces_last_seen(&f) {
                         keep(&f);
-                        if f.error.is_some() {
-                            forget(path);
-                        }
                         late(f);
                     }
                 }
+                return;
             }
-            None => {
-                if let Ok(f) = rx.recv() {
-                    let f = if unreachable(&f) { load(path).unwrap_or(f) } else { keep(&f); f };
-                    early(f);
-                }
-            }
-        },
+            let Ok(f) = rx.recv() else { return };
+            f
+        }
+    };
+    if unreachable(&answer) {
+        return early(seen().unwrap_or(answer));
     }
+    keep(&answer);
+    early(answer)
 }
 
 /// Keeps at most KEPT last-seen files: the ones written longest ago go.
@@ -198,6 +232,56 @@ fn prune(cache: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{mpsc, Mutex};
+    use std::time::Duration;
+
+    /// What a tab is given, in order, for a server that shows rows and answers after so many
+    /// milliseconds each (`rows_at`, `answers_at`), with (`seen`) or without last seen files.
+    fn given(rows_at: Option<u64>, answers_at: u64, error: Option<&str>, seen: bool) -> Vec<String> {
+        let folder = |name: &str| Folder { path: name.into(), ..Default::default() };
+        let answer = Folder { error: error.map(str::to_string), ..folder("answer") };
+        let (tx, rx) = mpsc::channel();
+        let (rows_tx, early_tx, late_tx, keep_tx) = (tx.clone(), tx.clone(), tx.clone(), tx);
+        let ask = move |rows: Option<&mut dyn FnMut(Folder)>| {
+            if let (Some(at), Some(rows)) = (rows_at, rows) {
+                std::thread::sleep(Duration::from_millis(at));
+                rows(Folder { path: "rows".into(), ..Default::default() });
+                rows(Folder { path: "more".into(), ..Default::default() });
+            }
+            std::thread::sleep(Duration::from_millis(answers_at));
+            answer
+        };
+        let looked = Mutex::new(0);
+        read_with(
+            Duration::from_millis(400),
+            ask,
+            || {
+                *looked.lock().unwrap() += 1;
+                seen.then(|| Folder { last_seen: Some(1), ..folder("seen") })
+            },
+            move |f| keep_tx.send(format!("keep {}", f.path)).unwrap(),
+            move |f| rows_tx.send(f.path).unwrap(),
+            move |f| early_tx.send(f.path).unwrap(),
+            move |f| late_tx.send(format!("late {}", f.path)).unwrap(),
+        );
+        assert!(*looked.lock().unwrap() <= 2);
+        rx.into_iter().collect()
+    }
+
+    /// A slow server shows its first rows, a silent one its last seen files - never both, and the
+    /// real listing comes last either way.
+    #[test]
+    fn a_slow_server_shows_rows_and_a_silent_one_what_was_last_seen() {
+        assert_eq!(given(None, 0, None, true), ["keep answer", "answer"], "a quick answer");
+        assert_eq!(given(Some(0), 900, None, true), ["rows", "more", "keep answer", "answer"], "rows showing: no last seen files");
+        assert_eq!(given(Some(900), 0, None, true), ["seen", "keep answer", "late answer"], "rows after the last seen files don't show");
+        assert_eq!(given(Some(900), 0, None, false), ["rows", "more", "keep answer", "answer"], "never seen before: rows whenever they come");
+        // Out of reach: at once, after a while, and after its first rows.
+        assert_eq!(given(None, 0, Some(folder::NETWORK_GONE), true), ["seen"]);
+        assert_eq!(given(None, 0, Some(folder::NETWORK_GONE), false), ["answer"]);
+        assert_eq!(given(None, 900, Some(folder::NETWORK_GONE), true), ["seen"]);
+        assert_eq!(given(Some(0), 900, Some(folder::NETWORK_GONE), true), ["rows", "more", "seen"]);
+    }
 
     /// A late answer that is an error (no permission, folder gone) replaces the last seen files;
     /// a server that still can't be reached doesn't.
