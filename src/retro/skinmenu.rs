@@ -72,9 +72,28 @@ struct Now {
     family: Vec<u16>,
 }
 
+/// What a screen reader finds at the start of an item's data to read its words (MSAAMENUINFO):
+/// Windows can't tell it the words of an item it doesn't draw.
+#[repr(C)]
+struct Spoken {
+    signature: u32,
+    len: u32,
+    words: *const u16,
+}
+
+impl Default for Spoken {
+    fn default() -> Spoken {
+        Spoken { signature: 0xAA0D_F00D, len: 0, words: std::ptr::null() }
+    }
+}
+
 /// One of Glint's items, as the menu draws it.
 #[derive(Default)]
+#[repr(C)]
 struct Item {
+    /// (First: see there. Its words are `said`.)
+    spoken: Spoken,
+    said: Vec<u16>,
     /// The words before a tab, and the key after it ("Ctrl+C"), without the end zero.
     text: Vec<u16>,
     key: Vec<u16>,
@@ -124,6 +143,8 @@ struct Was {
 }
 
 thread_local! {
+    /// The menu on screen is a dressed one (others are Windows' own: a text box's, say).
+    static DRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The items of Windows' own lists dressed now.
     static LATE: RefCell<Vec<Was>> = const { RefCell::new(Vec::new()) };
     static STYLE: RefCell<Option<Style>> = const { RefCell::new(None) };
@@ -205,7 +226,7 @@ unsafe extern "system" fn menu_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 let mut name = [0u16; 16];
                 let n = GetClassNameW(m.hwnd, &mut name) as usize;
                 if name[..n] == *"#32768".encode_utf16().collect::<Vec<u16>>() {
-                    let classic = frame_colours().is_some();
+                    let classic = DRESSED.with(|d| d.get()) && frame_colours().is_some();
                     let style = GetClassLongPtrW(m.hwnd, GCL_STYLE);
                     if classic && style & CS_DROPSHADOW.0 as usize != 0 {
                         SetClassLongPtrW(m.hwnd, GCL_STYLE, (style & !(CS_DROPSHADOW.0 as usize)) as isize);
@@ -294,7 +315,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         }
         let result = CallWindowProcW(proc, hwnd, msg, wparam, lparam);
         // (Not round a menu that Windows draws whole.)
-        let dressed = ITEMS.with(|i| !i.borrow().is_empty());
+        let dressed = DRESSED.with(|d| d.get());
         let (rim, raised) = (rim_now().filter(|_| dressed), frame_colours().filter(|_| dressed));
         // Windows gives a menu its own corners while it opens: ours have to come after them. (Asked
         // a few times and no more, in case asking makes it paint its edge again.)
@@ -420,13 +441,9 @@ pub unsafe fn dress(h: HMENU, skip: &[isize], icons: &[IconAt]) {
         return;
     }
     ITEMS.with(|i| i.borrow_mut().clear());
+    DRESSED.with(|d| d.set(true));
     // SAFETY: as for this function.
     unsafe { dress_one(h, skip, icons, false) };
-}
-
-/// The next menu is Windows' own, whole: nothing in it is drawn here.
-pub fn leave_plain() {
-    ITEMS.with(|i| i.borrow_mut().clear());
 }
 
 /// A list of Windows' own ("Send to", another app's) that opens from a dressed menu and has just
@@ -435,18 +452,22 @@ pub fn leave_plain() {
 /// # Safety
 /// `h` must be a live menu.
 pub unsafe fn dress_late(h: HMENU) {
-    if on() && ITEMS.with(|i| !i.borrow().is_empty()) {
+    if on() && DRESSED.with(|d| d.get()) {
         // SAFETY: as for this function; the lists in it are dressed when they open themselves.
         unsafe { dress_one(h, &[], &[], true) };
     }
 }
 
-/// Gives Windows' own lists their items back as they were: only `h`'s, or all of them. Before a
+/// Gives Windows' own lists their items back as they were: only `h`'s, or all of them (the menu has
+/// closed). Before a
 /// list fills itself again, and before anything in it is run (its maker looks at its items' data).
 ///
 /// # Safety
 /// The menus dressed by [`dress_late`] must still be there.
 pub unsafe fn undress(h: Option<HMENU>) {
+    if h.is_none() {
+        DRESSED.with(|d| d.set(false));
+    }
     let mine: Vec<Was> = LATE.with(|l| {
         let mut l = l.borrow_mut();
         let (mine, rest) = l.drain(..).partition(|w| h.is_none_or(|h| h.0 as isize == w.menu));
@@ -544,6 +565,9 @@ unsafe fn dress_one(h: HMENU, skip: &[isize], icons: &[IconAt], late: bool) {
         let (pictures, marks) = (ours.iter().any(|(_, i)| i.pictures), ours.iter().any(|(_, i)| i.marks));
         for (mut was, mut item) in ours {
             (item.pictures, item.marks) = (pictures, marks);
+            item.said = strip_amp(&item.text);
+            item.said.push(0);
+            (item.spoken.len, item.spoken.words) = (item.said.len() as u32 - 1, item.said.as_ptr());
             let data = &*item as *const Item as usize;
             ITEMS.with(|i| i.borrow_mut().push(item));
             let set = MENUITEMINFOW {
@@ -1242,6 +1266,9 @@ mod tests {
             dress_late(theirs);
             let dressed = look();
             assert!(dressed.0 && dressed.1 != 1234 && dressed.2 == 0, "{dressed:?}");
+            // (What a screen reader reads.)
+            let spoken = &*(dressed.1 as *const Spoken);
+            assert_eq!((spoken.signature, String::from_utf16_lossy(std::slice::from_raw_parts(spoken.words, spoken.len as usize))), (0xAA0D_F00D, "Documents".to_string()));
             undress(None);
             assert_eq!(look(), before);
             assert_eq!(before, (false, 1234, -1, "Documents".to_string()));

@@ -4018,6 +4018,10 @@ impl Window {
                 self.pending_menu = Some(PendingMenu { part, menu, session });
                 return;
             }
+            if menu.windows.as_ref().is_some_and(|w| w.full) {
+                self.app.say("Windows is still busy with another command; here is Glint's menu.");
+                self.invalidate();
+            }
         }
         self.deferred.push(Deferred::FilesMenu(part, menu, None));
     }

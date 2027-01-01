@@ -1310,10 +1310,20 @@ impl SettingsWindow {
         // page then).
         let searching = !query.is_empty();
         blocks.push(Block::Title(Rect::new(x0, y, card_w, PAGE_TITLE_H), if searching { "Search".to_string() } else { PAGES[self.page].to_string() }));
-        self.reset_at = (!searching).then(|| {
-            let w = self.renderer.measure(self.reset_words(), &TextStyle::new(Color::hex(0))).ceil() + RESET_ICON + 6.0 + 2.0 * 6.0;
-            Rect::new(x0 + card_w - w, y + 4.0, w, PAGE_TITLE_H - 8.0)
-        });
+        self.reset_at = None;
+        if !searching {
+            let mut wide = |words: &str| self.renderer.measure(words, &TextStyle::new(Color::hex(0))).ceil() + RESET_ICON + 6.0 + 2.0 * 6.0;
+            let (w, most) = (wide(self.reset_asked_at.map_or(RESET_PAGE, |_| RESET_SURE)), wide(RESET_PAGE).max(wide(RESET_SURE)));
+            let name = self.renderer.measure(PAGES[self.page], &TextStyle::new(Color::hex(0)).size(PAGE_TITLE_FONT).semibold());
+            if name + 12.0 + most <= card_w {
+                self.reset_at = Some(Rect::new(x0 + card_w - w, y + 4.0, w, PAGE_TITLE_H - 8.0));
+            } else {
+                // (No room beside the name: under it.)
+                y += PAGE_TITLE_H;
+                self.reset_at = Some(Rect::new(x0 - 6.0, y, w, PAGE_TITLE_H - 8.0));
+                y -= 8.0;
+            }
+        }
         y += PAGE_TITLE_H + 2.0;
         let groups = self.groups(&query);
         let r = &mut self.renderer;
@@ -1362,6 +1372,19 @@ impl SettingsWindow {
         self.rows = rows;
         // (An empty margin alone doesn't bring a scroll bar.)
         self.scroller.set_page(y, PAD_BOTTOM, content.h);
+        // The same setting, its choices side by side instead of in a drop-down (or back): the
+        // keyboard stays with it.
+        if let Spot::Ctl(i, part) = self.focus {
+            if let Some(p) = self.rows.get(i).filter(|p| p.rect_of(part).is_none()) {
+                let other = match part {
+                    Part::Option(_) => Part::Main,
+                    _ => Part::Option(self.chosen(&p.row.ctl).unwrap_or(0)),
+                };
+                if p.rect_of(other).is_some() {
+                    self.focus = Spot::Ctl(i, other);
+                }
+            }
+        }
         // The keyboard can't stay on something that's gone or greyed now.
         let gone = match self.focus {
             Spot::Ctl(i, part) => !self.rows.get(i).is_some_and(|p| p.enabled && p.rect_of(part).is_some()),
@@ -1385,7 +1408,16 @@ impl SettingsWindow {
             Ctl::Several(picks) => picks.iter().position(|pick| pick.label == title),
             _ => None,
         };
-        let Some(i) = self.rows.iter().position(|p| p.row.title == title).or_else(|| self.rows.iter().position(|p| pick_of(p).is_some())) else { return };
+        let Some(i) = self.rows.iter().position(|p| p.row.title == title).or_else(|| self.rows.iter().position(|p| pick_of(p).is_some())).or_else(|| {
+            // (An older Windows' group box that says it all: its first row.)
+            let top = self.blocks.iter().find_map(|b| match b {
+                Block::Heading(at, said) | Block::Group(at, said) if said == title => Some(at.y),
+                _ => None,
+            })?;
+            self.rows.iter().position(|p| p.rect.y >= top)
+        }) else {
+            return;
+        };
         let p = &self.rows[i];
         let part = match p.shape {
             Shape::Picks => Part::Option(pick_of(p).unwrap_or(0)),
@@ -1411,9 +1443,9 @@ impl SettingsWindow {
     /// What "Reset this page" says now.
     fn reset_words(&self) -> &'static str {
         if self.reset_asked_at.is_some() {
-            "Press again to reset"
+            RESET_SURE
         } else {
-            "Reset this page"
+            RESET_PAGE
         }
     }
 
@@ -1995,6 +2027,11 @@ impl SettingsWindow {
             self.invalidate();
             return Vec::new();
         }
+        // The search box's magnifier and edge belong to it (its text box is only where the words go).
+        if self.search_rect().contains(p) {
+            self.set_focus(Spot::Search);
+            return Vec::new();
+        }
         let target = self.target_at(p);
         // SAFETY: focus and capture on our own window.
         unsafe {
@@ -2076,7 +2113,11 @@ impl SettingsWindow {
         let mut spots = vec![Spot::Search, Spot::Nav];
         spots.extend(self.reset_at.map(|_| Spot::Reset));
         for (i, p) in self.rows.iter().enumerate().filter(|(_, p)| p.enabled) {
-            spots.extend(p.parts().into_iter().map(|part| Spot::Ctl(i, part)));
+            let usable = |part: &Part| match (&p.row.ctl, part) {
+                (Ctl::Several(picks), Part::Option(n)) => picks.get(*n).is_none_or(|pick| pick_usable(&self.values, pick)),
+                _ => true,
+            };
+            spots.extend(p.parts().into_iter().filter(usable).map(|part| Spot::Ctl(i, part)));
         }
         spots
     }
@@ -2233,7 +2274,12 @@ impl SettingsWindow {
                 let page = if is(VK_UP) { self.page.saturating_sub(1) } else { (self.page + 1).min(n - 1) };
                 self.go_to_page(page, true);
             }
-            _ if self.focus == Spot::Nav && (is(VK_RIGHT) || is(VK_RETURN)) => self.move_focus(1, false),
+            _ if self.focus == Spot::Nav && (is(VK_RIGHT) || is(VK_RETURN)) => {
+                // Into the page: its first setting, past "Reset this page".
+                if let Some(&first) = self.spots().iter().find(|s| matches!(s, Spot::Ctl(..))) {
+                    self.set_focus(first);
+                }
+            }
             // Left and Right go along choices side by side.
             _ if (is(VK_LEFT) || is(VK_RIGHT)) && self.beside(is(VK_RIGHT)).is_some() => {
                 if let Some(spot) = self.beside(is(VK_RIGHT)) {
@@ -2976,6 +3022,9 @@ const RESET_ONE: &str = "RESET";
 const BROWSE: &str = "BROWSE";
 /// The keys a shortcut's button is at least as wide as.
 const KEYS_SPAN: &str = "Ctrl+Shift+Tab";
+/// The button that puts a page's settings back, and what it says once pressed.
+const RESET_PAGE: &str = "Reset this page";
+const RESET_SURE: &str = "Press again to reset";
 /// The (i)'s size, and that of the picture in "Reset this page".
 const INFO: f32 = 14.0;
 const RESET_ICON: f32 = 14.0;

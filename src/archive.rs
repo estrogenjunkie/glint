@@ -2954,7 +2954,7 @@ fn cut_in_place(path: &str, size: u64, n: u64) -> Result<Vec<String>, String> {
     Ok(names.into_iter().take(n as usize).collect())
 }
 
-/// Whether Compress packs on several cores ("Use multiple cores" under More settings, off by default).
+/// Whether Compress packs on several cores ("Use multiple cores" under Settings > Tools, off by default).
 static ALL_CORES: AtomicBool = AtomicBool::new(false);
 
 /// Settings' "Use multiple cores" (main.rs at start, the Settings window on a change).

@@ -111,7 +111,6 @@ fn show_now(owner: HWND, at: POINT, menu: &Menu, default_item: u32, built: Optio
     if let Some(b) = built.filter(|b| whole && b.hmenu != 0) {
         SHOWING.with(|s| s.set(b.session));
         WHOLE.with(|w| w.set(true));
-        crate::retro::skinmenu::leave_plain();
         // SAFETY: Windows' menu stays alive until the session is released, which only happens after
         // this returns (the window releases it).
         let picked = unsafe { TrackPopupMenuEx(HMENU(b.hmenu as *mut _), flags, at.x, at.y, owner, None) };
