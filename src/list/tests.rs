@@ -335,6 +335,45 @@ fn home_scrolls() {
     assert_eq!(app.tabs[0].scroll, scrolled, "still scrolled");
 }
 
+/// A preview opens beside large icons: fewer fit in a line, and the list stays where it was, with the
+/// selected picture in sight. Closed again, it's back at the same place.
+#[test]
+fn the_list_keeps_its_place_when_it_gets_narrower() {
+    let _turn = media::test_turn();
+    let mut app = AppState::for_tests(crate::settings::Settings::default());
+    let folder = crate::folder::Folder { path: "C:\\x".into(), entries: (0..10_000).map(|i| file(&format!("{i:05}.png"))).collect(), ..Default::default() };
+    crate::app::apply_listing(&mut app.tabs[0], folder);
+    app.tabs[0].view_mode = crate::settings::ViewMode::Large;
+    let mut list = ListView::new();
+    let ctx = Ctx { hwnd: HWND::default(), scale: 1.0, now: 0.0, maximized: false, active: true };
+    let frame = |list: &mut ListView, app: &mut AppState, w: f32, now: f64| {
+        list.layout(Rect::new(0.0, 0.0, w, 700.0), &ctx, app);
+        list.tick(now, app);
+        (list.geo(app.tab()).per_line, list.geo(app.tab()).first_shown(app.tab().scroll), app.tab().scroll)
+    };
+    let (wide, ..) = frame(&mut list, &mut app, 1400.0, 0.0);
+    assert_eq!(list.flow, Flow::Grid);
+    app.tabs[0].focus = Some(9_000);
+    app.tabs[0].reveal_focus = true;
+    let (_, top, scroll) = frame(&mut list, &mut app, 1400.0, 1.0);
+    let mut now = 1.0;
+    for w in [1300.0, 1100.0, 900.0, 700.0] {
+        now += 0.1;
+        let (n, first, scroll) = frame(&mut list, &mut app, w, now);
+        assert!(n < wide, "fewer beside each other");
+        assert!(list.geo(app.tab()).shows(9_000, scroll), "the selected one is in sight, {w} wide");
+        assert!(first.abs_diff(9_000) < 60, "{w} wide: at {first}");
+    }
+    let (n, back, scrolled) = frame(&mut list, &mut app, 1400.0, 2.0);
+    assert_eq!(n, wide);
+    assert!(back.abs_diff(top) <= wide && (scrolled - scroll).abs() < 300.0, "{top} {scroll}, now {back} {scrolled}");
+    // At the very top it stays at the top.
+    app.tabs[0].focus = None;
+    app.tabs[0].scroll = 0.0;
+    frame(&mut list, &mut app, 1400.0, 3.0);
+    assert_eq!(frame(&mut list, &mut app, 700.0, 3.1).2, 0.0);
+}
+
 /// Moving the mouse over the list asks for a new frame only when what is lit up changes:
 /// another row, a column title, the scroll bar, Home's tiles; drags and bands always do.
 #[test]

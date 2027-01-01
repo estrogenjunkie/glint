@@ -453,6 +453,11 @@ impl<'a> Geometry<'a> {
         to.clamp(0.0, self.max_scroll())
     }
 
+    /// Where to scroll so item `row`'s line is the first on screen.
+    pub fn at_top(&self, row: usize) -> f32 {
+        self.reveal(row, f32::MAX)
+    }
+
     /// Where to scroll to put item `row` in the middle (far away: going up to a big folder).
     pub fn centre(&self, row: usize) -> f32 {
         if self.has_groups() {

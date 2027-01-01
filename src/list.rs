@@ -385,6 +385,19 @@ struct Band {
     at: f64,
 }
 
+/// The item at the top of the list, as of the last frame ([`ListView::keep_top`]).
+#[derive(Clone, Copy)]
+struct Top {
+    tab: u64,
+    flow: Flow,
+    count: usize,
+    per_line: usize,
+    scroll: f32,
+    row: usize,
+    /// The selected item was on screen.
+    focus_shown: bool,
+}
+
 pub struct ListView {
     rect: Rect,
     /// Widths of the columns next to Name as last set (by default or by dragging an edge), by key.
@@ -429,6 +442,8 @@ pub struct ListView {
     anim: Anim,
     /// The tab the running animation belongs to.
     anim_tab: u64,
+    /// The item at the top, to keep it there when more or fewer fit beside each other.
+    top: Option<Top>,
     wheel_lines: f32,
     /// Ctrl + wheel notches not yet used (a touchpad sends them in small parts).
     zoom_wheel: f32,
@@ -567,6 +582,7 @@ impl ListView {
             repeat: crate::retro::retroctl::Repeat::default(),
             anim: Anim::default(),
             anim_tab: 0,
+            top: None,
             // "One screen per notch" comes back as u32::MAX; treat it as a big step.
             wheel_lines: if lines == u32::MAX { 20.0 } else { lines.clamp(1, 20) as f32 },
             zoom_wheel: 0.0,
@@ -1026,6 +1042,38 @@ impl ListView {
         }
         tab.scroll = self.geo(tab).reveal(row, tab.scroll);
         self.anim.stop();
+    }
+
+    /// More or fewer items fit beside each other than a frame ago (a preview opened, the window got
+    /// another width): the item at the top stays there, and the selected one in sight if it was.
+    /// Without this the list would stay as many pixels down, at quite other items.
+    fn keep_top(&mut self, tab: &mut Tab) {
+        let Some(top) = self.top.filter(|t| t.tab == tab.id && t.flow == self.flow && t.count == tab.view.len() && !self.home_on) else { return };
+        let geo = self.geo(tab);
+        if geo.per_line == top.per_line || top.row >= geo.count {
+            return;
+        }
+        let mut to = if top.scroll <= 0.0 { 0.0 } else { geo.at_top(top.row) };
+        if let Some(row) = tab.focus_row().filter(|_| top.focus_shown) {
+            to = geo.reveal(row, to);
+        }
+        self.top = Some(Top { per_line: geo.per_line, scroll: to, ..top });
+        tab.scroll = to;
+        self.anim.stop();
+    }
+
+    /// Notes the item at the top, for [`ListView::keep_top`]. (The same one as long as nobody scrolls, so a
+    /// pane that slides open doesn't push it on a little with each width.)
+    fn note_top(&mut self, tab: &Tab) {
+        if self.home_on {
+            self.top = None;
+            return;
+        }
+        let geo = self.geo(tab);
+        let same = |t: &&Top| t.tab == tab.id && t.flow == self.flow && t.count == geo.count && t.per_line == geo.per_line && t.scroll == tab.scroll;
+        let row = self.top.as_ref().filter(same).map_or_else(|| geo.first_shown(tab.scroll), |t| t.row);
+        let focus_shown = tab.focus_row().is_some_and(|r| geo.shows(r, tab.scroll));
+        self.top = Some(Top { tab: tab.id, flow: self.flow, count: geo.count, per_line: geo.per_line, scroll: tab.scroll, row, focus_shown });
     }
 
     /// Glide the scroll position to `target`.
@@ -3513,6 +3561,7 @@ impl Component for ListView {
             let geo = self.geo(app.tab());
             (if self.home_on { (self.home.layout.height - self.rect.h).max(0.0) } else { geo.max_scroll() }, (geo.line(), geo.per_line))
         };
+        self.keep_top(app.tab_mut());
         let tab = app.tab_mut();
         if self.anim_tab != tab.id {
             self.anim.stop();
@@ -3538,6 +3587,7 @@ impl Component for ListView {
                 }
             }
         }
+        self.note_top(app.tab());
         // A rectangle dragged to (or past) an edge scrolls the list, selecting as it goes.
         let mut banding = false;
         if let Some(b) = self.band.as_mut().filter(|b| b.active) {
