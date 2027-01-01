@@ -2027,8 +2027,16 @@ impl Recipe {
         group_of(self.rules_for(folder), e, clock).1.map_or_else(|| "everything else".into(), |g| g.label.clone())
     }
 
-    /// Sorts `view` (indexes into `entries`) the way the rules for `folder` say.
-    pub fn sort(&self, entries: &[Entry], view: &mut [u32], folder: &str, clock: &Clock) {
+    /// [`Recipe::sort`], with the names worked out for just this one.
+    #[cfg(test)]
+    pub fn sort_alone(&self, entries: &[Entry], view: &mut [u32], folder: &str, clock: &Clock) {
+        self.sort(&folder::names_for(entries, view, &mut None), view, folder, clock);
+    }
+
+    /// Sorts `view` (entry indexes in a listing whose names are `names`) the way the rules for
+    /// `folder` say.
+    pub fn sort(&self, names: &folder::NameOrder, view: &mut [u32], folder: &str, clock: &Clock) {
+        let entries = names.entries;
         let rules = self.rules_for(folder);
         let mut keyed: Vec<(i64, Option<usize>, u32)> = view
             .iter()
@@ -2047,21 +2055,18 @@ impl Recipe {
                 types.entry(Arc::as_ptr(t) as *const u8).or_insert_with(|| t.to_lowercase());
             }
         }
-        // (Names' sort keys looked up once each, not on every compare.)
-        folder::with_name_keys(entries, view, |names| {
-            keyed.sort_by(|&(pa, ga, x), &(pb, _, y)| {
-                let (a, b) = (&entries[x as usize], &entries[y as usize]);
-                pa.cmp(&pb)
-                    .then_with(|| {
-                        // The same place, so the same group: its own order rules first, then the
-                        // ones for every group.
-                        let own = ga.map_or(&[][..], |g| &rules.groups[g].orders[..]);
-                        own.iter().chain(&rules.orders).map(|o| compare(o, (x, a), (y, b), clock, &types, names)).find(|c| c.is_ne()).unwrap_or(Ordering::Equal)
-                    })
-                    .then_with(|| names.cmp(x, y))
-                    .then_with(|| a.name.cmp(&b.name))
-                    .then_with(|| folder::result_folder(a).to_lowercase().cmp(&folder::result_folder(b).to_lowercase()))
-            })
+        keyed.sort_by(|&(pa, ga, x), &(pb, _, y)| {
+            let (a, b) = (&entries[x as usize], &entries[y as usize]);
+            pa.cmp(&pb)
+                .then_with(|| {
+                    // The same place, so the same group: its own order rules first, then the
+                    // ones for every group.
+                    let own = ga.map_or(&[][..], |g| &rules.groups[g].orders[..]);
+                    own.iter().chain(&rules.orders).map(|o| compare(o, (x, a), (y, b), clock, &types, names)).find(|c| c.is_ne()).unwrap_or(Ordering::Equal)
+                })
+                .then_with(|| names.cmp(x, y))
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| folder::result_folder(a).to_lowercase().cmp(&folder::result_folder(b).to_lowercase()))
         });
         for (slot, (_, _, i)) in view.iter_mut().zip(keyed) {
             *slot = i;
@@ -2802,7 +2807,7 @@ fn group_of<'a>(rules: &'a Rules, e: &Entry, clock: &Clock) -> (i64, Option<&'a 
 type TypeKeys = HashMap<*const u8, String>;
 
 /// One order rule on two items (each: its index into the entries, and the entry).
-fn compare(o: &Order, (x, a): (u32, &Entry), (y, b): (u32, &Entry), clock: &Clock, types: &TypeKeys, names: &folder::NameKeys) -> Ordering {
+fn compare(o: &Order, (x, a): (u32, &Entry), (y, b): (u32, &Entry), clock: &Clock, types: &TypeKeys, names: &folder::NameOrder) -> Ordering {
     let c = match o.key {
         Key::Modified => clock.round(a.modified, o.grain).cmp(&clock.round(b.modified, o.grain)),
         Key::Created => clock.round(a.created, o.grain).cmp(&clock.round(b.created, o.grain)),
@@ -2993,7 +2998,7 @@ mod tests {
         // The sort: by day, then A to Z within each day.
         let entries = vec![f("m15.txt", utc(2026, 1, 15, 12, 0), 1), f("a late.txt", late, 1), f("z16.txt", utc(2026, 1, 16, 10, 0), 1)];
         let mut view: Vec<u32> = vec![0, 1, 2];
-        Recipe::parse("-newest_by_day\n-a_to_z").sort(&entries, &mut view, "C:\\t", &july);
+        Recipe::parse("-newest_by_day\n-a_to_z").sort_alone(&entries, &mut view, "C:\\t", &july);
         let names: Vec<&str> = view.iter().map(|&i| &*entries[i as usize].name).collect();
         assert_eq!(names, ["z16.txt", "a late.txt", "m15.txt"]);
         // -today / -yesterday the same way.
@@ -3019,11 +3024,13 @@ mod tests {
         for recipe in ["-by_type\n-a_to_z", "-by_type_last\n-newest_first", "-folder_first\n-image -by_type\n-by_type", "-a_to_z"] {
             let r = Recipe::parse(recipe);
             let mut view: Vec<u32> = (0..entries.len() as u32).rev().collect();
-            r.sort(&entries, &mut view, "C:\\t", &clock());
+            r.sort_alone(&entries, &mut view, "C:\\t", &clock());
             // The same, by lower-casing on every compare (as before).
             let rules = r.rules_for("C:\\t");
             let mut want: Vec<u32> = (0..entries.len() as u32).rev().collect();
             let key = |i: u32| group_index(rules, &entries[i as usize], &clock());
+            let mut kept = None;
+            let names = folder::names_for(&entries, &want, &mut kept);
             want.sort_by(|&x, &y| {
                 let (a, b) = (&entries[x as usize], &entries[y as usize]);
                 let ((pa, ga), (pb, _)) = (key(x), key(y));
@@ -3031,7 +3038,7 @@ mod tests {
                     let c = match o.key {
                         Key::Type => a.type_name.to_lowercase().cmp(&b.type_name.to_lowercase()),
                         Key::Name => folder::natural_cmp(&a.lower, &b.lower),
-                        _ => folder::with_name_keys(&entries, &[], |names| compare(o, (x, a), (y, b), &clock(), &TypeKeys::new(), names)),
+                        _ => compare(o, (x, a), (y, b), &clock(), &TypeKeys::new(), &names),
                     };
                     if o.descending && o.key == Key::Type { c.reverse() } else { c }
                 };
@@ -3065,7 +3072,7 @@ mod tests {
     fn sorted_in(recipe: &str, folder: &str) -> Vec<String> {
         let entries = items();
         let mut view: Vec<u32> = (0..entries.len() as u32).collect();
-        Recipe::parse(recipe).sort(&entries, &mut view, folder, &clock());
+        Recipe::parse(recipe).sort_alone(&entries, &mut view, folder, &clock());
         view.iter().map(|&i| entries[i as usize].name.to_string()).collect()
     }
 

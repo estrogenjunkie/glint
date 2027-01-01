@@ -179,6 +179,10 @@ pub struct Folder {
     /// (so the window doesn't wait for it), and for the search bar, which then only leaves items
     /// out. Whoever changes `entries` has it dropped by `Tab::rebuild_view`.
     pub order: Option<Order>,
+    /// What sorting needs to know about the names of `entries`, worked out with the first sort (by
+    /// the reading thread for a big folder) and kept for the next. Dropped with `order`, unless only
+    /// the sort or the sizes changed (`Tab::sort_again`).
+    pub names: Option<Names>,
     /// The folder is still being read: these are its first items.
     pub early: bool,
 }
@@ -199,13 +203,18 @@ pub struct Order {
 }
 
 impl Order {
-    /// None for a sort that needs more than the entries themselves (media.rs reads those values).
+    #[cfg(test)]
     pub fn new(entries: &[Entry], by: Sorting) -> Option<Order> {
+        Order::with(&Names::of(entries).order(entries), by)
+    }
+
+    /// None for a sort that needs more than the entries themselves (media.rs reads those values).
+    fn with(names: &NameOrder, by: Sorting) -> Option<Order> {
         if matches!(by.key, SortKey::Dimensions | SortKey::Length) {
             return None;
         }
-        let mut rows: Vec<u32> = (0..entries.len() as u32).collect();
-        sort_view(entries, &mut rows, by.key, by.descending, by.folders_first);
+        let mut rows: Vec<u32> = (0..names.entries.len() as u32).collect();
+        sort_view(names, &mut rows, by);
         Some(Order { by, rows })
     }
 }
@@ -216,9 +225,17 @@ pub const SORT_WHILE_READING: usize = 2_000;
 /// [`read`], sorted for the list that will show it. A folder on disk that takes long gives what it
 /// has so far to `early`, a few times on the way.
 pub fn read_sorted(path: &str, by: Option<Sorting>, early: Option<&mut dyn FnMut(Folder)>) -> Folder {
-    let mut folder = read_with(path, early);
+    let mut sorted = early.map(|show| move |f: Folder| show(sort_ahead(f, by)));
+    let folder = read_with(path, sorted.as_mut().map(|show| show as &mut dyn FnMut(Folder)));
+    sort_ahead(folder, by)
+}
+
+/// `folder` with its names' order worked out, and its own by `by`, if it has many items.
+fn sort_ahead(mut folder: Folder, by: Option<Sorting>) -> Folder {
     if folder.entries.len() >= SORT_WHILE_READING {
-        folder.order = by.and_then(|by| Order::new(&folder.entries, by));
+        let names = Names::of(&folder.entries);
+        folder.order = by.and_then(|by| Order::with(&names.order(&folder.entries), by));
+        folder.names = Some(names);
     }
     folder
 }
@@ -635,39 +652,41 @@ pub(crate) fn explain(code: u32, system: &str) -> String {
 
 // ---------------------------------------------------------------- sorting
 
-/// Compares two lower-case names the way Explorer does: "file2" before "file10", and letters by
-/// the user's language rather than by their code ("\u{e4} umlaut" among the a's, before "item").
-/// Windows' sort key for each name (CompareStringEx's order, worked out once per name and kept),
-/// or, where Windows can't give keys that order names like that, accented Latin letters counted
-/// as their base letter. Names that still tie go by their text, so the order is always the same.
+/// A name in lower case, made ready to compare the way Explorer does: "file2" before "file10", and
+/// letters by the user's language rather than by their code ("\u{e4} umlaut" among the a's, before
+/// "item"). By Windows' sort key for the name (CompareStringEx's order), or, where Windows can't give
+/// keys that order names like that, accented Latin letters counted as their base letter. Names that
+/// still tie go by their text, so the order is always the same.
+///
+/// For short lists (`sort_by_cached_key`); a folder's entries have theirs all together ([`Names`]).
+#[derive(PartialEq, Eq)]
+pub struct NaturalKey {
+    key: Vec<u8>,
+    name: String,
+}
+
+pub fn natural_key(lower: &str) -> NaturalKey {
+    let mut key = Vec::new();
+    KeyMaker::new(windows_keys()).add(lower, &mut key);
+    NaturalKey { key, name: lower.to_string() }
+}
+
+impl Ord for NaturalKey {
+    fn cmp(&self, other: &NaturalKey) -> Ordering {
+        key_cmp(&self.key, &other.key, windows_keys()).then_with(|| natural_cmp_bytes(self.name.as_bytes(), other.name.as_bytes(), false))
+    }
+}
+
+impl PartialOrd for NaturalKey {
+    fn partial_cmp(&self, other: &NaturalKey) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Two lower-case names compared by their [`natural_key`]s.
+#[cfg(test)]
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    if a == b {
-        return Ordering::Equal;
-    }
-    let windows = *WINDOWS_KEYS.get_or_init(windows_keys_work);
-    let order = SORT_KEYS.with(|keys| {
-        let mut keys = keys.borrow_mut();
-        if keys.len() > SORT_KEYS_KEPT {
-            keys.clear();
-        }
-        for name in [a, b] {
-            keep_key(&mut keys, name, windows);
-        }
-        let (ka, kb) = (&keys[a], &keys[b]);
-        key_cmp(ka, kb, windows)
-    });
-    order.then_with(|| natural_cmp_bytes(a.as_bytes(), b.as_bytes(), false))
-}
-
-/// Works out and keeps `name`'s sort key, if it isn't kept yet.
-fn keep_key(keys: &mut HashMap<Box<str>, Box<[u8]>>, name: &str, windows: bool) {
-    if !keys.contains_key(name) {
-        keys.insert(name.into(), key_of(name, windows));
-    }
-}
-
-fn key_of(name: &str, windows: bool) -> Box<[u8]> {
-    if windows { windows_sort_key(name).unwrap_or_default().into_boxed_slice() } else { folded(name).into_bytes().into_boxed_slice() }
+    natural_key(a).cmp(&natural_key(b))
 }
 
 /// A list this long is sorted by several threads at once; a shorter one takes a few milliseconds
@@ -680,29 +699,13 @@ fn sort_threads() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get()).min(SPREAD_OVER)
 }
 
-/// [`keep_key`] for all of `view`, worked out by several threads.
-fn keep_keys(keys: &mut HashMap<Box<str>, Box<[u8]>>, entries: &[Entry], view: &[u32], windows: bool) {
-    let missing: Vec<&str> = view.iter().map(|&i| &*entries[i as usize].lower).filter(|n| !keys.contains_key(*n)).collect();
-    if missing.len() < SPREAD_FROM {
-        return;
-    }
-    let part = missing.len().div_ceil(sort_threads());
-    keys.reserve(missing.len());
-    std::thread::scope(|s| {
-        // (No thread to be had: `with_name_keys` works out the ones left over itself.)
-        let made: Vec<_> = missing
-            .chunks(part)
-            .filter_map(|names| std::thread::Builder::new().spawn_scoped(s, move || names.iter().map(|n| (Box::from(*n), key_of(n, windows))).collect::<Vec<(Box<str>, Box<[u8]>)>>()).ok())
-            .collect();
-        for thread in made {
-            keys.extend(thread.join().unwrap_or_default());
-        }
-    });
-}
-
 /// Sorts a list of entry indices, a long one with several threads: each sorts a part, and the
 /// sort at the end only has to join them. `cmp` must tell any two items apart the same way each time.
-pub fn sort_spread(view: &mut [u32], cmp: impl Fn(u32, u32) -> Ordering + Sync) {
+fn sort_spread(view: &mut [u32], cmp: impl Fn(u32, u32) -> Ordering + Sync) {
+    // (In order already, as many folders come from the disk. Found out at the first item that isn't.)
+    if view.is_sorted_by(|&x, &y| cmp(x, y).is_le()) {
+        return;
+    }
     let threads = sort_threads();
     if view.len() < SPREAD_FROM || threads < 2 {
         view.sort_unstable_by(|&x, &y| cmp(x, y));
@@ -724,99 +727,255 @@ fn key_cmp(ka: &[u8], kb: &[u8], windows: bool) -> Ordering {
     if windows { ka.cmp(kb) } else { natural_cmp_bytes(ka, kb, false) }
 }
 
-/// The sort keys of the entries a sort goes through, looked up once each (see [`with_name_keys`])
-/// instead of on every compare.
-pub struct NameKeys<'a> {
-    entries: &'a [Entry],
-    /// By entry index; empty for entries not in the view.
-    keys: Vec<&'a [u8]>,
-    windows: bool,
+/// The sort keys of a listing's names, one after the other in a few big buffers (one per thread
+/// that worked them out): most lists' keys take more memory than the names, so they are there only
+/// while they are needed.
+#[derive(Clone, Debug, Default)]
+struct SortKeys {
+    parts: Vec<Vec<u8>>,
+    /// Where each entry's key is, by entry index (an empty key for one that has none).
+    spots: Vec<Spot>,
 }
 
-impl NameKeys<'_> {
-    /// [`natural_cmp`] of the names of entries `x` and `y`.
+#[derive(Clone, Copy, Debug, Default)]
+struct Spot {
+    part: u32,
+    start: u32,
+    end: u32,
+}
+
+impl SortKeys {
+    fn of(&self, entry: u32) -> &[u8] {
+        let at = self.spots[entry as usize];
+        self.parts.get(at.part as usize).map_or(&[], |p| &p[at.start as usize..at.end as usize])
+    }
+
+    /// Works out the keys of `rows` (entry indexes): a long list with several threads.
+    fn add(&mut self, entries: &[Entry], rows: &[u32]) {
+        self.spots.resize(entries.len(), Spot::default());
+        if rows.is_empty() {
+            return;
+        }
+        let windows = windows_keys();
+        let threads = if rows.len() < SPREAD_FROM { 1 } else { sort_threads() };
+        let part = rows.len().div_ceil(threads);
+        let made: Vec<(Vec<u8>, Vec<u32>)> = if threads == 1 {
+            vec![flat_keys(entries, rows, windows)]
+        } else {
+            std::thread::scope(|s| {
+                let running: Vec<_> = rows
+                    .chunks(part)
+                    .map(|rows| (rows, std::thread::Builder::new().spawn_scoped(s, move || flat_keys(entries, rows, windows)).ok()))
+                    .collect();
+                // (No thread to be had: that part is worked out here.)
+                running.into_iter().map(|(rows, thread)| thread.and_then(|t| t.join().ok()).unwrap_or_else(|| flat_keys(entries, rows, windows))).collect()
+            })
+        };
+        for (rows, (bytes, ends)) in rows.chunks(part).zip(made) {
+            let mut start = 0;
+            for (&i, end) in rows.iter().zip(ends) {
+                self.spots[i as usize] = Spot { part: self.parts.len() as u32, start, end };
+                start = end;
+            }
+            self.parts.push(bytes);
+        }
+    }
+}
+
+/// The sort keys of `rows` in one buffer, and where each ends in it.
+fn flat_keys(entries: &[Entry], rows: &[u32], windows: bool) -> (Vec<u8>, Vec<u32>) {
+    let letters: usize = rows.iter().map(|&i| entries[i as usize].lower.len()).sum();
+    // (About what they take: two bytes a letter, and a few around them.)
+    let mut bytes = Vec::with_capacity(letters * 2 + rows.len() * 8);
+    let mut ends = Vec::with_capacity(rows.len());
+    let mut maker = KeyMaker::new(windows);
+    for &i in rows {
+        maker.add(&entries[i as usize].lower, &mut bytes);
+        ends.push(bytes.len() as u32);
+    }
+    (bytes, ends)
+}
+
+/// The place of each of a listing's entries when they go A to Z ([`name_order`]): all that a sort by
+/// any column needs to know about the names. Kept with the listing it is of ([`Folder::names`]), so
+/// a click on a column compares numbers instead of names.
+#[derive(Clone, Debug, Default)]
+pub struct Names {
+    /// By entry index; no two the same.
+    places: Vec<u32>,
+    /// The keys they were worked out from, kept only while a search still finds more ([`Names::grow`]).
+    keys: Option<SortKeys>,
+}
+
+impl Names {
+    /// For all of `entries`.
+    pub fn of(entries: &[Entry]) -> Names {
+        let mut names = Names::default();
+        names.grow(entries, false);
+        names
+    }
+
+    /// Items were added at the end of `entries`, and those before are the same as when this was
+    /// worked out. `more`: there may be more to come, so what makes that quick is kept.
+    pub fn grow(&mut self, entries: &[Entry], more: bool) {
+        let mut keys = self.keys.take().filter(|_| self.places.len() <= entries.len());
+        let before = if keys.is_some() { self.places.len() } else { 0 };
+        let mut added: Vec<u32> = (before as u32..entries.len() as u32).collect();
+        let all = keys.get_or_insert_with(SortKeys::default);
+        all.add(entries, &added);
+        let all = &*all;
+        let cmp = |x: u32, y: u32| by_name(entries, all, x, y);
+        sort_spread(&mut added, cmp);
+        let rows = if before == 0 {
+            added
+        } else {
+            let mut rows = vec![0; before];
+            for (i, &place) in self.places.iter().enumerate() {
+                rows[place as usize] = i as u32;
+            }
+            rows.append(&mut added);
+            // (Two parts that are in order: they are only joined.)
+            rows.sort_by(|&x, &y| cmp(x, y));
+            rows
+        };
+        self.places = places_of(entries.len(), &rows);
+        self.keys = keys.filter(|_| more);
+    }
+
+    /// Whether it is of `entries` as they are now, as far as their number says. (Whoever changes
+    /// them drops it: `Tab::rebuild_view`.)
+    fn fits(&self, entries: &[Entry]) -> bool {
+        self.places.len() == entries.len()
+    }
+
+    fn order<'a>(&'a self, entries: &'a [Entry]) -> NameOrder<'a> {
+        NameOrder { entries, places: (&self.places[..]).into() }
+    }
+}
+
+/// Entry index -> place in `rows` (u32::MAX for an entry that isn't in it).
+fn places_of(entries: usize, rows: &[u32]) -> Vec<u32> {
+    let mut places = vec![u32::MAX; entries];
+    for (place, &i) in rows.iter().enumerate() {
+        places[i as usize] = place as u32;
+    }
+    places
+}
+
+/// A to Z the way people count, then capitals, then (search results with the same name) by folder,
+/// then as they came.
+fn by_name(entries: &[Entry], keys: &SortKeys, x: u32, y: u32) -> Ordering {
+    let (a, b) = (&entries[x as usize], &entries[y as usize]);
+    key_cmp(keys.of(x), keys.of(y), windows_keys())
+        .then_with(|| natural_cmp_bytes(a.lower.as_bytes(), b.lower.as_bytes(), false))
+        .then_with(|| a.name.cmp(&b.name))
+        .then_with(|| natural_cmp_ignore_case(result_folder(a), result_folder(b)))
+        .then_with(|| x.cmp(&y))
+}
+
+/// The names of a listing's entries for one sort ([`names_for`]).
+pub struct NameOrder<'a> {
+    pub entries: &'a [Entry],
+    places: std::borrow::Cow<'a, [u32]>,
+}
+
+impl NameOrder<'_> {
+    /// The names alone, capitals or not: Equal for the same name in two folders.
     pub fn cmp(&self, x: u32, y: u32) -> Ordering {
-        let (a, b) = (&self.entries[x as usize].lower, &self.entries[y as usize].lower);
-        if a == b {
+        if self.entries[x as usize].lower == self.entries[y as usize].lower {
             return Ordering::Equal;
         }
-        key_cmp(self.keys[x as usize], self.keys[y as usize], self.windows).then_with(|| natural_cmp_bytes(a.as_bytes(), b.as_bytes(), false))
+        self.name_order(x, y)
     }
 
-    /// [`name_order`] of entries `x` and `y`.
+    /// Which of entries `x` and `y` goes first, A to Z: never Equal for two different ones.
     pub fn name_order(&self, x: u32, y: u32) -> Ordering {
-        let (a, b) = (&self.entries[x as usize], &self.entries[y as usize]);
-        self.cmp(x, y).then_with(|| a.name.cmp(&b.name)).then_with(|| natural_cmp_ignore_case(result_folder(a), result_folder(b)))
+        self.places[x as usize].cmp(&self.places[y as usize])
     }
 }
 
-/// Calls `f` with the sort keys of the entries in `view`. While `f` runs the kept keys are
-/// borrowed: it mustn't call [`natural_cmp`] (NameKeys::cmp does the same).
-pub fn with_name_keys<R>(entries: &[Entry], view: &[u32], f: impl FnOnce(&NameKeys) -> R) -> R {
-    let windows = *WINDOWS_KEYS.get_or_init(windows_keys_work);
-    SORT_KEYS.with(|cell| {
-        {
-            let mut keys = cell.borrow_mut();
-            if keys.len() > SORT_KEYS_KEPT {
-                keys.clear();
-            }
-            if view.len() >= SPREAD_FROM {
-                keep_keys(&mut keys, entries, view, windows);
-            }
-            for &i in view {
-                keep_key(&mut keys, &entries[i as usize].lower, windows);
-            }
+/// What a sort of `view` needs to know about the names of `entries`: from `kept` (worked out, and
+/// left there for the next sort, if it isn't there yet) - or, for a few of many entries, of those only.
+pub fn names_for<'a>(entries: &'a [Entry], view: &[u32], kept: &'a mut Option<Names>) -> NameOrder<'a> {
+    if !kept.as_ref().is_some_and(|n| n.fits(entries)) {
+        *kept = None;
+        if view.len() < entries.len() / 4 {
+            let mut keys = SortKeys::default();
+            keys.add(entries, view);
+            let mut rows = view.to_vec();
+            sort_spread(&mut rows, |x, y| by_name(entries, &keys, x, y));
+            return NameOrder { entries, places: places_of(entries.len(), &rows).into() };
         }
-        let kept = cell.borrow();
-        let mut keys: Vec<&[u8]> = vec![&[]; entries.len()];
-        for &i in view {
-            keys[i as usize] = &kept[&*entries[i as usize].lower];
-        }
-        f(&NameKeys { entries, keys, windows })
-    })
+    }
+    kept.get_or_insert_with(|| Names::of(entries)).order(entries)
 }
 
 /// Whether this Windows gives sort keys that order names as Explorer does (Wine may not): asked
 /// once, so one way of ordering is used throughout.
-static WINDOWS_KEYS: OnceLock<bool> = OnceLock::new();
-
-thread_local! {
-    /// Names' sort keys (Windows' or `folded`), worked out once per name: sorting 20,000 names
-    /// compares them some 300,000 times. Emptied when it grows past SORT_KEYS_KEPT.
-    static SORT_KEYS: std::cell::RefCell<HashMap<Box<str>, Box<[u8]>>> = std::cell::RefCell::new(HashMap::new());
+fn windows_keys() -> bool {
+    static WORK: OnceLock<bool> = OnceLock::new();
+    *WORK.get_or_init(|| {
+        let ordered = |names: &[&str]| {
+            let mut maker = KeyMaker::new(true);
+            let keys: Vec<Vec<u8>> = names
+                .iter()
+                .map(|n| {
+                    let mut key = Vec::new();
+                    maker.add(n, &mut key);
+                    key
+                })
+                .collect();
+            keys.windows(2).all(|w| w[0] < w[1])
+        };
+        ordered(&["a", "\u{e4}", "b"]) && ordered(&["\u{e4} umlaut", "item"]) && ordered(&["file2", "file10", "filea"])
+    })
 }
-const SORT_KEYS_KEPT: usize = 200_000;
 
-fn windows_keys_work() -> bool {
-    let ordered = |names: &[&str]| {
-        let keys: Option<Vec<Vec<u8>>> = names.iter().map(|n| windows_sort_key(n)).collect();
-        keys.is_some_and(|k| k.windows(2).all(|w| w[0] < w[1]))
-    };
-    ordered(&["a", "\u{e4}", "b"]) && ordered(&["\u{e4} umlaut", "item"]) && ordered(&["file2", "file10", "filea"])
+/// Works out names' sort keys, with the same two buffers for all of them.
+struct KeyMaker {
+    windows: bool,
+    name: Vec<u16>,
+    key: Vec<u16>,
 }
 
-/// The user's language's sort key for `name`: case ignored, numbers by their value (the order
-/// CompareStringEx gives with LINGUISTIC_IGNORECASE | SORT_DIGITSASNUMBERS). None if Windows says no.
-fn windows_sort_key(name: &str) -> Option<Vec<u8>> {
-    let wide: Vec<u16> = name.encode_utf16().collect();
-    if wide.is_empty() {
-        return Some(Vec::new());
+impl KeyMaker {
+    fn new(windows: bool) -> KeyMaker {
+        // (Room for the key of nearly any name; `add` makes more for one that needs it.)
+        KeyMaker { windows, name: Vec::new(), key: vec![0; if windows { 1024 } else { 0 }] }
     }
-    let flags = LCMAP_SORTKEY | LINGUISTIC_IGNORECASE.0 | SORT_DIGITSASNUMBERS.0;
-    // A sort key's length is in bytes, the buffer's too (windows-rs passes the slice's length).
-    let len = unsafe { LCMapStringEx(PCWSTR::null(), flags, &wide, None, None, None, LPARAM(0)) };
-    if len <= 0 {
-        return None;
+
+    /// Puts the sort key of `name` (in lower case) at the end of `out`: Windows' for the user's
+    /// language, case ignored and numbers by their value (the order CompareStringEx gives with
+    /// LINGUISTIC_IGNORECASE | SORT_DIGITSASNUMBERS), or nothing if Windows says no; or else the
+    /// name [`folded`].
+    fn add(&mut self, name: &str, out: &mut Vec<u8>) {
+        if !self.windows {
+            out.extend_from_slice(folded(name).as_bytes());
+            return;
+        }
+        self.name.clear();
+        self.name.extend(name.encode_utf16());
+        if self.name.is_empty() {
+            return;
+        }
+        let flags = LCMAP_SORTKEY | LINGUISTIC_IGNORECASE.0 | SORT_DIGITSASNUMBERS.0;
+        loop {
+            // SAFETY: both buffers live through the call. A sort key's length is in bytes, the
+            // buffer's too: windows-rs passes its length in u16s, half of what there is.
+            let wrote = unsafe { LCMapStringEx(PCWSTR::null(), flags, &self.name, Some(&mut self.key), None, None, LPARAM(0)) };
+            if wrote > 0 && wrote as usize <= self.key.len() {
+                // SAFETY: Windows wrote that many bytes at the start of `key`, which is twice as long.
+                out.extend_from_slice(unsafe { std::slice::from_raw_parts(self.key.as_ptr().cast::<u8>(), wrote as usize) });
+                return;
+            }
+            // SAFETY: as above; without a buffer it only says how long the key is.
+            let long = unsafe { LCMapStringEx(PCWSTR::null(), flags, &self.name, None, None, None, LPARAM(0)) };
+            if long <= 0 || long as usize <= self.key.len() {
+                return;
+            }
+            self.key.resize(long as usize, 0);
+        }
     }
-    let mut key = vec![0u8; len as usize + 1];
-    // (Half of `key`'s length in u16s, said to Windows as bytes: within the buffer either way.)
-    let buf = unsafe { std::slice::from_raw_parts_mut(key.as_mut_ptr().cast::<u16>(), len as usize) };
-    let wrote = unsafe { LCMapStringEx(PCWSTR::null(), flags, &wide, Some(buf), None, None, LPARAM(0)) };
-    if wrote <= 0 || wrote > len {
-        return None;
-    }
-    key.truncate(wrote as usize);
-    Some(key)
 }
 
 /// `name` (lower case) with accented Latin letters as their base letter ("\u{e4}" as "a", "\u{df}"
@@ -901,44 +1060,78 @@ fn natural_cmp_bytes(a: &[u8], b: &[u8], fold: bool) -> Ordering {
     (a.len() - i).cmp(&(b.len() - j)).then(zeros_tiebreak)
 }
 
-/// Sorts `view` (indexes into `entries`): folders and drives first (unless `folders_first` is
-/// off: the "FoldersFirst" setting), then by `key`. Items that tie (all folders when sorting by
-/// size, say) stay in A-to-Z order whichever way the column is sorted, like in Explorer; search
-/// results with the same name then go by their folder.
-pub fn sort_view(entries: &[Entry], view: &mut [u32], key: SortKey, descending: bool, folders_first: bool) {
-    let order: Vec<u32> = view.to_vec();
-    with_name_keys(entries, &order, |names| sort_spread(view, |x, y| {
-        let (a, b) = (&entries[x as usize], &entries[y as usize]);
-        if folders_first {
-            let group = b.is_container().cmp(&a.is_container());
-            if group != Ordering::Equal {
-                return group;
-            }
-        }
-        let by_name = || names.name_order(x, y);
-        let flip = |o: Ordering| if descending { o.reverse() } else { o };
-        match key {
-            SortKey::Name => flip(by_name()),
-            SortKey::Date => flip(a.modified.cmp(&b.modified)).then_with(by_name),
-            SortKey::Created => flip(a.created.cmp(&b.created)).then_with(by_name),
-            // (One Arc, as entries of one type share: the same text.)
-            SortKey::Type if Arc::ptr_eq(&a.type_name, &b.type_name) => by_name(),
-            SortKey::Type => flip(cmp_ignore_case(&a.type_name, &b.type_name)).then_with(by_name),
-            SortKey::Size => flip(a.size.cmp(&b.size)).then_with(by_name),
-            SortKey::Folder => flip(natural_cmp_ignore_case(result_folder(a), result_folder(b))).then_with(by_name),
-            // (Their values aren't in the entries: `sort_view_by` sorts by them, with what media.rs
-            // has read. Without them, A to Z.)
-            SortKey::Dimensions | SortKey::Length => by_name(),
-        }
-    }));
+/// Sorts `view` (entry indexes; `names` is of the same entries): folders and drives first (unless
+/// `folders_first` is off: the "FoldersFirst" setting), then by the column. Items that tie (all
+/// folders when sorting by size, say) stay in A-to-Z order whichever way the column is sorted, like
+/// in Explorer; search results with the same name then go by their folder.
+pub fn sort_view(names: &NameOrder, view: &mut [u32], by: Sorting) {
+    let entries = names.entries;
+    let after_folders = |e: &Entry| by.folders_first && !e.is_container();
+    if by.key == SortKey::Folder {
+        sort_spread(view, |x, y| {
+            let (a, b) = (&entries[x as usize], &entries[y as usize]);
+            let folders = natural_cmp_ignore_case(result_folder(a), result_folder(b));
+            after_folders(a)
+                .cmp(&after_folders(b))
+                .then(if by.descending { folders.reverse() } else { folders })
+                .then_with(|| names.name_order(x, y))
+        });
+        return;
+    }
+    // Every other column goes by a number: those are put side by side and sorted, without going
+    // back to the entries for each compare.
+    let types = if by.key == SortKey::Type { type_places(entries, view) } else { HashMap::new() };
+    let mut keyed: Vec<(bool, u64, u32, u32)> = view
+        .iter()
+        .map(|&i| {
+            let e = &entries[i as usize];
+            let place = names.places[i as usize];
+            let value = match by.key {
+                SortKey::Name => u64::from(place),
+                SortKey::Date => e.modified,
+                SortKey::Created => e.created,
+                SortKey::Type => types.get(&Arc::as_ptr(&e.type_name).cast()).copied().unwrap_or(0),
+                SortKey::Size => e.size,
+                // (Image dimensions and Duration aren't in the entries: `sort_view_by` sorts by them, with
+                // what media.rs has read. Without them, A to Z.)
+                SortKey::Folder | SortKey::Dimensions | SortKey::Length => return (after_folders(e), 0, place, i),
+            };
+            (after_folders(e), if by.descending { !value } else { value }, place, i)
+        })
+        .collect();
+    keyed.sort_unstable();
+    for (slot, (.., i)) in view.iter_mut().zip(keyed) {
+        *slot = i;
+    }
+}
+
+/// The type names in `view` numbered A to Z, by their Arc's address (the entries of one type share
+/// one). Texts that are the same but for capitals have the same number.
+fn type_places(entries: &[Entry], view: &[u32]) -> HashMap<*const u8, u64> {
+    let mut places: HashMap<*const u8, u64> = HashMap::new();
+    let mut kinds: Vec<&Arc<str>> = Vec::new();
+    for &i in view {
+        let kind = &entries[i as usize].type_name;
+        places.entry(Arc::as_ptr(kind).cast()).or_insert_with(|| {
+            kinds.push(kind);
+            0
+        });
+    }
+    kinds.sort_by(|a, b| cmp_ignore_case(a, b));
+    let mut place = 0;
+    for (n, &kind) in kinds.iter().enumerate() {
+        place += u64::from(n > 0 && cmp_ignore_case(kinds[n - 1], kind).is_ne());
+        places.insert(Arc::as_ptr(kind).cast(), place);
+    }
+    places
 }
 
 /// Sorts `view` like [`sort_view`], by a value only some entries have (Image dimensions and Duration,
-/// which media.rs reads in the background): `values` holds each entry's, by its index into
-/// `entries`. Items without one go last whichever way the column is sorted; ties stay A to Z.
-pub fn sort_view_by<K: Ord + Sync>(entries: &[Entry], view: &mut [u32], descending: bool, folders_first: bool, values: &[Option<K>]) {
-    let order: Vec<u32> = view.to_vec();
-    with_name_keys(entries, &order, |names| sort_spread(view, |x, y| {
+/// which media.rs reads in the background): `values` holds each entry's, by its index. Items without
+/// one go last whichever way the column is sorted; ties stay A to Z.
+pub fn sort_view_by<K: Ord + Sync>(names: &NameOrder, view: &mut [u32], descending: bool, folders_first: bool, values: &[Option<K>]) {
+    let entries = names.entries;
+    sort_spread(view, |x, y| {
         let (a, b) = (&entries[x as usize], &entries[y as usize]);
         if folders_first {
             let group = b.is_container().cmp(&a.is_container());
@@ -952,11 +1145,11 @@ pub fn sort_view_by<K: Ord + Sync>(entries: &[Entry], view: &mut [u32], descendi
             (None, Some(_)) => Ordering::Greater,
             (None, None) => names.name_order(x, y),
         }
-    }));
+    });
 }
 
 /// A to Z the way people count, then capitals, then (search results with the same name) by folder.
-/// (What `NameKeys::name_order` does; the tests check one against the other.)
+/// (What [`Names`] goes by; the tests check one against the other.)
 #[cfg(test)]
 fn name_order(a: &Entry, b: &Entry) -> Ordering {
     natural_cmp(&a.lower, &b.lower).then_with(|| a.name.cmp(&b.name)).then_with(|| natural_cmp_ignore_case(result_folder(a), result_folder(b)))
@@ -1865,6 +2058,14 @@ pub fn odd_name_in(path: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// The sorts, with the names worked out for just this one.
+    fn sort_view(entries: &[Entry], view: &mut [u32], key: SortKey, descending: bool, folders_first: bool) {
+        super::sort_view(&names_for(entries, view, &mut None), view, Sorting { key, descending, folders_first });
+    }
+    fn sort_view_by<K: Ord + Sync>(entries: &[Entry], view: &mut [u32], descending: bool, folders_first: bool, values: &[Option<K>]) {
+        super::sort_view_by(&names_for(entries, view, &mut None), view, descending, folders_first, values);
+    }
+
     #[test]
     fn names_ending_in_a_dot_or_space_go_with_the_prefix() {
         assert!(odd_name_in("X:\\files\\dot.end."));
@@ -1893,7 +2094,7 @@ mod tests {
         }
     }
 
-    /// The sorts look each name's key up once; the order is what comparing with natural_cmp on
+    /// The sorts go by each name's place A to Z; the order is what comparing with natural_cmp on
     /// every step gives, for every column, either way, folders first or not.
     #[test]
     fn sorting_with_keys_looked_up_once_orders_as_before() {
@@ -1958,8 +2159,7 @@ mod tests {
             sort_view_by(&entries, &mut view, descending, true, &values);
             assert_eq!(view, want);
         }
-        // Nothing stays borrowed: one-off compares still work, and an empty view sorts.
-        assert_eq!(natural_cmp("file2", "file10"), Ordering::Less);
+        // An empty view sorts too.
         let mut none: Vec<u32> = Vec::new();
         sort_view(&entries, &mut none, SortKey::Name, false, true);
         assert!(none.is_empty());
@@ -2021,7 +2221,7 @@ mod tests {
             (0..20_000).map(|n| format!("{} photo {}", ["\u{e4}", "a", "item", "z\u{fc}rich"][n % 4], n * 7919 % 20_000)).collect();
         let mut sorted = names.clone();
         let start = Instant::now();
-        sorted.sort_by(|a, b| natural_cmp(a, b));
+        sorted.sort_by_cached_key(|n| natural_key(n));
         let took = start.elapsed();
         assert!(took < Duration::from_secs(3), "sorting 20,000 names took {took:?}");
         assert!(sorted.windows(2).all(|w| natural_cmp(&w[0], &w[1]) == Ordering::Less));
@@ -2511,6 +2711,95 @@ mod tests {
             }
         }
         assert!(Order::new(&entries, Sorting { key: SortKey::Length, descending: false, folders_first: true }).is_none());
+    }
+
+    /// Names of every sort the lists meet: numbers, capitals, accents, other scripts, long ones.
+    fn mixed_names(n: usize) -> Vec<Entry> {
+        let words = ["IMG_", "img_", "\u{c4}rger ", "\u{e4}rger ", "Stra\u{df}e ", "strasse ", "\u{4e2d}\u{6587}", "\u{1f600} ", "a-b", "a b", "a_b", "co-op ", "\u{3a3}\u{39f}\u{3a6}\u{39f}\u{3a3} ", "0", "00", ""];
+        (0..n)
+            .map(|i| {
+                let word = words[i % words.len()];
+                let name = if i % 97 == 5 { format!("{}{i}", word.repeat(60)) } else { format!("{word}{}", i.wrapping_mul(7919) % (n / 3 + 1)) };
+                let mut e = entry(&name, if i % 50 == 0 { EntryKind::Folder } else { EntryKind::File }, 0);
+                if i % 3 == 0 {
+                    e.target = Some(format!("C:\\{}\\{name}", ["b", "A", "c10", "c9"][i / 3 % 4]));
+                }
+                e
+            })
+            .collect()
+    }
+
+    /// One call for each name gives the very keys that asking for the length first does.
+    #[test]
+    fn sort_keys_are_windows_own() {
+        let mut maker = KeyMaker::new(true);
+        let mut names: Vec<String> = mixed_names(400).iter().map(|e| e.lower.to_string()).collect();
+        // (Longer than the buffer it starts with, then a short one again.)
+        names.extend(["\u{4e2d}9".repeat(4_000), "x".into(), String::new()]);
+        for name in &names {
+            let wide: Vec<u16> = name.encode_utf16().collect();
+            let mut want = Vec::new();
+            if !wide.is_empty() {
+                let flags = LCMAP_SORTKEY | LINGUISTIC_IGNORECASE.0 | SORT_DIGITSASNUMBERS.0;
+                // SAFETY: the buffers live through the calls; the second has at least as many bytes as the first asks for.
+                unsafe {
+                    let len = LCMapStringEx(PCWSTR::null(), flags, &wide, None, None, None, LPARAM(0));
+                    assert!(len > 0, "{name:?}");
+                    let mut key = vec![0u16; len as usize];
+                    let wrote = LCMapStringEx(PCWSTR::null(), flags, &wide, Some(&mut key), None, None, LPARAM(0));
+                    assert_eq!(wrote, len, "{name:?}");
+                    want.extend(key.iter().flat_map(|k| k.to_ne_bytes()).take(wrote as usize));
+                }
+            }
+            // (Added after what is there already.)
+            let mut got = vec![7];
+            maker.add(name, &mut got);
+            assert_eq!((got[0], &got[1..]), (7, &want[..]), "{name:?}");
+        }
+    }
+
+    /// The names' places are what comparing them one by one gives; worked out bit by bit as a search
+    /// finds more, or for a few of them only, they give the same order.
+    #[test]
+    fn places_grown_in_steps_are_those_worked_out_at_once() {
+        let entries = mixed_names(13_000);
+        let at_once = Names::of(&entries);
+        assert!(at_once.keys.is_none(), "the keys go once they're used");
+        let mut rows: Vec<u32> = vec![u32::MAX; entries.len()];
+        for (i, &place) in at_once.places.iter().enumerate() {
+            assert_eq!(std::mem::replace(&mut rows[place as usize], i as u32), u32::MAX, "each place once");
+        }
+        // (Every eighth pair is plenty: each compare here works out both keys.)
+        for w in rows.windows(2).step_by(8) {
+            assert!(name_order(&entries[w[0] as usize], &entries[w[1] as usize]).is_le(), "{:?} {:?}", entries[w[0] as usize].name, entries[w[1] as usize].name);
+        }
+        let mut grown = Names::default();
+        for (n, more) in [(0, true), (1, true), (40, true), (40, true), (6_000, true), (12_990, true), (13_000, false)] {
+            grown.grow(&entries[..n], more);
+            assert_eq!((grown.places.len(), grown.keys.is_some()), (n, more));
+        }
+        assert_eq!(grown.places, at_once.places);
+        // Without what was kept, or of fewer than before: all over again.
+        grown.grow(&entries[..500], false);
+        assert_eq!(grown.places, Names::of(&entries[..500]).places);
+        // A few of many: only theirs, and nothing is kept.
+        let few: Vec<u32> = (0..entries.len() as u32).filter(|i| i % 9 == 4).collect();
+        let (mut a, mut b, mut kept) = (few.clone(), few, None);
+        let by = Sorting { key: SortKey::Name, descending: false, folders_first: true };
+        super::sort_view(&names_for(&entries, &a, &mut kept), &mut a, by);
+        assert!(kept.is_none());
+        super::sort_view(&names_for(&entries, &b, &mut Some(at_once)), &mut b, by);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_list_in_order_already_stays_so() {
+        let entries: Vec<Entry> = (0..7_000).map(|i| entry(&format!("photo {i}.jpg"), EntryKind::File, 1)).collect();
+        let names = Names::of(&entries);
+        assert!(names.places.iter().enumerate().all(|(i, &p)| i as u32 == p));
+        let by = Sorting { key: SortKey::Name, descending: true, folders_first: true };
+        let rows = Order::new(&entries, by).unwrap().rows;
+        assert!(rows.iter().rev().enumerate().all(|(i, &p)| i as u32 == p));
     }
 
     #[test]

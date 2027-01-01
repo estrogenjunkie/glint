@@ -7,7 +7,7 @@
 //! Each tab has its own grouping, as it has its own sort. Groups show in Details and the icon views;
 //! List and Tree show the items as usual, and so do This PC, Home and the duplicates.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::folder::Entry;
 use crate::sortrecipe::{year_month, Clock};
@@ -148,7 +148,14 @@ pub fn group(entries: &[Entry], view: &mut Vec<u32>, by: GroupBy, folded: &HashS
     if by == GroupBy::Date {
         tagged.sort_by(|a, b| a.0.cmp(&b.0));
     } else {
-        tagged.sort_by(|a, b| crate::folder::natural_cmp(&a.0, &b.0).then_with(|| a.0.cmp(&b.0)));
+        // (Many items, a few types: each one's sort key once.)
+        let mut keys = HashMap::new();
+        for (k, ..) in &tagged {
+            if !keys.contains_key(k) {
+                keys.insert(k.clone(), crate::folder::natural_key(k));
+            }
+        }
+        tagged.sort_by(|a, b| if a.0 == b.0 { std::cmp::Ordering::Equal } else { keys[&a.0].cmp(&keys[&b.0]) });
     }
     let mut groups: Vec<Group> = Vec::new();
     view.clear();

@@ -96,6 +96,7 @@ pub(super) fn graft_entries(tree: &mut Tree, folder: &mut Folder) {
     if !tree.is_open() {
         return;
     }
+    folder.names = None; // (of the folder's own items alone)
     folder.entries.retain(own);
     if folder.error.is_some() {
         tree.clear();

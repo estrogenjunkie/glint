@@ -441,7 +441,7 @@ fn in_order(found: Vec<Extra>) -> Vec<Extra> {
             out.push(x);
         }
     }
-    out.sort_by(|a, b| a.linux.cmp(&b.linux).then_with(|| folder::natural_cmp(&a.name.to_lowercase(), &b.name.to_lowercase())));
+    out.sort_by_cached_key(|x| (x.linux, folder::natural_key(&x.name.to_lowercase())));
     out
 }
 

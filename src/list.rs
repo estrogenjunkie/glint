@@ -1620,7 +1620,7 @@ impl ListView {
             return true; // (a moment later)
         }
         (m.sorted, m.sorted_at) = (arrived, now);
-        app.tab_mut().rebuild_view();
+        app.tab_mut().sort_again();
         false
     }
 

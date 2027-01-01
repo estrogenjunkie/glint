@@ -294,7 +294,7 @@ impl Tab {
         if !self.folded.remove(key) {
             self.folded.insert(key.to_string());
         }
-        self.rebuild_view();
+        self.sort_again();
     }
 
     /// Group by: groups the list by `by` (None: no groups), and the folder remembers it (not one
@@ -324,7 +324,7 @@ impl Tab {
         if self.group_by != by {
             self.group_by = by;
             self.folded.clear();
-            self.rebuild_view();
+            self.sort_again();
             self.reveal_focus = true;
         }
     }
@@ -398,7 +398,14 @@ impl Tab {
 
     /// Re-applies the hidden-files choice, filter and sort (keeps the selection).
     pub fn rebuild_view(&mut self) {
-        self.folder.order = None; // the entries may have changed
+        self.folder.names = None; // the entries may have changed
+        self.sort_again();
+    }
+
+    /// The same, when the entries are still the same ones, by the same names: only the sort, their
+    /// sizes or what shows of them changed. (Quicker: what is known about the names still counts.)
+    pub fn sort_again(&mut self) {
+        self.folder.order = None;
         self.rebuild_sorted();
     }
 
@@ -454,9 +461,13 @@ impl Tab {
             self.view.clear();
             self.view.extend(order.rows.iter().filter(|&&i| kept[i as usize]));
         }
+        let by = folder::Sorting { key: self.sort, descending: self.descending, folders_first: self.folders_first };
         match self.custom_here().cloned() {
             None if sorted.is_some() => {}
-            Some(recipe) => recipe.sort(entries, &mut self.view, &self.folder.path, &sortrecipe::Clock::now()),
+            Some(recipe) => {
+                let names = folder::names_for(entries, &self.view, &mut self.folder.names);
+                recipe.sort(&names, &mut self.view, &self.folder.path, &sortrecipe::Clock::now())
+            }
             // Home: its folders, then the recent files newest first, until a column is clicked there.
             None if recent::is_recent(&self.folder.path) && !self.column_now => {}
             // Duplicates: set by set, biggest first, as they were found (until a column is clicked).
@@ -464,9 +475,10 @@ impl Tab {
             // Image dimensions and Duration: by what media.rs has read so far (list.rs sorts again as more
             // comes in).
             None if matches!(self.sort, SortKey::Dimensions | SortKey::Length) => {
-                crate::media::sort_view(entries, &mut self.view, &self.folder.path, self.sort, self.descending, self.folders_first)
+                let names = folder::names_for(entries, &self.view, &mut self.folder.names);
+                crate::media::sort_view(&names, &mut self.view, &self.folder.path, by)
             }
-            None => folder::sort_view(entries, &mut self.view, self.sort, self.descending, self.folders_first),
+            None => folder::sort_view(&folder::names_for(entries, &self.view, &mut self.folder.names), &mut self.view, by),
         }
         // The tree view: each open folder's items right under it, sorted among themselves.
         if self.tree.is_open() {
@@ -568,7 +580,7 @@ impl Tab {
     fn set_sort(&mut self, key: SortKey, descending: bool) {
         self.sort = key;
         self.descending = descending;
-        self.rebuild_view();
+        self.sort_again();
         self.reveal_focus = true;
     }
 }
@@ -1033,7 +1045,7 @@ impl AppState {
         self.settings.show_hidden = on;
         for t in &mut self.tabs {
             t.show_hidden = on;
-            t.rebuild_view();
+            t.sort_again();
         }
         // A search looks again, with or without what's in hidden folders.
         for i in 0..self.tabs.len() {
@@ -1051,7 +1063,7 @@ impl AppState {
         self.settings.show_system = on;
         for t in &mut self.tabs {
             t.show_system = on;
-            t.rebuild_view();
+            t.sort_again();
         }
         for i in 0..self.tabs.len() {
             if self.tabs[i].is_searching() {
@@ -1102,7 +1114,7 @@ impl AppState {
         self.settings.folders_first = on;
         for t in &mut self.tabs {
             t.folders_first = on;
-            t.rebuild_view();
+            t.sort_again();
         }
         self.tab_mut().reveal_focus = true;
     }
@@ -1191,7 +1203,7 @@ impl AppState {
         }
         let t = self.tab_mut();
         t.column_now = false;
-        t.rebuild_view();
+        t.sort_again();
         t.reveal_focus = true;
         self.note = None;
     }
@@ -1518,7 +1530,7 @@ impl AppState {
             dirs.push(path);
         }
         if known && t.sort == SortKey::Size {
-            t.rebuild_view();
+            t.sort_again();
         }
         self.sizing[slot] = Some((id, index));
         if dirs.is_empty() {
@@ -2119,7 +2131,7 @@ impl AppState {
         }
         for t in self.tabs.iter_mut().filter(|t| t.resize_sort) {
             t.resize_sort = false;
-            t.rebuild_view();
+            t.sort_again();
         }
         self.size_folders();
         // News from the folder watch.
@@ -2793,7 +2805,7 @@ impl AppState {
         if t.sort == SortKey::Folder {
             (t.sort, t.descending) = (SortKey::Name, false);
         }
-        t.rebuild_view();
+        t.sort_again();
         t.scroll = 0.0;
         for (e, entry) in t.folder.entries.iter().enumerate() {
             if keep.contains(&*entry.lower) && t.pos[e] != u32::MAX {
@@ -2971,7 +2983,8 @@ fn take_results(t: &mut Tab, batch: search::Batch) {
     if replace {
         clear_results(t);
     }
-    if !batch.changed.is_empty() || !batch.gone.is_empty() {
+    let left = !batch.gone.is_empty();
+    if !batch.changed.is_empty() || left {
         update_results(t, batch.changed, &batch.gone);
     }
     let start = t.folder.entries.len();
@@ -2983,7 +2996,15 @@ fn take_results(t: &mut Tab, batch: search::Batch) {
             t.focus.get_or_insert(e);
         }
     }
-    t.rebuild_view();
+    if t.search.as_ref().is_some_and(|s| !s.is_dupes()) {
+        // (What is known about the names of the ones before still counts, unless some of them left:
+        // one found again keeps its place and its name.)
+        if left {
+            t.folder.names = None;
+        }
+        t.folder.names.get_or_insert_default().grow(&t.folder.entries, !batch.done);
+    }
+    t.sort_again();
     if t.anchor.is_none() {
         t.anchor = t.focus;
     }
@@ -3461,6 +3482,45 @@ mod tests {
             target: None,
             free: 0,
         }
+    }
+
+    /// Results that come in one batch after another are in the order they'd have all at once, and so
+    /// is every sort of them, also once some of them left.
+    #[test]
+    fn results_that_come_bit_by_bit_are_in_order() {
+        let entry = |i: usize| result(&format!("C:\\x\\{}\\{} {}.txt", ["b", "a", "c10", "c9"][i % 4], ["Bild", "bild", "\u{e5}l"][i % 3], i.wrapping_mul(7919) % 700));
+        let mut t = Tab::new(1, "C:\\x".into());
+        t.folder.path = "C:\\x".into();
+        t.search = Some(search::test_search("C:\\x"));
+        let check = |t: &mut Tab, what: &str| {
+            for (key, descending) in [(SortKey::Folder, false), (SortKey::Name, true), (SortKey::Size, false), (SortKey::Name, false)] {
+                t.set_sort(key, descending);
+                let quick = t.view.clone();
+                t.rebuild_view();
+                assert_eq!(t.view, quick, "{what}: {key:?} {descending}");
+            }
+        };
+        for n in 0..6 {
+            take_results(&mut t, search::Batch { entries: (n * 300..(n + 1) * 300).map(entry).collect(), done: n == 5, ..Default::default() });
+            let quick = t.view.clone();
+            assert_eq!(quick.len(), (n + 1) * 300);
+            t.rebuild_view();
+            assert_eq!(t.view, quick, "batch {n}");
+            if n == 3 {
+                check(&mut t, "while more come");
+            }
+        }
+        check(&mut t, "done");
+        if let Some(s) = t.search.as_mut() {
+            s.done = false;
+        }
+        let gone: Vec<String> = t.folder.entries.iter().step_by(5).filter_map(|e| e.target.clone()).collect();
+        let grown = Entry { size: 99, ..entry(1) };
+        take_results(&mut t, search::Batch { entries: (1_800..1_900).map(entry).collect(), changed: vec![grown], gone, ..Default::default() });
+        let quick = t.view.clone();
+        t.rebuild_view();
+        assert_eq!(t.view, quick, "some gone, some new, one changed");
+        check(&mut t, "after some left");
     }
 
     fn listing(names: &[&str]) -> Folder {

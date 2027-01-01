@@ -34,7 +34,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 
-use crate::folder::{self, Entry, EntryKind, SortKey};
+use crate::folder::{self, Entry, EntryKind, NameOrder, SortKey, Sorting};
 use crate::shell::{self, ComGuard};
 use crate::thumbs;
 
@@ -324,10 +324,11 @@ pub fn arrived() -> u64 {
 
 // ---------------------------------------------------------------- sorting
 
-/// Sorts `view` (indexes into `entries`, the listing at `folder`) by Image dimensions (all its pixels,
-/// then its width) or Duration, with what is known so far: folders first as usual (`folders_first`),
+/// Sorts `view` (entry indexes in the listing at `folder`, whose names are `names`) by Image dimensions (all its pixels,
+/// then its width) or Duration, with what is known so far: folders first as usual (`by.folders_first`),
 /// files without a value last whichever way, ties A to Z (folder.rs `sort_view_by`).
-pub fn sort_view(entries: &[Entry], view: &mut [u32], folder: &str, key: SortKey, descending: bool, folders_first: bool) {
+pub fn sort_view(names: &NameOrder, view: &mut [u32], folder: &str, by: Sorting) {
+    let entries = names.entries;
     let mut values: Vec<Option<(u64, u64)>> = Vec::new();
     {
         let s = state();
@@ -335,12 +336,12 @@ pub fn sort_view(entries: &[Entry], view: &mut [u32], folder: &str, key: SortKey
             values = vec![None; entries.len()];
             for &i in view.iter() {
                 if let Some(e) = entries.get(i as usize).filter(|e| e.kind == EntryKind::File) {
-                    values[i as usize] = lookup(kept, e).and_then(|f| sort_value(key, &f));
+                    values[i as usize] = lookup(kept, e).and_then(|f| sort_value(by.key, &f));
                 }
             }
         }
     }
-    folder::sort_view_by(entries, view, descending, folders_first, &values);
+    folder::sort_view_by(names, view, by.descending, by.folders_first, &values);
 }
 
 /// What sorting by `key` goes by: (pixels in all, width) for Image dimensions, the length for Duration.
@@ -499,7 +500,7 @@ mod tests {
         let values = vec![None, None, None, pixels(4000, 3000), pixels(640, 480), None];
         let sorted = |descending: bool, folders_first: bool| {
             let mut view: Vec<u32> = (0..entries.len() as u32).collect();
-            folder::sort_view_by(&entries, &mut view, descending, folders_first, &values);
+            folder::sort_view_by(&folder::names_for(&entries, &view, &mut None), &mut view, descending, folders_first, &values);
             view.iter().map(|&i| &*entries[i as usize].name).collect::<Vec<_>>()
         };
         assert_eq!(sorted(true, true), vec!["folder", "big.jpg", "small.jpg", "a.jpg", "b.jpg", "notes.txt"]);
@@ -509,12 +510,12 @@ mod tests {
         // Ties stay A to Z; a length sorts by itself; nothing known at all is A to Z.
         let same = vec![pixels(10, 10), None, pixels(10, 10), None, None, None];
         let mut view: Vec<u32> = vec![0, 2];
-        folder::sort_view_by(&entries, &mut view, true, true, &same);
+        folder::sort_view_by(&folder::names_for(&entries, &view, &mut None), &mut view, true, true, &same);
         assert_eq!(view, vec![2, 0]);
         assert_eq!(sort_value(SortKey::Length, &Facts { dims: Some((1, 1)), length: Some(5) }), Some((5, 0)));
         assert_eq!(sort_value(SortKey::Dimensions, &Facts { dims: None, length: Some(5) }), None);
         let mut view: Vec<u32> = (0..entries.len() as u32).collect();
-        sort_view(&entries, &mut view, "C:\\nothing read here", SortKey::Length, true, false);
+        sort_view(&folder::names_for(&entries, &view, &mut None), &mut view, "C:\\nothing read here", Sorting { key: SortKey::Length, descending: true, folders_first: false });
         assert_eq!(view.iter().map(|&i| &*entries[i as usize].name).collect::<Vec<_>>(), vec!["a.jpg", "b.jpg", "big.jpg", "folder", "notes.txt", "small.jpg"]);
     }
 
