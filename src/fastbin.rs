@@ -14,21 +14,35 @@
 //! of this PC, whose bin folder is already there, that isn't set to delete at once and has room
 //! for the items (its "Maximum size"). Anything else - USB sticks, network drives, paths too long
 //! for the bin, an item another program holds open - goes through Windows as before.
+//!
+//! Also here: deleting for good, on the drives of this PC ([`delete`]). Windows' engine again does one
+//! item after another; here several threads delete at once on a solid-state drive. What can't be
+//! deleted this way stays for Windows' engine, with its messages. Links are never gone through.
 
+use std::cell::RefCell;
+use std::os::windows::fs::MetadataExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+use windows::Win32::Storage::FileSystem::{
+    DeleteFileW, GetFileInformationByHandle, SetFileAttributesW, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_FLAGS_AND_ATTRIBUTES, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+};
 use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW, MoveFileExW, MOVE_FILE_FLAGS};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::{SHChangeNotify, SHQueryRecycleBinW, SHCNE_CREATE, SHCNE_DELETE, SHCNE_MKDIR, SHCNE_RMDIR, SHCNF_PATHW, SHQUERYRBINFO};
 
 use crate::fileops::{self, exists};
-use crate::folder::{extension, file_name, join, wide};
-use crate::log;
+use crate::folder::{extension, file_name, join, parent, wide, wide_path};
+use crate::{copyqueue, fastcopy, log, peek};
 
 /// Fewer files than this (and no folder): Windows' way, which is quick enough then.
 const FEW: usize = 20;
@@ -376,9 +390,446 @@ pub(crate) fn user_sid() -> Option<String> {
     }
 }
 
+// ---------------------------------------------------------------- deleting for good
+
+/// Fewer files and folders than this: Windows' way, which is quick enough then.
+const FEW_FOR_GOOD: usize = 100;
+/// Files a thread deletes in one folder before it goes to another.
+const AT_A_TIME: usize = 64;
+/// A delete that takes longer than this shows in the copy queue's list, with Pause and Cancel.
+const SHOWS_AFTER: Duration = Duration::from_millis(400);
+
+/// What [`delete`] did.
+pub struct Deleted {
+    /// The items that are still there (or something in them is), for Windows' way.
+    pub left: Vec<String>,
+    pub cancelled: bool,
+}
+
+/// Deletes `paths` for good, where this way can. None: nothing has changed, and Windows does the
+/// lot.
+pub fn delete(paths: &[String]) -> Option<Deleted> {
+    delete_watched(paths, &Watched::new(format!("Deleting {}", fileops::items_text(paths))))
+}
+
+fn delete_watched(paths: &[String], watch: &Watched) -> Option<Deleted> {
+    // (A Cancel is an answer of its own at every step: None would have Windows delete it all.)
+    let found = find(paths, &|| watch.look()).filter(|_| copyqueue::between_items());
+    let Some(found) = found else { return Some(Deleted { left: Vec::new(), cancelled: true }) };
+    if found.count() < FEW_FOR_GOOD {
+        return None;
+    }
+    let start = Instant::now();
+    let whole = clear(&found, if found.solid { fastcopy::threads() } else { 1 }, watch);
+    let left: Vec<String> = paths.iter().filter(|p| exists(p)).cloned().collect();
+    let cancelled = !left.is_empty() && !(whole && copyqueue::between_items());
+    log::line(&format!("fast delete: {} items in {:.0} ms, {} left for Windows, cancelled {cancelled}", found.count(), start.elapsed().as_secs_f64() * 1000.0, left.len()));
+    Some(Deleted { left, cancelled })
+}
+
+/// The copy queue's place of a delete, taken only when it goes on for a while.
+struct Watched {
+    since: Instant,
+    label: String,
+    ticket: RefCell<Option<copyqueue::Ticket>>,
+    /// The same for the threads that help, once there is one.
+    share: OnceLock<copyqueue::Share>,
+}
+
+impl Watched {
+    fn new(label: String) -> Watched {
+        Watched { since: Instant::now(), label, ticket: RefCell::new(None), share: OnceLock::new() }
+    }
+
+    /// Now and then on the job's own thread: shows it when it's time, and holds it while it's
+    /// paused. False: cancelled.
+    fn look(&self) -> bool {
+        let mut ticket = self.ticket.borrow_mut();
+        if ticket.is_none() && self.since.elapsed() >= SHOWS_AFTER {
+            let new = copyqueue::Ticket::join_beside(self.label.clone());
+            if new.wait_turn() {
+                let _ = self.share.set(copyqueue::share());
+                *ticket = Some(new);
+            }
+        }
+        copyqueue::between_items()
+    }
+}
+
+/// A folder and the files directly in it that can go.
+struct Folder {
+    path: String,
+    /// Their names, with a "/" (which no name has) after each.
+    names: String,
+    count: usize,
+    /// Which folder it is, however it's called: its drive's number and its own there.
+    id: (u32, u64),
+    /// Whether it goes too. (Not the folder that loose files are picked from.)
+    goes: bool,
+}
+
+/// What [`find`] found, outer folders before the ones in them.
+#[derive(Default)]
+struct Found {
+    folders: Vec<Folder>,
+    /// All of it is on solid-state drives.
+    solid: bool,
+}
+
+impl Found {
+    fn count(&self) -> usize {
+        self.folders.iter().map(|f| f.count + f.goes as usize).sum()
+    }
+}
+
+/// Lists all there is to delete. What isn't plain (links, files that are only online, folders that
+/// can't be read, Windows' own folders) isn't in it: it stays where it is, and the folders it's in
+/// do too. None: cancelled.
+fn find(paths: &[String], keep_on: &dyn Fn() -> bool) -> Option<Found> {
+    let own = own_folders();
+    let mut found = Found { solid: true, ..Default::default() };
+    let mut drives: Vec<(char, Option<bool>)> = Vec::new();
+    let mut loose: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for p in paths {
+        let Some(solid) = deletes_here(p, &mut drives) else { continue };
+        let Some(attrs) = fileops::attributes(p).filter(|a| a & (0x400 | peek::NOT_HERE) == 0) else { continue };
+        if is_own_folder(p, &own) {
+            continue;
+        }
+        if attrs & 0x10 == 0 {
+            let Some(dir) = parent(p) else { continue };
+            let at = match loose.get(&dir) {
+                Some(&at) => at,
+                None => {
+                    let Some((_held, id)) = hold(&dir) else { continue };
+                    found.folders.push(Folder { path: dir.clone(), names: String::new(), count: 0, id, goes: false });
+                    loose.insert(dir, found.folders.len() - 1);
+                    found.folders.len() - 1
+                }
+            };
+            let folder = &mut found.folders[at];
+            folder.names.push_str(file_name(p));
+            folder.names.push('/');
+            folder.count += 1;
+        } else {
+            let first = found.folders.len();
+            if !find_in(p, &mut found.folders, keep_on)? {
+                found.folders.truncate(first);
+                continue;
+            }
+        }
+        found.solid &= solid;
+    }
+    Some(found)
+}
+
+/// Whether `path` is an item this way may delete: one in a folder on a drive of this PC (a USB
+/// stick too, not a network drive), never a drive itself or anything in a Recycle Bin. If so,
+/// whether the drive is solid-state (asked once for each, and kept in `drives`).
+fn deletes_here(path: &str, drives: &mut Vec<(char, Option<bool>)>) -> Option<bool> {
+    let letter = drive_letter(path)?;
+    let odd = |part: &str| part.is_empty() || part.ends_with('.') || part.ends_with(' ');
+    if !fileops::is_full_item_path(path) || path.contains('/') || path[3..].split('\\').any(odd) || path.to_ascii_lowercase().contains("\\$recycle.bin") {
+        return None;
+    }
+    let solid = match drives.iter().find(|(l, _)| *l == letter) {
+        Some(&(_, solid)) => solid,
+        None => {
+            let root = format!("{letter}:\\");
+            let w = wide(&root);
+            // SAFETY: NUL-terminated root that outlives the call. (DRIVE_REMOVABLE, DRIVE_FIXED)
+            let here = matches!(unsafe { GetDriveTypeW(PCWSTR(w.as_ptr())) }, 2 | 3);
+            let solid = here.then(|| fastcopy::solid_state(&root));
+            drives.push((letter, solid));
+            solid
+        }
+    }?;
+    // (Another disk mounted in a folder: what kind that is, the letter doesn't say.)
+    Some(solid && fileops::item_volume(path).len() == 2)
+}
+
+/// Lists the folder `top` and all in it. Some(false): something in it is only online, and Windows
+/// should do the whole folder. None: cancelled.
+fn find_in(top: &str, folders: &mut Vec<Folder>, keep_on: &dyn Fn() -> bool) -> Option<bool> {
+    let mut todo = vec![top.to_string()];
+    while let Some(path) = todo.pop() {
+        if !keep_on() {
+            return None;
+        }
+        // (Held while it's listed, so that it's this folder that is, and no other in its place.)
+        let Some((_held, id)) = hold(&path) else { continue };
+        let mut folder = Folder { path, names: String::new(), count: 0, id, goes: true };
+        let Ok(items) = std::fs::read_dir(fileops::std_path(&folder.path)) else { continue };
+        for item in items.flatten() {
+            let (Ok(about), Ok(name)) = (item.metadata(), item.file_name().into_string()) else { continue };
+            let attrs = about.file_attributes();
+            if attrs & peek::NOT_HERE != 0 {
+                return Some(false);
+            }
+            if attrs & 0x400 != 0 {
+                continue;
+            }
+            if attrs & 0x10 != 0 {
+                todo.push(join(&folder.path, &name));
+            } else {
+                folder.names.push_str(&name);
+                folder.names.push('/');
+                folder.count += 1;
+            }
+        }
+        folders.push(folder);
+    }
+    Some(true)
+}
+
+/// Opens the folder `path`, and says which it is. While it's open nothing can take its place: it
+/// can't be renamed, moved or deleted. None for a link to a folder.
+fn hold(path: &str) -> Option<(std::fs::File, (u32, u64))> {
+    // (The right to list it: with less than that, Windows doesn't keep others from renaming it.)
+    let dir = fastcopy::open_itself(path, FILE_LIST_DIRECTORY.0 | FILE_READ_ATTRIBUTES.0, FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0).ok()?;
+    let mut about = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: an open handle and a valid out-pointer.
+    unsafe { GetFileInformationByHandle(HANDLE(dir.as_raw_handle()), &mut about) }.ok()?;
+    (about.dwFileAttributes & (0x10 | 0x400) == 0x10).then_some((dir, (about.dwVolumeSerialNumber, (about.nFileIndexHigh as u64) << 32 | about.nFileIndexLow as u64)))
+}
+
+/// Deletes what [`find`] found: the files, `threads` at once, then the folders that are empty now,
+/// inner ones first. False: cancelled.
+fn clear(found: &Found, threads: usize, watch: &Watched) -> bool {
+    // A few files of each folder in turn: threads that delete in the same folder wait for each
+    // other. As (the turn, the folder, where the names start and end).
+    let mut parts: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for (i, f) in found.folders.iter().enumerate() {
+        let (mut start, mut turn) = (0, 0);
+        while start < f.names.len() {
+            let len = f.names[start..].match_indices('/').nth(AT_A_TIME - 1).map_or(f.names.len() - start, |(at, _)| at + 1);
+            parts.push((turn, i, start, start + len));
+            start += len;
+            turn += 1;
+        }
+    }
+    parts.sort_unstable();
+    let (all, done) = (found.count().max(1), AtomicUsize::new(0));
+    let tick = || {
+        if watch.look() {
+            copyqueue::progress(1_000_000, (done.load(Ordering::SeqCst) as u64 * 1_000_000 / all as u64) as u32);
+        }
+    };
+    let share = &watch.share;
+    let keep_on = || {
+        if let Some(share) = share.get() {
+            share.enter();
+        }
+        copyqueue::between_items()
+    };
+    let whole = std::sync::atomic::AtomicBool::new(true);
+    let stopped = || {
+        whole.store(false, Ordering::SeqCst);
+        false
+    };
+    let files = |i: usize| {
+        let (_, folder, start, end) = parts[i];
+        let folder = &found.folders[folder];
+        // (The same folder as was listed, and it stays that until these files are gone.)
+        let Some(_held) = hold(&folder.path).filter(|(_, id)| *id == folder.id) else { return true };
+        for name in folder.names[start..end].split_terminator('/') {
+            if !keep_on() {
+                return stopped();
+            }
+            delete_file(&join(&folder.path, name));
+            done.fetch_add(1, Ordering::SeqCst);
+        }
+        true
+    };
+    fastcopy::several(parts.len(), threads, &files, &tick);
+    // By how deep they are, the deepest first: those of one depth don't get in each other's way.
+    let mut folders: Vec<(usize, &Folder)> = found.folders.iter().filter(|f| f.goes).map(|f| (f.path.matches('\\').count(), f)).collect();
+    folders.sort_by_key(|&(depth, _)| std::cmp::Reverse(depth));
+    for same in folders.chunk_by(|a, b| a.0 == b.0) {
+        if !whole.load(Ordering::SeqCst) {
+            break;
+        }
+        let remove = |i: usize| {
+            if !keep_on() {
+                return stopped();
+            }
+            let folder = same[i].1;
+            if hold(&folder.path).is_some_and(|(_, id)| id == folder.id) {
+                fastcopy::remove_empty(&folder.path);
+            }
+            done.fetch_add(1, Ordering::SeqCst);
+            true
+        };
+        fastcopy::several(same.len(), threads, &remove, &tick);
+    }
+    whole.into_inner()
+}
+
+/// Deletes one file, also a read-only one. Something else that has its name now (a link, a
+/// folder) stays, as does a file another program holds.
+fn delete_file(path: &str) {
+    let Ok(file) = fastcopy::open_itself(path, DELETE.0 | FILE_READ_ATTRIBUTES.0, fastcopy::SHARE_ALL) else { return };
+    let Ok(attrs) = file.metadata().map(|m| m.file_attributes()) else { return };
+    // ERROR_INVALID_FUNCTION, NOT_SUPPORTED, INVALID_PARAMETER, CALL_NOT_IMPLEMENTED: drives that
+    // aren't NTFS (USB sticks) don't know this way.
+    if attrs & (0x10 | 0x400) != 0 || !matches!(fastcopy::dispose(&file), Err(1 | 50 | 87 | 120)) {
+        return;
+    }
+    drop(file);
+    let w = wide_path(path);
+    // SAFETY: a NUL-terminated path that outlives the calls.
+    unsafe {
+        if attrs & 1 != 0 {
+            let _ = SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(attrs & !1));
+        }
+        if DeleteFileW(PCWSTR(w.as_ptr())).is_err() && attrs & 1 != 0 {
+            let _ = SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(attrs));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::fastcopy::tests::{all, filled, junction, read_only, Scratch};
+
+    fn listed(paths: &[String]) -> Found {
+        find(paths, &|| true).expect("not cancelled")
+    }
+
+    #[test]
+    fn everything_asked_for_is_deleted_and_nothing_else() {
+        let s = Scratch::new("good-all");
+        let top = filled(&s, 300);
+        read_only(join(&top, "3\\inner\\file 3 \u{1f600}.txt").as_ref(), true);
+        read_only(join(&top, "4\\inner").as_ref(), true);
+        let mut deep = join(&top, "deep");
+        while deep.len() < 300 {
+            deep = join(&deep, "a folder with a long name");
+        }
+        std::fs::create_dir_all(fileops::std_path(&deep)).unwrap();
+        std::fs::write(fileops::std_path(&join(&deep, "a.txt")), "deep").unwrap();
+        for name in ["loose.txt", "stays.txt"] {
+            std::fs::write(s.at(name), name).unwrap();
+        }
+        let out = delete(&[top.clone(), s.at("loose.txt")]).expect("enough of them");
+        assert!(!out.cancelled && out.left.is_empty(), "{:?}", out.left);
+        assert!(!exists(&top) && !exists(&s.at("loose.txt")));
+        assert_eq!(std::fs::read_to_string(s.at("stays.txt")).unwrap(), "stays.txt");
+        assert!(exists(&s.at("to")));
+    }
+
+    #[test]
+    fn a_link_stays_for_windows_and_nothing_behind_it_is_touched() {
+        let s = Scratch::new("good-link");
+        let top = filled(&s, 200);
+        std::fs::create_dir(s.at("elsewhere")).unwrap();
+        std::fs::write(s.at("elsewhere\\a.txt"), "a").unwrap();
+        junction(&join(&top, "2\\link"), &s.at("elsewhere"));
+        junction(&s.at("link itself"), &s.at("elsewhere"));
+        let out = delete(&[top.clone(), s.at("link itself")]).expect("enough of them");
+        assert_eq!(out.left, [top.clone(), s.at("link itself")]);
+        assert_eq!(all(top.as_ref()).iter().map(|(n, ..)| n.as_str()).collect::<Vec<_>>(), ["2\\", "2\\link\\", "2\\link\\a.txt"], "all but the link and its folder went");
+        assert_eq!(std::fs::read_to_string(s.at("elsewhere\\a.txt")).unwrap(), "a");
+        for link in [join(&top, "2\\link"), s.at("link itself")] {
+            std::fs::remove_dir(link).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_folder_swapped_for_a_link_meanwhile_is_left_alone() {
+        let s = Scratch::new("good-swap");
+        let top = filled(&s, 70);
+        let found = listed(&[top.clone()]);
+        // One of the folders moves away, and a link takes its place: to one with the same names in it.
+        std::fs::create_dir_all(s.at("two\\inner")).unwrap();
+        std::fs::write(s.at("two\\inner\\file 2 \u{1f600}.txt"), "not this one").unwrap();
+        std::fs::rename(join(&top, "2"), s.at("two before")).unwrap();
+        junction(&join(&top, "2"), &s.at("two"));
+        let watch = Watched::new("good-swap".into());
+        assert!(clear(&found, 8, &watch));
+        assert_eq!(std::fs::read_to_string(s.at("two\\inner\\file 2 \u{1f600}.txt")).unwrap(), "not this one");
+        assert!(exists(&join(&top, "2")) && exists(&s.at("two\\inner")), "the link stays, and what it leads to");
+        assert_eq!(all(s.at("two before").as_ref()).len(), 11, "as does what moved away");
+        assert!(!exists(&join(&top, "3")), "the others went");
+        std::fs::remove_dir(join(&top, "2")).unwrap();
+    }
+
+    #[test]
+    fn a_file_in_use_stays_and_the_rest_goes() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let s = Scratch::new("good-held");
+        let top = filled(&s, 200);
+        let name = "5\\inner\\file 5 \u{1f600}.txt";
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(join(&top, name)).unwrap();
+        let out = delete(&[top.clone()]).expect("enough of them");
+        assert_eq!((out.left.as_slice(), out.cancelled), ([top.clone()].as_slice(), false));
+        assert_eq!(all(top.as_ref()).iter().map(|(n, ..)| n.as_str()).collect::<Vec<_>>(), ["5\\", "5\\inner\\", name]);
+        drop(held);
+    }
+
+    #[test]
+    fn a_folder_with_something_only_online_is_left_whole() {
+        let s = Scratch::new("good-online");
+        let top = filled(&s, 200);
+        let before = all(top.as_ref()).len();
+        let w = wide_path(&join(&top, "6\\inner\\file 6 \u{1f600}.txt"));
+        // SAFETY: a NUL-terminated path that outlives the call. (FILE_ATTRIBUTE_OFFLINE)
+        unsafe { SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(0x1000)) }.unwrap();
+        assert!(delete(&[top.clone()]).is_none());
+        assert_eq!(all(top.as_ref()).len(), before);
+    }
+
+    #[test]
+    fn a_delete_that_takes_long_shows_and_can_be_cancelled() {
+        let s = Scratch::new("good-cancel");
+        let top = filled(&s, 200);
+        let before = all(top.as_ref()).len();
+        let label = format!("fast delete test {}", std::process::id());
+        let mut watch = Watched::new(label.clone());
+        let shown = || copyqueue::shown().into_iter().find(|t| t.label == label);
+        assert!(watch.look() && shown().is_none(), "not at once");
+        watch.since = Instant::now() - SHOWS_AFTER;
+        assert!(watch.look());
+        let id = shown().expect("in the list now").id;
+        let found = listed(&[top.clone()]);
+        copyqueue::cancel(id);
+        assert!(!clear(&found, 8, &watch));
+        assert_eq!(all(top.as_ref()).len(), before, "nothing went after the Cancel");
+        assert!(find(&[top.clone()], &|| watch.look()).is_none());
+        // Never handed to Windows, which would delete it after all.
+        for paths in [vec![top.clone()], vec![join(&top, "nothing.txt")]] {
+            assert!(delete_watched(&paths, &watch).expect("an answer").cancelled);
+        }
+        assert_eq!(all(top.as_ref()).len(), before);
+        drop(watch);
+        assert!(shown().is_none());
+    }
+
+    #[test]
+    fn drives_bins_and_windows_own_folders_are_never_deleted_this_way() {
+        let here = |p: &str| deletes_here(p, &mut Vec::new()).is_some();
+        for never in ["C:\\", "C:", "a.txt", "\\\\nas\\x\\a", "C:\\$Recycle.Bin\\S-1\\$RABC", "C:\\a\\..\\b", "C:\\a\\.", "C:\\a\\", "C:\\a/b", "\\\\?\\C:\\a\\b"] {
+            assert!(!here(never), "{never}");
+        }
+        assert!(here(&join(&std::env::temp_dir().to_string_lossy(), "a.txt")));
+        let own = own_folders();
+        let windows = std::env::var("SystemRoot").unwrap();
+        for f in own.iter().chain([&windows, &parent(&crate::shell::known_folders()[0].path).unwrap()]) {
+            assert!(!exists(f) || is_own_folder(f, &own), "{f}");
+        }
+        assert!(!is_own_folder(&std::env::temp_dir().to_string_lossy(), &own));
+    }
+
+    #[test]
+    fn a_few_items_are_deleted_windows_way() {
+        let s = Scratch::new("good-few");
+        let top = filled(&s, 10);
+        assert!(delete(&[top.clone()]).is_none());
+        assert!(delete(&[]).is_none());
+        assert_eq!(all(top.as_ref()).iter().filter(|(n, ..)| !n.ends_with('\\')).count(), 11);
+    }
 
     #[test]
     fn policies_for_the_recycle_bin_are_kept() {

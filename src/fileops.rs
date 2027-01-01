@@ -1348,13 +1348,30 @@ fn delete(paths: &[String], recycle: bool) -> Outcome {
     let fast = if recycle { crate::fastbin::recycle(paths) } else { None };
     let out = match fast {
         Some(fast) => fast_then_windows(paths, fast),
-        None => windows_delete(paths, recycle),
+        None if recycle => windows_delete(paths, true),
+        None => delete_for_good(paths),
     };
     // When they went: Ctrl+Z brings back these, not something deleted from the same paths later.
     if let Some(crate::undo::Step::Recycled { paths }) = &out.undo {
         crate::recycle::sent_now(paths);
     }
     out
+}
+
+/// Deletes `paths` for good: the fast way (fastbin.rs) where that can, then Windows' way for what is
+/// still there, with its own messages (a file in use, one that needs an administrator).
+fn delete_for_good(paths: &[String]) -> Outcome {
+    let Some(fast) = crate::fastbin::delete(paths) else { return windows_delete(paths, false) };
+    let changed = distinct_parents(paths);
+    if fast.cancelled {
+        return Outcome { changed, ..Outcome::note("Cancelled before it was finished.") };
+    }
+    let all = format!("{} deleted.", items_text(paths));
+    if fast.left.is_empty() {
+        return Outcome { ok: true, changed, note: Some(all), ..Default::default() };
+    }
+    let rest = windows_delete(&fast.left, false);
+    Outcome { ok: rest.ok, changed, note: if rest.ok { Some(all) } else { rest.note }, ..Default::default() }
 }
 
 /// After the fast way (fastbin.rs) took `fast.binned`: Windows' way for the rest, then one outcome
@@ -3295,6 +3312,28 @@ mod tests {
         assert!(run(step.undo_job()).ok);
         assert_eq!(files_below(&from), 61);
         assert!(!exists(&to));
+    }
+
+    #[test]
+    fn deleting_many_for_good_leaves_the_rest_to_windows() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _com = ComGuard::init();
+        let s = Scratch::new("for-good-many");
+        let top = small_files(&s, "top", 200);
+        std::fs::create_dir(s.at("elsewhere")).unwrap();
+        put(&s.at("elsewhere"), "mine.txt", "mine");
+        crate::fastcopy::tests::junction(&join(&top, "3\\link"), &s.at("elsewhere"));
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(join(&top, "1\\1.txt")).unwrap();
+        let out = run(Job::Delete { paths: vec![top.clone()], recycle: false });
+        assert!(!out.ok, "{:?}", out.note);
+        assert!(out.undo.is_none() && out.note.as_deref().is_some_and(|n| n != "\u{201c}top\u{201d} deleted."), "{:?}", out.note);
+        assert!(exists(&join(&top, "1\\1.txt")) && !exists(&join(&top, "2")));
+        drop(held);
+        // Few are left now: Windows' engine takes the link away, not what's behind it.
+        let out = run(Job::Delete { paths: vec![top.clone()], recycle: false });
+        assert!(out.ok && !exists(&top), "{:?}", out.note);
+        assert_eq!(out.note.as_deref(), Some("\u{201c}top\u{201d} deleted."));
+        assert_eq!(read(&s.at("elsewhere\\mine.txt")), "mine");
     }
 
     #[test]

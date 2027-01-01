@@ -3,7 +3,9 @@
 //! each one's speed and time left, and Pause and Cancel - like a browser's downloads.
 //!
 //! A copy or move between drives joins the queue (fileops.rs, `transfer`) and waits on its own
-//! thread until it is first; so do Extract and Compress (fileops.rs, archive.rs). A move on the same drive never waits: it's only a rename on the disk.
+//! thread until it is first; so do Extract and Compress (fileops.rs, archive.rs). A move on the
+//! same drive never waits: it's only a rename on the disk. Deleting for good shows in the list too,
+//! but takes no turn.
 //! While it runs, the copy engine's progress reports (fileops.rs, the sink) come here: they say how
 //! far it is, Pause holds the copy right there, and Cancel stops it.
 
@@ -16,6 +18,8 @@ pub struct Task {
     pub id: u64,
     /// "Copying 3 items to Photos".
     pub label: String,
+    /// It takes no turn: it runs at once, whatever else does ([`Ticket::join_beside`]).
+    beside: bool,
     /// How many bytes it copies (0 until known).
     total: AtomicU64,
     /// How far it is, in millionths (from the copy engine's reports).
@@ -94,12 +98,23 @@ pub struct Ticket(Arc<Task>);
 impl Ticket {
     /// Joins the end of the queue (it shows in the list at once).
     pub fn join(label: String) -> Ticket {
+        Ticket::add(label, false)
+    }
+
+    /// Shows in the list like the others, but neither waits for them nor keeps them waiting
+    /// (deleting for good: a long copy before it is no reason to hold it up).
+    pub fn join_beside(label: String) -> Ticket {
+        Ticket::add(label, true)
+    }
+
+    fn add(label: String, beside: bool) -> Ticket {
         let mut q = lock();
         let id = q.next_id;
         q.next_id += 1;
         let task = Arc::new(Task {
             id,
             label,
+            beside,
             total: AtomicU64::new(0),
             done_ppm: AtomicU64::new(0),
             floor_ppm: AtomicU64::new(0),
@@ -108,7 +123,9 @@ impl Ticket {
             counting: AtomicBool::new(false),
             timing: Mutex::new((None, Duration::ZERO, None)),
         });
-        q.tasks.push(task.clone());
+        // (First in the list: past the few rows it shows, it only says how many are waiting.)
+        let at = if beside { 0 } else { q.tasks.len() };
+        q.tasks.insert(at, task.clone());
         drop(q);
         // (Hidden in the background, Glint leaves efficiency mode while it works.)
         crate::shell::work_changed();
@@ -135,14 +152,14 @@ impl Ticket {
         &self.0.cancelled
     }
 
-    /// Waits until it is first in the queue. False: it was cancelled while it waited.
+    /// Waits until it is first in the queue (one beside the queue doesn't wait). False: it was cancelled while it waited.
     pub fn wait_turn(&self) -> bool {
         let mut q = lock();
         loop {
             if self.0.cancelled.load(Ordering::SeqCst) {
                 return false;
             }
-            if q.tasks.first().is_some_and(|t| t.id == self.0.id) {
+            if self.0.beside || q.tasks.iter().find(|t| !t.beside).is_some_and(|t| t.id == self.0.id) {
                 break;
             }
             q = TURN.wait_timeout(q, Duration::from_millis(500)).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
@@ -295,10 +312,9 @@ pub fn shown() -> Vec<Shown> {
     let q = lock();
     q.tasks
         .iter()
-        .enumerate()
-        .map(|(i, t)| {
+        .map(|t| {
             let (started, paused_for, paused_at) = *t.timing.lock().unwrap_or_else(|e| e.into_inner());
-            let running = i == 0 && started.is_some();
+            let running = started.is_some();
             let paused = t.paused.load(Ordering::SeqCst);
             let ppm = t.done_ppm.load(Ordering::SeqCst);
             let fraction = (running && ppm > 0).then_some(ppm as f64 / 1_000_000.0);
@@ -364,6 +380,21 @@ mod tests {
         assert!(!second.wait_turn(), "cancelled while waiting");
         drop(first);
         drop(second);
+    }
+
+    #[test]
+    fn one_beside_the_queue_neither_waits_nor_holds_the_others() {
+        let first = Ticket::join("queue test: running".into());
+        assert!(first.wait_turn());
+        let beside = Ticket::join_beside("queue test: beside".into());
+        let next = Ticket::join("queue test: next".into());
+        assert!(beside.wait_turn(), "at once");
+        let at = |t: &Ticket| shown().into_iter().find(|s| s.id == t.0.id).unwrap();
+        assert!(at(&first).running && at(&beside).running && !at(&next).running);
+        drop(first);
+        assert!(next.wait_turn(), "with the one beside still going");
+        cancel(beside.0.id);
+        assert!(!beside.wait_turn());
     }
 
     #[test]

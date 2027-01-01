@@ -215,7 +215,7 @@ fn drives_fit(sources: &[String], dest: &str, systems: &[&str]) -> Option<bool> 
 }
 
 /// How many files at once on this PC.
-fn threads() -> usize {
+pub fn threads() -> usize {
     std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, THREADS)
 }
 
@@ -505,7 +505,7 @@ fn take_away(f: &Item) -> bool {
 
 /// Opens a file or folder itself (a link, not what it leads to), without reading it. `share`: what
 /// others may do with it meanwhile.
-fn open_itself(path: &str, access: u32, share: u32) -> std::io::Result<std::fs::File> {
+pub fn open_itself(path: &str, access: u32, share: u32) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .access_mode(access)
         .share_mode(share)
@@ -513,7 +513,7 @@ fn open_itself(path: &str, access: u32, share: u32) -> std::io::Result<std::fs::
         .open(crate::fileops::std_path(path))
 }
 
-const SHARE_ALL: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0;
+pub const SHARE_ALL: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0;
 
 /// How long a plain file is and when it was last changed. None: it isn't one, or can't be looked at.
 fn look_at(path: &str) -> Option<(u64, u64)> {
@@ -545,7 +545,7 @@ fn remove_checked(f: &Item) -> Result<(), Option<u32>> {
 
 /// Deletes the open file `file` (opened with the right to), also a read-only one, as Windows'
 /// engine does when it was told to. Else Windows' error number.
-fn dispose(file: &std::fs::File) -> Result<(), u32> {
+pub fn dispose(file: &std::fs::File) -> Result<(), u32> {
     let how = FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0 | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE.0;
     let how = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_INFO_EX_FLAGS(how) };
     // SAFETY: the open file's handle, and the structure this class of information takes, with its
@@ -724,7 +724,7 @@ fn room(dir: &str) -> Option<u64> {
 
 /// Whether Windows says that drive `root` ("C:\") has no arm to move. A spinning disk is slower with
 /// several files at once, so "don't know" counts as spinning.
-pub(crate) fn solid_state(root: &str) -> bool {
+pub fn solid_state(root: &str) -> bool {
     /// IOCTL_STORAGE_QUERY_PROPERTY, asked for StorageDeviceSeekPenaltyProperty.
     const QUERY: u32 = 0x002D_1400;
     const SEEK_PENALTY: u32 = 7;
@@ -745,19 +745,19 @@ pub(crate) fn solid_state(root: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    struct Scratch(PathBuf);
+    pub(crate) struct Scratch(PathBuf);
     impl Scratch {
-        fn new(name: &str) -> Scratch {
+        pub(crate) fn new(name: &str) -> Scratch {
             let dir = std::env::temp_dir().join(format!("glint-fastcopy-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("to")).unwrap();
             Scratch(dir)
         }
-        fn at(&self, name: &str) -> String {
+        pub(crate) fn at(&self, name: &str) -> String {
             self.0.join(name).to_string_lossy().into_owned()
         }
     }
@@ -768,7 +768,7 @@ mod tests {
     }
 
     /// A folder with `n` files, some in folders inside it, one empty folder and one empty file.
-    fn filled(s: &Scratch, n: usize) -> String {
+    pub(crate) fn filled(s: &Scratch, n: usize) -> String {
         let top = s.0.join("Bilder æøå");
         std::fs::create_dir_all(top.join("empty")).unwrap();
         std::fs::write(top.join("nothing.txt"), b"").unwrap();
@@ -781,7 +781,7 @@ mod tests {
     }
 
     /// Every file below `dir`: its path inside it, what it holds, and when it was changed.
-    fn all(dir: &std::path::Path) -> Vec<(String, Vec<u8>, std::time::SystemTime)> {
+    pub(crate) fn all(dir: &std::path::Path) -> Vec<(String, Vec<u8>, std::time::SystemTime)> {
         let (mut out, mut todo) = (Vec::new(), vec![dir.to_path_buf()]);
         while let Some(d) = todo.pop() {
             for e in std::fs::read_dir(&d).unwrap().flatten() {
@@ -811,7 +811,7 @@ mod tests {
         assert!(all(from.as_ref()) == all(out.made[0].as_ref()), "the same files, contents and dates");
     }
 
-    fn read_only(path: &std::path::Path, on: bool) {
+    pub(crate) fn read_only(path: &std::path::Path, on: bool) {
         let mut p = std::fs::metadata(path).unwrap().permissions();
         #[allow(clippy::permissions_set_readonly_false)]
         p.set_readonly(on);
@@ -1075,7 +1075,7 @@ mod tests {
     }
 
     /// Makes `link` a junction to the folder `to`.
-    fn junction(link: &str, to: &str) {
+    pub(crate) fn junction(link: &str, to: &str) {
         use std::os::windows::process::CommandExt;
         let made = std::process::Command::new("cmd").raw_arg(format!("/C mklink /J \"{link}\" \"{to}\"")).creation_flags(0x0800_0000).output().unwrap();
         assert!(made.status.success() && exists(link), "{made:?}");
