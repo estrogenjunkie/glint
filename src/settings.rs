@@ -1233,6 +1233,8 @@ pub struct Settings {
     pub show_details: bool,
     /// Show the status bar.
     pub show_status_bar: bool,
+    /// Show the row of file buttons over the file list (filebuttons.rs).
+    pub file_buttons: bool,
     /// What the status bar tells: the number of items, the size of what's selected, the drive's
     /// free space, the folder's total size (its files').
     pub status_count: bool,
@@ -1460,13 +1462,14 @@ impl Default for Settings {
             skin: DEFAULT_SKIN.to_string(),
             show_details: false,
             show_status_bar: true,
+            file_buttons: false,
             status_count: true,
             status_selected: true,
             status_free: true,
             status_total: false,
-            status_opened: true,
-            status_started: true,
-            status_memory: true,
+            status_opened: false,
+            status_started: false,
+            status_memory: false,
             home_columns: 3.0,
             home_tiles: HomeTiles::Normal,
             custom_sort: false,
@@ -1569,6 +1572,7 @@ const CHOICES: &[&str] = &[
     "Skin",
     "ShowDetails",
     "ShowStatusBar",
+    "FileButtons",
     // What the status bar shows, and Home's columns and tile size.
     "StatusCount",
     "StatusSelected",
@@ -2688,6 +2692,10 @@ mod tests {
             ("NewTab", serde_json::json!("same")),
             ("ShellItemsInMenu", serde_json::json!(false)),
             ("ShowStatusBar", serde_json::json!(true)),
+            ("FileButtons", serde_json::json!(false)),
+            ("StatusOpened", serde_json::json!(false)),
+            ("StatusStarted", serde_json::json!(false)),
+            ("StatusMemory", serde_json::json!(false)),
             ("Skin", serde_json::json!("lilac")),
             ("CustomSort", serde_json::json!(false)),
             ("CustomViews", serde_json::json!(true)),
@@ -3220,17 +3228,17 @@ mod tests {
     #[test]
     fn status_bar_and_home_rows_changed_in_an_extra_window_are_kept() {
         let Ok(Value::Object(file)) = serde_json::to_value(Settings::default()) else { panic!() };
-        // The extra window turned two status bar items off and made Home bigger.
+        // The extra window turned two status bar items on and made Home bigger.
         let synced = choices_of(&Settings::default());
-        let mut ours = Settings { status_memory: false, status_started: false, home_tiles: HomeTiles::Large, home_columns: 6.0, ..Default::default() };
+        let mut ours = Settings { status_memory: true, status_started: true, home_tiles: HomeTiles::Large, home_columns: 6.0, ..Default::default() };
         ours.forget_window_state();
         let (out, _) = merge(&ours, Some(&synced), Some(file), true);
-        assert_eq!((out.status_memory, out.status_started, out.home_tiles, out.home_columns), (false, false, HomeTiles::Large, 6.0), "the extra window writes them");
+        assert_eq!((out.status_memory, out.status_started, out.home_tiles, out.home_columns), (true, true, HomeTiles::Large, 6.0), "the extra window writes them");
         // The main window, which didn't change them, takes them from the file when it saves.
         let Ok(Value::Object(file)) = serde_json::to_value(&out) else { panic!() };
         let main = Settings::default();
         let (out, _) = merge(&main, Some(&choices_of(&main)), Some(file), false);
-        assert_eq!((out.status_memory, out.status_started, out.home_tiles, out.home_columns), (false, false, HomeTiles::Large, 6.0), "the main window keeps them");
+        assert_eq!((out.status_memory, out.status_started, out.home_tiles, out.home_columns), (true, true, HomeTiles::Large, 6.0), "the main window keeps them");
     }
 
     #[test]

@@ -281,11 +281,11 @@ impl Paint {
 /// How the toolbar's buttons look: the skin's `buttons`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonStyle {
-    /// Signs on the toolbar, boxes in the skin's shape for SORT, VIEW and SETTINGS.
+    /// Signs on the toolbar, boxes in the skin's shape for SORT and VIEW.
     #[default]
     Flat,
     /// Glossy glass: round marbles with white signs for back, forward, up and refresh, shiny
-    /// capsules with white words for SORT, VIEW and SETTINGS (the `button` paint).
+    /// capsules with white words for SORT and VIEW (the `button` paint).
     Liquid,
 }
 
@@ -378,7 +378,7 @@ pub enum SidebarStyle {
     Panels,
 }
 
-/// How the skin cuts buttons and boxes (SORT, SETTINGS, the folder you're in, a logo word's box, the
+/// How the skin cuts buttons and boxes (SORT, VIEW, the folder you're in, a logo word's box, the
 /// buttons of Glint's own windows; switches and checkboxes only take the rounded corners).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Shape {
@@ -392,7 +392,7 @@ pub enum Shape {
     Rounded,
 }
 
-/// How far SORT and SETTINGS lean in AMD Radeon; every other slant is in proportion to it.
+/// How far SORT and VIEW lean in AMD Radeon; every other slant is in proportion to it.
 pub const STANDARD_SLANT: f32 = 8.0;
 
 /// Which older Windows a skin dresses Glint as: the skin's `era`. It picks how the parts that
@@ -512,7 +512,7 @@ pub struct Theme {
     pub statusbar: Color,
     /// Text boxes (path box, search bar).
     pub input: Color,
-    /// Word buttons (SORT, SETTINGS) and the current step of the path.
+    /// Word buttons (SORT, VIEW) and the current step of the path.
     pub chip: Color,
     pub chip_hover: Color,
     /// Normal text.
@@ -559,7 +559,7 @@ pub struct Theme {
     pub close_hover: Color,
     /// Windows' own popup menus in dark (or light).
     pub menus_dark: bool,
-    /// How buttons and boxes are cut, how far they lean (SORT and SETTINGS; the folder you're in)
+    /// How buttons and boxes are cut, how far they lean (SORT and VIEW; the folder you're in)
     /// and how round their corners are, in DIPs.
     pub shape: Shape,
     pub slant: f32,
@@ -650,7 +650,7 @@ pub struct Theme {
     pub selection_details: Color,
     /// The edge of the path box and the search bar (clear: none).
     pub input_border: Color,
-    /// Words and signs on buttons (SORT, VIEW, SETTINGS; with `buttons: liquid`, the toolbar's
+    /// Words and signs on buttons (SORT, VIEW; with `buttons: liquid`, the toolbar's
     /// signs too).
     pub button_text: Color,
     /// The caption marbles (`caption-buttons: marbles`): minimise and maximise, and close.
@@ -755,6 +755,8 @@ pub struct Theme {
     pub menu_selection: Color,
     pub menu_selection_text: Color,
     pub menu_border: Color,
+    /// A thin edge round the file list and the details panel (clear: none).
+    pub panel_border: Color,
     /// The names of the places in the sidebar.
     pub sidebar_text: Color,
     /// The parts' own settings: sizes, the selected row, corners, tabs, text, the toolbar, the
@@ -804,7 +806,7 @@ impl Theme {
         self.scrollbar_w + 2.0 * self.scrollbar_margin()
     }
 
-    /// How far a box leans whose lean in AMD Radeon is `standard` (SORT and SETTINGS 8, the note
+    /// How far a box leans whose lean in AMD Radeon is `standard` (SORT and VIEW 8, the note
     /// box 6), in this skin: in proportion to its slant, and 0 unless its shape is slanted.
     pub fn lean(&self, standard: f32) -> f32 {
         if self.shape == Shape::Slanted {
@@ -983,7 +985,7 @@ impl Theme {
         }
     }
 
-    /// The corners of the toolbar's buttons (SORT, VIEW, SETTINGS), `h` high: the skin's
+    /// The corners of the toolbar's buttons (SORT, VIEW), `h` high: the skin's
     /// `button-radius`, else the shape's.
     pub fn button_corner(&self, h: f32) -> f32 {
         match self.parts.get(P::ButtonRadius) {
@@ -1007,6 +1009,16 @@ impl Theme {
         match self.parts.get(P::BoxRadius) {
             Some(r) => r.min(h / 2.0),
             None => self.corner(h),
+        }
+    }
+
+    /// The corners of a picture shown `h` high (thumbnails, the details panel): in a rounded skin 8,
+    /// less on a small one; else square.
+    pub fn picture_corner(&self, h: f32) -> f32 {
+        if self.shape == Shape::Rounded && !self.era.old() {
+            (h / 10.0).clamp(3.0, 8.0).min(h / 2.0)
+        } else {
+            0.0
         }
     }
 

@@ -26,7 +26,7 @@ use crate::ui::Command;
 
 /// The pages, in the order of the tabs (or the list on the left).
 pub const PAGES: [&str; 5] = ["General", "Appearance", "Files", "Keyboard shortcuts", "About"];
-/// Where SETTINGS > About Glint goes: the About page, at the row about updates.
+/// Where About Glint (the sidebar's Settings, right-clicked) goes: the About page, at the row about updates.
 pub const ABOUT: usize = 4;
 /// The Keyboard shortcuts page.
 pub const KEYS: usize = 3;
@@ -39,7 +39,7 @@ pub const SETUP_INFO: &str = "Copies your Glint and Windows versions and the set
 pub const TEMP_WIN_E_FIX: &str = "Windows 11 sometimes takes Win+E back for File Explorer, like after a restart. This keeps a small part of Glint running in the background so Win+E keeps opening Glint, even when Glint is closed.";
 
 /// How to close Glint fully, behind the (i) of "Keep running in the background".
-pub const STAY_RUNNING: &str = "When on, closing the window only hides Glint, so it opens again instantly. To close it fully, right-click the Settings button or the tray icon and pick Exit Glint. With the tray icon hidden, open Glint first, then use the Settings button.";
+pub const STAY_RUNNING: &str = "When on, closing the window only hides Glint, so it opens again instantly. To close it fully, right-click the tray icon, or Settings at the bottom of the sidebar, and pick Exit Glint.";
 
 /// When "Install updates automatically" installs, and that Glint doesn't restart, behind its (i).
 pub const UPDATE_AUTOMATICALLY: &str = "Installs a new version as soon as an automatic check finds one, without asking. Glint doesn't restart: the new version opens the next time Glint starts, and the status bar says so.";
@@ -94,6 +94,7 @@ pub const LIVE: &[&str] = &[
     "@SkinEditor",
     "Size",
     "ShowSidebar",
+    "FileButtons",
     "ShowDetails",
     "ShowStatusBar",
     "StatusCount", "StatusSelected", "StatusFree", "StatusTotal", "StatusOpened", "StatusStarted", "StatusMemory", "DetailsWidth",
@@ -356,6 +357,7 @@ pub fn after_change(key: &str, before: &Settings, app: &mut AppState) -> Option<
             None
         }
         "ShowSidebar" => Some(Command::ShowSidebar(app.settings.show_sidebar)),
+        "FileButtons" => Some(Command::FileButtons),
         "ShowDetails" => Some(Command::ShowDetails(app.settings.show_details)),
         "DetailsWidth" => Some(Command::DetailsWidth),
         "ShowStatusBar" => Some(Command::ShowStatusBar(app.settings.show_status_bar)),
@@ -723,6 +725,7 @@ fn look(f: &Facts) -> Vec<Item> {
             .long(),
             choice("Size", "Row size", f.info_open.filter(|k| *k == "Size").map(|_| ROW_SIZE), &[(S("small"), "Small"), (S("medium"), "Medium"), (S("large"), "Large")]).radios().info(),
             toggle("ShowSidebar", "Sidebar", None),
+            toggle("FileButtons", "File buttons", None),
         ]),
         Item::Heading("Details panel"),
         Item::Card(vec![
@@ -1204,7 +1207,7 @@ mod tests {
         };
         assert_eq!(under(0, "Startup"), ["Startup", "StartupFolder", "RememberSplit", "StartWithWindows", "StayRunning", "TrayIcon"]);
         assert_eq!(under(0, "Home and tabs"), ["NewTab", "HomeOpens", "HomeColumns", "HomeTiles"]);
-        assert_eq!(under(1, "Layout"), ["View", "Size", "ShowSidebar"]);
+        assert_eq!(under(1, "Layout"), ["View", "Size", "ShowSidebar", "FileButtons"]);
         assert_eq!(under(1, "Details panel"), ["ShowDetails", "DetailsWidth", "VideoFps"]);
         assert_eq!(under(1, "Status bar")[0], "ShowStatusBar");
     }

@@ -1,7 +1,7 @@
 //! The main window's toolbar as an older Windows drew it, for a skin with an `era` (theme.rs
 //! `Era`; toolbar.rs comes here for those): the buttons for the sidebar, Back, Forward, Up and
 //! Refresh with each Windows' own pictures, the Address band (2000 and XP) or the breadcrumb box
-//! (7), and SORT / VIEW / SETTINGS as that Windows' buttons.
+//! (7), and SORT / VIEW as that Windows' buttons.
 //!
 //! - 98 and 2000: flat toolbar buttons that rise (a thin raised edge) under the mouse and sink when
 //!   pressed or switched on; Internet Explorer 5's pictures (in grey until the mouse is over them
@@ -169,7 +169,7 @@ pub fn xp_frame(r: &mut Renderer, theme: &Theme, rect: Rect, look: Look) {
     xp_frame_round(r, theme, rect, look, theme.era_corner(rect.h, 3.0));
 }
 
-/// `xp_frame` with corners this round (SORT, VIEW and SETTINGS: the skin's button-radius).
+/// `xp_frame` with corners this round (SORT and VIEW: the skin's button-radius).
 pub fn xp_frame_round(r: &mut Renderer, theme: &Theme, rect: Rect, look: Look, radius: f32) {
     let s = scheme(theme);
     let (fill_paint, border) = if look.pressed {
@@ -633,11 +633,11 @@ pub fn go_button(r: &mut Renderer, theme: &Theme, b: Rect, look: Look) {
     r.text("Go", text, &TextStyle::new(theme.text));
 }
 
-/// SORT, VIEW or SETTINGS as the era's button, its word in title case ("Sort"): 98 / 2000's raised
-/// push button; XP's flat toolbar button with a picture; 7's command bar word. `menu`: it opens a
-/// menu (a small down arrow after the word). `show`: the skin's toolbar-buttons (words, icons or
+/// SORT or VIEW as the era's button, its word in title case ("Sort"): 98 / 2000's raised
+/// push button; XP's flat toolbar button with a picture; 7's command bar word; a
+/// small down arrow after it (it opens a menu). `show`: the skin's toolbar-buttons (words, icons or
 /// both); None keeps the era's own look (98 / 2000 / XP: picture and word, 7: the word).
-pub fn word_button(r: &mut Renderer, theme: &Theme, b: Rect, word: &str, hot: bool, menu: bool, show: Option<crate::skin::parts::ToolButtons>) {
+pub fn word_button(r: &mut Renderer, theme: &Theme, b: Rect, word: &str, hot: bool, show: Option<crate::skin::parts::ToolButtons>) {
     use crate::skin::parts::ToolButtons;
     let label = title_case(word);
     let (pic_on, word_on) = match show {
@@ -651,16 +651,14 @@ pub fn word_button(r: &mut Renderer, theme: &Theme, b: Rect, word: &str, hot: bo
         if pic_on && word_on {
             let at = Rect::new(b.x + pad, b.y + (b.h - 16.0) / 2.0, 16.0, 16.0);
             pic(r, at);
-            text_and_arrow(r, Rect::new(at.right(), b.y, b.right() - at.right(), b.h), &label, color, menu, w, 0.0);
+            text_and_arrow(r, Rect::new(at.right(), b.y, b.right() - at.right(), b.h), &label, color, w);
         } else if pic_on {
-            let total = 16.0 + if menu { 4.0 + w } else { 0.0 };
+            let total = 16.0 + 4.0 + w;
             let x = (b.x + (b.w - total) / 2.0).round();
             pic(r, Rect::new(x, b.y + (b.h - 16.0) / 2.0, 16.0, 16.0));
-            if menu {
-                triangle_down(r, Point::new(x + 16.0 + 4.0 + w / 2.0, b.y + b.h / 2.0 + 1.0), w, color);
-            }
+            triangle_down(r, Point::new(x + 16.0 + 4.0 + w / 2.0, b.y + b.h / 2.0 + 1.0), w, color);
         } else {
-            text_and_arrow(r, b, &label, color, menu, w, 0.0);
+            text_and_arrow(r, b, &label, color, w);
         }
     };
     match theme.era {
@@ -695,21 +693,18 @@ pub fn word_button(r: &mut Renderer, theme: &Theme, b: Rect, word: &str, hot: bo
     }
 }
 
-/// `label` centred in `b` with, when `arrow`, a solid down triangle `w` wide 5 DIPs after it.
-fn text_and_arrow(r: &mut Renderer, b: Rect, label: &str, color: Color, arrow: bool, w: f32, dy: f32) {
+/// `label` centred in `b` with a solid down triangle `w` wide 5 DIPs after it.
+fn text_and_arrow(r: &mut Renderer, b: Rect, label: &str, color: Color, w: f32) {
     let style = TextStyle::new(color);
     let tw = r.measure(label, &style).ceil();
-    let total = tw + if arrow { 5.0 + w } else { 0.0 };
+    let total = tw + 5.0 + w;
     let x = (b.x + (b.w - total) / 2.0).round();
-    r.text(label, Rect::new(x, b.y + dy, tw + 2.0, b.h), &style.align(Align::Left));
-    if arrow {
-        triangle_down(r, Point::new(x + tw + 5.0 + w / 2.0, b.y + b.h / 2.0 + 1.0 + dy), w, color);
-    }
+    r.text(label, Rect::new(x, b.y, tw + 2.0, b.h), &style.align(Align::Left));
+    triangle_down(r, Point::new(x + tw + 5.0 + w / 2.0, b.y + b.h / 2.0 + 1.0), w, color);
 }
 
-/// 98 / 2000's small pictures for Sort (bars getting shorter, an arrow down), View (2000's Views:
-/// a window of little icons) and Settings (Folder Options: a folder with a ticked sheet), in their
-/// sixteen colours.
+/// 98 / 2000's small pictures for Sort (bars getting shorter, an arrow down) and View (2000's
+/// Views: a window of little icons), in their sixteen colours.
 fn classic_word_picture(r: &mut Renderer, word: &str, at: Rect, ink: Ink) {
     let p = &Pen::over(r, at, 16.0);
     let black = ink.of(0x000000);
@@ -721,7 +716,7 @@ fn classic_word_picture(r: &mut Renderer, word: &str, at: Rect, ink: Ink) {
             fill(r, p, 12.0, 1.0, 2.0, 9.0, black);
             poly(r, p, &[(9.5, 9.0), (16.5, 9.0), (13.0, 14.5)], black);
         }
-        "view" => {
+        _ => {
             fill(r, p, 1.0, 1.0, 14.0, 14.0, ink.of(0xffffff));
             fill(r, p, 1.0, 1.0, 14.0, 3.0, ink.of(0x000080));
             // Four little icons: two folders and two pages.
@@ -738,17 +733,11 @@ fn classic_word_picture(r: &mut Renderer, word: &str, at: Rect, ink: Ink) {
             ei::vline(r, p, 15.0, 1.0, 15.0, black);
             ei::hline(r, p, 1.0, 15.0, 15.0, black);
         }
-        _ => {
-            classic_folder(r, p, ink, 0.0, 5.0, 11.0, 10.0);
-            fill(r, p, 8.0, 1.0, 7.0, 9.0, ink.of(0xffffff));
-            ei::frame(r, p, 8.0, 1.0, 7.0, 9.0, black);
-            stroke(r, p, &[(9.5, 5.5), (11.0, 7.5), (14.0, 2.5)], 1.4, ink.of(0x008000));
-        }
     }
 }
 
-/// XP's small pictures for Sort (bars getting shorter with an arrow), View (a little window with
-/// rows) and Settings (a folder with a ticked sheet).
+/// XP's small pictures for Sort (bars getting shorter with an arrow) and View (a little window with
+/// rows).
 fn xp_word_picture(r: &mut Renderer, word: &str, at: Rect) {
     let p = &Pen::over(r, at, 16.0);
     match word.to_ascii_lowercase().as_str() {
@@ -759,7 +748,7 @@ fn xp_word_picture(r: &mut Renderer, word: &str, at: Rect) {
             fill(r, p, 12.5, 2.0, 2.0, 8.0, c(0x2150bc));
             poly(r, p, &[(10.5, 9.0), (16.0, 9.0), (13.5, 14.0)], c(0x2150bc));
         }
-        "view" => {
+        _ => {
             fill(r, p, 1.0, 2.0, 14.0, 12.0, c(0xffffff));
             ei::fill_g(r, p, 1.0, 2.0, 14.0, 3.0, 0.0, &g(&[(0.0, 0x3c69c9), (1.0, 0x1148bc)]), (1.0, 2.0), (1.0, 5.0));
             for k in 0..3 {
@@ -768,12 +757,6 @@ fn xp_word_picture(r: &mut Renderer, word: &str, at: Rect) {
                 fill(r, p, 5.5, y + 0.3, 7.5, 1.0, c(0xb9b7b2));
             }
             ei::frame(r, p, 1.0, 2.0, 14.0, 12.0, c(0x2150bc));
-        }
-        _ => {
-            ei::draw(r, IconSet::Xp, Role::Folder, at);
-            fill(r, p, 8.0, 1.0, 7.0, 8.0, c(0xffffff));
-            ei::frame(r, p, 8.0, 1.0, 7.0, 8.0, c(0x8a9bc6));
-            stroke(r, p, &[(9.5, 5.0), (11.0, 6.8), (14.0, 2.5)], 1.4, c(0x2150bc));
         }
     }
 }

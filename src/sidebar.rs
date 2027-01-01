@@ -151,6 +151,13 @@ const PICK_PIN_HERE: u32 = 14;
 const PICK_DISK_SPACE: u32 = 15;
 const PICK_HIDE_WORKSPACES: u32 = 16;
 const PICK_SHOW_WORKSPACES: u32 = 17;
+/// Settings' own right-click menu: what the Settings window doesn't have, the Skins window and
+/// Folder rules a click away, its About page, and Exit.
+const PICK_SETTINGS: u32 = 20;
+const PICK_SKINS: u32 = 21;
+const PICK_RULES: u32 = 22;
+const PICK_ABOUT: u32 = 23;
+const PICK_EXIT: u32 = 24;
 /// "Show in Quick access ›": this plus the place's number in `quick_places`.
 const PICK_SHOW_PLACE: u32 = 100;
 
@@ -304,6 +311,8 @@ pub struct Sidebar {
     /// headings, the drives' usage bars (thickness, when shown) and the text size (added).
     icon: f32,
     indent: f32,
+    /// Room before the rows' boxes (the skin's sidebar-margin; the sidebar's panels have their own).
+    margin: f32,
     headings: Headings,
     drive_bar_h: f32,
     /// With panels: the drives' bar thickness (the skin's drive-bar-height, else PANEL_BAR_H).
@@ -377,6 +386,7 @@ impl Sidebar {
             row_h: size::ROW_H,
             icon: size::ICON,
             indent: PAD_LEFT,
+            margin: 0.0,
             headings: Headings::Shown,
             drive_bar_h: BAR_H,
             panel_bar_h: PANEL_BAR_H,
@@ -427,6 +437,7 @@ impl Sidebar {
         let parts = &app.theme.parts;
         self.icon = parts.num(P::SidebarIcon);
         self.indent = parts.num(P::SidebarIndent);
+        self.margin = parts.num(P::SidebarMargin);
         self.headings = parts.sidebar_headings();
         self.drive_bar_h = parts.num(P::DriveBarH);
         self.panel_bar_h = parts.get(P::DriveBarH).unwrap_or(PANEL_BAR_H);
@@ -465,7 +476,15 @@ impl Sidebar {
         let open = |heading: Item| self.headings == Headings::Hidden || !heading.heading().is_some_and(|(id, _)| app.is_heading_folded(id));
         let mut items = Vec::with_capacity(self.known.len() + app.settings.pinned.len() + app.drives.len() + 16);
         if workspaces {
-            push(&mut items, Item::Workspaces, if self.panels { top + PANEL_PAD } else { 0.0 }, row_h);
+            // (98 / 2000: a little below the sunken edge.)
+            let above = if self.panels {
+                top + PANEL_PAD
+            } else if app.theme.era.classic() {
+                4.0
+            } else {
+                0.0
+            };
+            push(&mut items, Item::Workspaces, above, row_h);
         }
         push(&mut items, Item::QuickHeading, if workspaces { between } else { top }, heading_h);
         if open(Item::QuickHeading) {
@@ -589,7 +608,8 @@ impl Sidebar {
         if !self.panels {
             // Clear of the scrollbar's lane, so a row's box never shows under or beside the bar.
             let lane = if self.track().is_some() { self.bar_w + 2.0 * self.bar_margin } else { 0.0 };
-            return Rect::new(self.rect.x, y, (self.rect.w - lane).max(0.0), h);
+            // (The skin's sidebar-margin keeps a row's box off the window's edge.)
+            return Rect::new(self.rect.x + self.margin, y, (self.rect.w - self.margin - lane).max(0.0), h);
         }
         let (x, w) = self.panel_across();
         let inset = if Self::is_heading(item) { 0.0 } else { PANEL_PAD };
@@ -1088,7 +1108,8 @@ impl Sidebar {
                             let w = (bar.w * used).clamp(1.0_f32.max(2.0 * radius), bar.w);
                             r.fill_paint(Rect::new(bar.x, bar.y, w, bar.h), radius, &theme.usage_fill);
                         }
-                        if radius > 0.0 {
+                        // (A thinner bar would be all edge.)
+                        if radius > 0.0 && bar_h >= 3.0 {
                             r.stroke_round_rect(bar.inset(0.5, 0.5), (radius - 0.5).max(0.0), 1.0, theme.input_border);
                         }
                     }
@@ -1240,7 +1261,10 @@ impl Sidebar {
                 items.push(MenuItem::new(PICK_EXPLORER, "Open in File Explorer"));
                 items.push(MenuItem::new(PICK_PROPERTIES, "Properties"));
             }
-            Item::QuickHeading | Item::QuickHint | Item::Settings => items.extend(self.show_again_menu(app)),
+            Item::QuickHeading | Item::QuickHint => items.extend(self.show_again_menu(app)),
+            Item::Settings => {
+                items.extend(settings_menu(self.show_again_menu(app)));
+            }
             Item::CloudHeading | Item::TagsHeading => {}
             Item::Workspaces => {
                 if let Some(n) = app.open_workspace_index() {
@@ -1820,6 +1844,11 @@ impl Component for Sidebar {
             return Effect::Redraw;
         }
         match item {
+            PICK_SETTINGS => return Effect::Command(Command::OpenSettings(None)),
+            PICK_SKINS => return Effect::Command(Command::OpenSkinEditor),
+            PICK_RULES => return Effect::Command(Command::OpenSortEditor),
+            PICK_ABOUT => return Effect::Command(Command::OpenSetting(crate::settingswin::ABOUT, crate::settingswin::ABOUT_ROW.to_string())),
+            PICK_EXIT => return Effect::Command(Command::Quit),
             PICK_PIN_HERE => return Effect::Command(Command::TogglePin(app.tab().path.clone())),
             PICK_REMOVE_PLACE => {
                 let id = match line {
@@ -1980,6 +2009,23 @@ fn tag_path(tag: Tag) -> &'static str {
 /// Whether a line is a Linux folder's.
 fn is_linux(item: Item, app: &AppState) -> bool {
     matches!(item, Item::Extra(i) if app.extras.get(i).is_some_and(|e| e.linux))
+}
+
+/// Settings' right-click menu, with the places that can be shown again (`again`).
+fn settings_menu(again: Vec<MenuItem>) -> Vec<MenuItem> {
+    let mut items = vec![
+        MenuItem::new(PICK_SETTINGS, "Settings\tCtrl+,"),
+        MenuItem::new(PICK_SKINS, "Edit skins"),
+        MenuItem::new(PICK_RULES, "Edit folder rules"),
+        MenuItem::new(PICK_ABOUT, "About Glint"),
+    ];
+    if !again.is_empty() {
+        items.push(MenuItem::separator());
+        items.extend(again);
+    }
+    items.push(MenuItem::separator());
+    items.push(MenuItem::new(PICK_EXIT, "Exit Glint\tCtrl+Q"));
+    items
 }
 
 /// A line's simple icon and its colour: places, pinned folders and cloud folders in the accent
@@ -2374,5 +2420,13 @@ mod tests {
         assert_eq!(s.readable(accent, false, &app.theme), accent);
         app.theme.sidebar_selection = crate::theme::Paint::Flat(accent.with_alpha(1.0));
         assert_eq!(s.readable(accent, true, &app.theme), app.theme.sidebar_selection_text);
+    }
+
+    /// Settings at the bottom has the menu the toolbar's Settings button had.
+    #[test]
+    fn settings_has_its_menu() {
+        let words = |again| settings_menu(again).into_iter().map(|i| i.label).collect::<Vec<_>>();
+        assert_eq!(words(Vec::new()), ["Settings\tCtrl+,", "Edit skins", "Edit folder rules", "About Glint", "", "Exit Glint\tCtrl+Q"]);
+        assert_eq!(words(vec![MenuItem::new(99, "Show Home")])[4..6], ["", "Show Home"]);
     }
 }

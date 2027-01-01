@@ -47,6 +47,7 @@
 //! Explorer. Something dragged over the list goes into the folder row under the mouse (which is
 //! highlighted) or into the folder on screen; near the top or bottom edge the list scrolls.
 
+pub mod filebuttons;
 pub mod foldersize;
 pub mod groups;
 pub mod media;
@@ -1344,7 +1345,8 @@ impl ListView {
             }
             Flow::Grid => {
                 let tile = Geometry::tile(cell);
-                let y = cell.y + TILE_PAD + self.tile.picture + TILE_TEXT_GAP - 3.0;
+                // Clear of the selected picture's outline (4 px round it).
+                let y = cell.y + TILE_PAD + self.tile.picture + TILE_TEXT_GAP - 1.0;
                 Some(Rect::new(tile.x + 2.0, y, tile.w - 4.0, size::FONT * 2.0))
             }
         }
@@ -2346,10 +2348,11 @@ impl ListView {
             // 98 / 2000: the name only (below, see `classic_label`).
             let label_only = theme.era.classic();
             let (lit, label_paint) = self.classic_label(theme);
-            // In the skin's shape (round corners only in a rounded skin), with the skin's selection
-            // edge along the bottom.
+            // Older Windows' tiles are boxes; ours have the picture outlined and the name on a tint
+            // (below).
+            let boxed = theme.era.old() && !label_only;
             if selected {
-                if !label_only {
+                if boxed {
                     fill_box_paint(r, theme, tile, 0.0, &theme.accent_tint_paint);
                     let bar = theme.thin_select_edge();
                     r.fill_rect(Rect::new(tile.x + 8.0, tile.bottom() - bar, tile.w - 16.0, bar), theme.select_edge);
@@ -2364,26 +2367,43 @@ impl ListView {
             if dropping {
                 outline_box(r, theme, tile.inset(0.5, 0.5), 0.0, 1.0, theme.accent);
             }
+            // A photo may be wider than an icon.
+            let wide = if theme.era.old() { side } else { views::photo_width(side, tile.w) };
             let pic = Rect::new(cell.x + (cell.w - side) / 2.0, cell.y + TILE_PAD, side, side);
             Self::tint_icon(r, theme, label_only && selected && lit);
-            let drawn = self.paint_picture(r, theme, app, &tab.folder.path, e, pic);
+            let drawn = picture_up_to(r, theme, app, &tab.folder.path, e, pic, wide, self.scale);
             Self::tint_icon(r, theme, false);
-            // A colour tag's dot, by the picture (tags.rs).
-            crate::tags::on_tile(r, theme, tags.of(e), drawn, tile, selected);
             let is_cut = Self::is_cut(tab, cut, e);
             if is_cut {
                 let under = if selected { theme.panel } else if hover == Some(row) { theme.hover } else { theme.panel };
-                r.fill_rect(drawn, under.with_alpha(0.55));
+                r.fill_round_rect(drawn, theme.picture_corner(drawn.h), under.with_alpha(0.55));
             }
+            if selected && !theme.era.old() {
+                let round = theme.picture_corner(drawn.h);
+                let ring = Rect::new(r.snap(drawn.x), r.snap(drawn.y), drawn.w, drawn.h).inset(-3.0, -3.0);
+                if round > 0.0 {
+                    r.stroke_round_rect(ring, round + 3.0, 2.0, theme.accent);
+                } else {
+                    r.stroke_rect(ring.inset(-1.0, -1.0), 2.0, theme.accent);
+                }
+            }
+            // A colour tag's dot, by the picture and over the outline (tags.rs).
+            crate::tags::on_tile(r, theme, tags.of(e), drawn, tile, selected);
             let name = Rect::new(tile.x + 4.0, pic.bottom() + TILE_TEXT_GAP, tile.w - 8.0, self.tile.lines as f32 * NAME_LINE_H + 1.0);
             let style = Self::name_weight(TextStyle::new(Self::name_color(theme, e, selected && (lit || !label_only), is_cut)).align(Align::Center), theme, e, selected);
-            if selected && label_only {
+            if selected && !boxed {
                 // Behind the name's lines: as wide as the name (or the box, when it wraps).
                 let full = r.measure(shown_name(e, hide_ext), &style).ceil();
                 let (w, lines) = if full <= name.w { (full, 1.0) } else { (name.w, self.tile.lines as f32) };
-                let label = Rect::new(r.snap(name.x + (name.w - w) / 2.0 - 2.0), r.snap(name.y), w + 4.0, (lines * NAME_LINE_H + 1.0).round());
-                r.fill_paint(label, 0.0, &label_paint);
-                if tab.focus == Some(index) && lit {
+                let side = if label_only { 2.0 } else { 6.0_f32.min((tile.w - w) / 2.0) };
+                let label = Rect::new(r.snap(name.x + (name.w - w) / 2.0 - side), r.snap(name.y), w + 2.0 * side, (lines * NAME_LINE_H + 1.0).round());
+                if label_only {
+                    r.fill_paint(label, 0.0, &label_paint);
+                } else {
+                    let label = Rect::new(label.x, label.y, label.w, label.h + 1.0);
+                    crate::toolbar::pathbar::fill_solid(r, theme, label, theme.corner(label.h).min(6.0), &theme.accent_tint_paint);
+                }
+                if label_only && tab.focus == Some(index) && lit {
                     crate::retro::retroctl::dotted(r, label, theme.selection_text);
                 }
             }
@@ -2391,9 +2411,6 @@ impl ListView {
         }
     }
 
-    /// An item's picture, in the box `b`: its thumbnail (pictures, videos, PDFs: filling the box,
-    /// with a thin frame) or Windows' big icon (at its own size at most) - made in the background
-    /// (thumbs.rs), with the list's own icon meanwhile. Returns where it was drawn.
     /// The skin's wallpaper (filling the list unless the skin says otherwise, see
     /// [`wallpaper_layout`]), faint enough for the names to read over it. It's read in the
     /// background (thumbs.rs): none until it's there.
@@ -2412,10 +2429,6 @@ impl ListView {
     /// Where the wallpaper is laid out (`wallpaper-area`); None: where the background lies.
     pub fn set_picture_area(&mut self, area: Option<Rect>) {
         self.pic_area = area;
-    }
-
-    fn paint_picture(&self, r: &mut Renderer, theme: &Theme, app: &AppState, dir: &str, e: &Entry, b: Rect) -> Rect {
-        picture(r, theme, app, dir, e, b, self.scale)
     }
 
     /// The right-click menu (menu.rs): for the selected items, or for the folder's empty space.
@@ -2534,9 +2547,21 @@ pub enum ThumbState {
     Held(crate::retro::retroctl::Hold),
 }
 
-/// An item's picture in the box `b` (see `ListView::paint_picture`); `scale` is the screen's.
+/// An item's picture, in the box `b`: its thumbnail (pictures, videos, PDFs: filling the box, with a
+/// thin frame) or Windows' big icon (at its own size at most) - made in the background (thumbs.rs),
+/// with the list's own icon meanwhile. Returns where it was drawn. `scale` is the screen's.
 pub(crate) fn picture(r: &mut Renderer, theme: &Theme, app: &AppState, dir: &str, e: &Entry, b: Rect, scale: f32) -> Rect {
+    picture_up_to(r, theme, app, dir, e, b, b.w, scale)
+}
+
+/// The same with room for a picture or a video up to `wide` (at least the box's width).
+#[allow(clippy::too_many_arguments)]
+fn picture_up_to(r: &mut Renderer, theme: &Theme, app: &AppState, dir: &str, e: &Entry, b: Rect, wide: f32, scale: f32) -> Rect {
     let scale = scale.max(0.5);
+    // (Only what is sure to be a photo's shape: an icon is asked for at the size it is drawn.)
+    let photo = e.kind == EntryKind::File && (thumbs::is_picture(e.ext()) || crate::preview::video::is_video(e.ext()));
+    let square = b;
+    let b = if photo && wide > b.w { Rect::new(b.x - (wide - b.w) / 2.0, b.y, wide, b.h) } else { b };
     // Pictures are asked for in screen pixels, so they're sharp at any scaling.
     let px = (b.w * scale).round().max(16.0) as u32;
     let path = e.path_in(dir);
@@ -2559,14 +2584,21 @@ pub(crate) fn picture(r: &mut Renderer, theme: &Theme, app: &AppState, dir: &str
         // Thumbnails sit on the box's bottom edge, like photos on a shelf; icons in its middle.
         let y = if pic.is_icon() { b.y + (b.h - h) / 2.0 } else { b.bottom() - h };
         let at = Rect::new(b.x + (b.w - w) / 2.0, y, w, h);
-        if r.picture(&pic, at, None, 1.0, true) {
-            if !pic.is_icon() {
-                r.stroke_rect(Rect::new(at.x - 1.0, at.y - 1.0, at.w + 2.0, at.h + 2.0), 1.0, theme.line);
+        // (A folder's picture is a folder with its files in it: no frame round that.)
+        let photo = !pic.is_icon() && e.kind == EntryKind::File;
+        let round = if photo { theme.picture_corner(at.h) } else { 0.0 };
+        if r.picture_round(&pic, at, round) {
+            let frame = Rect::new(at.x - 1.0, at.y - 1.0, at.w + 2.0, at.h + 2.0);
+            if round > 0.0 {
+                r.stroke_round_rect(frame.inset(0.5, 0.5), round + 0.5, 1.0, theme.line);
+            } else if photo {
+                r.stroke_rect(frame, 1.0, theme.line);
             }
             return at;
         }
     }
     // Not made yet (or Windows has none): the list's own big icon.
+    let b = square;
     let s = size::ICON_LARGE.min(b.w);
     let at = Rect::new(b.x + (b.w - s) / 2.0, b.y + (b.h - s) / 2.0, s, s);
     if !crate::retro::eraicons::draw_entry(r, theme.icons, dir, e, at) {

@@ -185,6 +185,7 @@ impl Window {
                 self.app.active = keep;
                 t
             }),
+            Part::Files => None,
             Part::Status => self.status.drop_target(p, &self.app),
             Part::Side => self.side.drop_target(p, &self.app),
         }?;

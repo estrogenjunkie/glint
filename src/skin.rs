@@ -241,6 +241,7 @@ pub const COLOURS: &[(&str, &str)] = &[
     ("menu-selection", "the menu item under the mouse"),
     ("menu-selection-text", "its words"),
     ("menu-border", "edge of menus"),
+    ("panel-border", "thin edge round the file list and the details panel"),
     ("sidebar-text", "names of the places in the sidebar"),
     ("wave", "the waves' lines; its strength is the strongest a line gets (#bed2f0 13%)"),
     ("wave-glow", "the soft glow along the waves (#7896c8 10%)"),
@@ -291,6 +292,7 @@ pub const DERIVED: &[(&str, &str)] = &[
     ("menu-selection", "accent"),
     ("menu-selection-text", "accent-text"),
     ("menu-border", "line"),
+    ("panel-border", "none"),
     ("sidebar-text", "text"),
     ("sidebar-selection-edge", "selection-edge"),
     // Soft white lines, and a fainter glow.
@@ -1049,6 +1051,7 @@ fn parse_in(text: &str, fallback_name: &str, dir: Option<&Path>) -> Parsed {
         menu_selection: p("menu-selection").base(),
         menu_selection_text: p("menu-selection-text").base(),
         menu_border: p("menu-border").base(),
+        panel_border: p("panel-border").base(),
         sidebar_text: p("sidebar-text").base(),
         parts: parts::Parts::default(),
     };

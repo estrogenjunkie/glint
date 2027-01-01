@@ -29,6 +29,7 @@ pub mod fastbin;
 pub mod fastcopy;
 pub mod inuse;
 pub mod recycle;
+pub mod share;
 pub mod undo;
 
 use std::collections::{HashMap, HashSet};

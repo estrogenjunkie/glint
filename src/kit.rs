@@ -1,6 +1,6 @@
 //! A small kit of controls drawn by Glint, for Glint's own windows: the Settings window, the skin
 //! Skins window, the sort order editor, the update window and the question box. Everything is in the
-//! skin's look (theme.rs): buttons have the shape of SORT and SETTINGS (in AMD Radeon slanted on a
+//! skin's look (theme.rs): buttons have the shape of SORT and VIEW (in AMD Radeon slanted on a
 //! side with another button beside it and straight on a side with nothing beside it, square in
 //! NVIDIA, or rounded), switches and checkboxes are straight (or rounded), and there is one accent
 //! colour.
@@ -57,7 +57,7 @@ pub mod size {
     /// A checkbox.
     pub const CHECK: f32 = 16.0;
     pub const BUTTON_H: f32 = 28.0;
-    /// Buttons lean like SORT and SETTINGS (on a side with another button beside it).
+    /// Buttons lean like SORT and VIEW (on a side with another button beside it).
     pub const BUTTON_LEAN: f32 = 8.0;
     /// Text inside a drop-down starts this far in; the arrow takes this much on the right.
     pub const FIELD_PAD: f32 = 10.0;

@@ -592,7 +592,7 @@ impl PreviewPane {
         let pad = 18.0;
         let img = Rect::new(view.x + pad, view.y + pad, (view.w - 2.0 * pad).max(0.0), (view.h * 0.55).max(80.0).min(view.h - 2.0 * pad).max(0.0));
         if let Some(t) = &thumb {
-            details::draw_fitted(r, t, img, s, 256.0);
+            details::draw_fitted(r, t, img, s, 256.0, 0.0);
         }
         let mut info = details::info(&Sel::One(Box::new(one.clone())), facts.as_ref(), app);
         // Inside a .zip or .7z its size is the unpacked size, as the details panel says.
@@ -632,7 +632,7 @@ impl PreviewPane {
             (_, _, Some(t)) if !t.is_icon() => (t.width() as f32, t.height() as f32),
             _ => {
                 if let Some(t) = &thumb {
-                    details::draw_fitted(r, t, view.inset(24.0, 24.0), s, 256.0);
+                    details::draw_fitted(r, t, view.inset(24.0, 24.0), s, 256.0, 0.0);
                 }
                 return wake;
             }
@@ -694,7 +694,7 @@ impl PreviewPane {
             }
             None => {
                 if let Some(t) = thumbs::request_versioned(&one.shell_path, one.version, 256) {
-                    details::draw_fitted(r, &t, area.inset(24.0, 24.0), s, 128.0);
+                    details::draw_fitted(r, &t, area.inset(24.0, 24.0), s, 128.0, 0.0);
                 }
             }
         }

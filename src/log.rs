@@ -6,7 +6,7 @@
 //!   so the one an older Glint wrote (it was always on then) is deleted at start (`tidy_timing_log`).
 //! - **The error log**, error.log in the logs folder (settings.rs): unexpected problems and crashes,
 //!   with the date and time, Glint's version, what happened and where in the code (`error`, and the
-//!   panic hook from `install_panic_hook`). It can be switched off (SETTINGS > Error log; on by
+//!   panic hook from `install_panic_hook`). It can be switched off (Settings > Error log; on by
 //!   default). When it passes 1 MB it starts again, keeping the previous one as error.old.log.
 //!
 //! Glint is built with panic = abort: a panic (a bug Rust caught) ends the program at once. The hook
@@ -110,7 +110,7 @@ impl Marks {
 
 // ---------------------------------------------------------------- the error log
 
-/// Whether the error log is on (SETTINGS > Error log). On until the settings say otherwise.
+/// Whether the error log is on (Settings > Error log). On until the settings say otherwise.
 static ERROR_LOG: AtomicBool = AtomicBool::new(true);
 
 pub fn set_error_log(on: bool) {

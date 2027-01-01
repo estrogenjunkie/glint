@@ -60,7 +60,7 @@ is the file jobs, and `fileops/` holds what only belongs to them.
 | `retro/skinmenu.rs` | Popup menus drawn as an older Windows did, for a skin with menu colours. |
 | `skinwin.rs` | The Skins window (Settings > Appearance > EDIT SKINS…): picking, changing and making skins. |
 | `titlebar.rs` | The logo, tabs and their menu, "+", and the minimise / maximise / close buttons. |
-| `toolbar.rs` | Sidebar switch, back / forward / up / refresh, the path, the search bar, and the SORT, VIEW and SETTINGS buttons. |
+| `toolbar.rs` | Sidebar switch, back / forward / up / refresh, the box that shows the path or the search bar, and the SORT and VIEW buttons. |
 | `toolbar/pathbar.rs` | The clickable path, plus the shared box shapes (slanted, straight, rounded). |
 | `menu.rs` | The file list's right-click menus and which of Windows' items they keep. |
 | `menu/commandbox.rs` | The command box (Ctrl+U): actions with their shortcuts, Go to a path, search here, and select by pattern. |
@@ -77,11 +77,12 @@ is the file jobs, and `fileops/` holds what only belongs to them.
 | `list/media.rs` | The Image dimensions and Duration columns: read in the background, kept per folder, and sorted by. |
 | `list/foldersize.rs` | Folder sizes in the Size column, worked out in the background (on several threads on a solid-state drive). |
 | `list/views.rs` | Where items go in each view (rows, columns, tiles) and how the arrow keys move. |
+| `list/filebuttons.rs` | The row of file buttons above the list (New, Cut, Copy, Paste, Rename, Share, Delete); off by default. |
 | `list/groups.rs` | Group by: the list's items under Date modified or Type headings, and folded groups. |
 | `tags.rs` | Colour tags: kept in their own file, the dot by a name, the `tag:` filter, and following moves and renames. |
 | `status.rs` | The status bar, the notes box when it's off, the memory figure and the red "Update needed" bar. |
 | `rightpane.rs` | The pane right of the list: details panel or Space preview, and its splitter. |
-| `details.rs` | The details panel (Alt+P): preview, name, chips, dates, and its buttons. |
+| `details.rs` | The details panel (Alt+P): preview, name, what it is and how big, dates, and its buttons. |
 | `icons.rs` | File, drive and Recycle Bin icons, type names, and which extensions Windows knows. |
 | `app.rs` | The state: tabs, history, listings, selection, sorting, the filter and subfolder search, navigation, background reads and the folder watch. |
 | `app/files.rs` | File commands: copy, cut, paste, delete, rename, new folder and text file; and files dropped onto Glint. |
@@ -109,6 +110,7 @@ is the file jobs, and `fileops/` holds what only belongs to them.
 | `fileops/fastbin.rs` | A fast way into the Recycle Bin for folders and many items on this PC's own drives, and to delete many files for good. |
 | `fileops/fastcopy.rs` | A fast way to copy many files, or move them to another drive, between this PC's own solid-state drives: several at once. |
 | `fileops/inuse.rs` | Which programs have a file open, to name them when a delete, move or rename fails. |
+| `fileops/share.rs` | Windows' own Share window for the selected files. |
 | `fileops/undo.rs` | Undo and redo for file jobs (Ctrl+Z and Ctrl+Y). |
 | `fileops/copyqueue.rs` | The copy queue: big copies and moves run one at a time, with Pause and Cancel; and its list at the bottom right of the window. |
 | `fileops/dragdrop.rs` | OLE drag and drop: the drop target, the drop menu, dragging items out. |

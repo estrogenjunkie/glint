@@ -1,7 +1,7 @@
 //! The details panel (Alt+P, "ShowDetails", off by default): on the right of the
 //! file list, what is selected - a preview (the picture Explorer would show, the first lines of a
-//! text file, or a big icon), its name, chips saying what it is and how big, its dates and folder,
-//! and the Open with…, Copy path and Open buttons.
+//! text file, or a big icon), its name, a line saying what it is and how big, its dates and folder,
+//! and the Open, Open with… and Copy path buttons.
 //!
 //! - Nothing selected: the folder on screen (its icon, name, how many items, where it is).
 //! - One item: its thumbnail (thumbs.rs) or text, and what peek.rs finds out about it off the UI
@@ -20,7 +20,7 @@
 //! buttons doesn't depend on what's shown, so nothing jumps while arrowing through files. What
 //! doesn't fit between them in a short window scrolls with the mouse wheel.
 //!
-//! The same pieces (what is selected, what to say about it, the name, chips and rows) are used by
+//! The same pieces (what is selected, what to say about it, the name, its line and the rows) are used by
 //! the Space preview (preview.rs) for files that are neither pictures nor text.
 
 use std::io::Read;
@@ -53,16 +53,16 @@ const NETWORK_ID: &str = "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}";
 pub mod dims {
     /// The space round everything inside the panel.
     pub const PAD: f32 = 14.0;
-    pub const LABEL_FONT: f32 = 10.5;
-    pub const NAME_FONT: f32 = 13.0;
-    pub const NAME_LINE: f32 = 18.0;
-    pub const CHIP_FONT: f32 = 10.5;
-    pub const CHIP_H: f32 = 20.0;
-    pub const CHIP_PAD: f32 = 9.0;
-    pub const CHIP_GAP: f32 = 6.0;
-    pub const ROW_H: f32 = 26.0;
-    pub const OPEN_H: f32 = 34.0;
-    pub const BUTTON_H: f32 = 30.0;
+    pub const NAME_FONT: f32 = 15.0;
+    pub const NAME_LINE: f32 = 20.0;
+    /// The grey line under the name (what it is, how big), the space above it and below it.
+    pub const ABOUT_LINE: f32 = 17.0;
+    pub const ABOUT_TOP: f32 = 3.0;
+    pub const ABOUT_BOTTOM: f32 = 13.0;
+    pub const ROW_H: f32 = 25.0;
+    /// Where the rows' values start (less in a narrow panel).
+    pub const VALUE_X: f32 = 86.0;
+    pub const BUTTON_H: f32 = 32.0;
     pub const MONO_FONT: f32 = 11.0;
     pub const MONO_LINE: f32 = 15.0;
     /// Icons are drawn at most this big in the box.
@@ -200,9 +200,9 @@ pub struct Row {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Info {
     pub name: String,
-    /// The small boxes under the name: what it is and how big. What peek.rs finds out comes last,
-    /// so the chips before it don't move when it arrives.
-    pub chips: Vec<String>,
+    /// The grey line under the name: what it is and how big. What peek.rs finds out comes last, so
+    /// what's before it doesn't move when it arrives.
+    pub about: Vec<String>,
     pub rows: Vec<Row>,
     /// A drive's usage bar (0 to 1).
     pub bar: Option<f32>,
@@ -245,7 +245,7 @@ pub fn info(sel: &Sel, facts: Option<&Facts>, app: &AppState) -> Info {
     match sel {
         Sel::Folder { path, items } => {
             out.name = app.display_name(path);
-            out.chips.push(count(*items, "item", "items"));
+            out.about.push(count(*items, "item", "items"));
             if !path.is_empty() && !crate::folder::is_place(path) {
                 out.rows.push(Row { label: "Location", value: path.clone(), path: true });
             }
@@ -254,11 +254,11 @@ pub fn info(sel: &Sel, facts: Option<&Facts>, app: &AppState) -> Info {
             out.name = format!("{} items selected", folder::format_count(*n));
             // (The name already says how many; the size is of the files only, so it sits next to them.)
             if *files > 0 {
-                out.chips.push(count(*files, "file", "files"));
-                out.chips.push(folder::format_size_as(*bytes, sizes));
+                out.about.push(count(*files, "file", "files"));
+                out.about.push(folder::format_size_as(*bytes, sizes));
             }
             if *folders > 0 {
-                out.chips.push(count(*folders, "folder", "folders"));
+                out.about.push(count(*folders, "folder", "folders"));
             }
         }
         Sel::One(one) => {
@@ -266,28 +266,28 @@ pub fn info(sel: &Sel, facts: Option<&Facts>, app: &AppState) -> Info {
             out.name = e.name.to_string();
             match e.kind {
                 EntryKind::Drive => {
-                    out.chips.push(e.type_name().to_string());
+                    out.about.push(e.type_name().to_string());
                     if e.size > 0 {
-                        out.chips.push(format!("{} free", folder::format_size(e.free())));
+                        out.about.push(format!("{} free", folder::format_size(e.free())));
                         out.rows.push(Row { label: "Capacity", value: folder::format_size(e.size), path: false });
                         out.bar = Some((1.0 - e.free() as f64 / e.size as f64).clamp(0.0, 1.0) as f32);
                     }
                     return out;
                 }
                 EntryKind::Folder => {
-                    out.chips.push("Folder".into());
+                    out.about.push("Folder".into());
                     if let Some((n, more)) = facts.and_then(|f| f.items) {
-                        out.chips.push(if more { format!("{}+ items", folder::format_count(n)) } else { count(n, "item", "items") });
+                        out.about.push(if more { format!("{}+ items", folder::format_count(n)) } else { count(n, "item", "items") });
                     }
                 }
                 EntryKind::File => {
-                    out.chips.push(kind_text(e));
-                    out.chips.push(folder::format_size_as(e.size, sizes));
+                    out.about.push(kind_text(e));
+                    out.about.push(folder::format_size_as(e.size, sizes));
                     if let Some((w, h)) = facts.and_then(|f| f.dims) {
-                        out.chips.push(format!("{w} \u{d7} {h}"));
+                        out.about.push(format!("{w} \u{d7} {h}"));
                     }
                     if let Some(t) = facts.and_then(|f| f.duration) {
-                        out.chips.push(duration_text(t));
+                        out.about.push(duration_text(t));
                     }
                 }
             }
@@ -322,10 +322,10 @@ pub fn info(sel: &Sel, facts: Option<&Facts>, app: &AppState) -> Info {
 }
 
 /// Inside a .zip or .7z a file's size is how big it is unpacked (archive.rs lists that, not what
-/// it takes up packed), and its size chip (`size`, as `info` wrote it) says so: "2 KB unpacked".
+/// it takes up packed), and its size (`size`, as `info` wrote it) says so: "2 KB unpacked".
 pub(crate) fn mark_unpacked(info: &mut Info, size: &str) {
-    if let Some(chip) = info.chips.iter_mut().find(|c| *c == size) {
-        chip.push_str(" unpacked");
+    if let Some(part) = info.about.iter_mut().find(|c| *c == size) {
+        part.push_str(" unpacked");
     }
 }
 
@@ -431,27 +431,30 @@ fn fit_code(code: &str, width: f32, measure: &mut dyn FnMut(&str) -> f32) -> Str
     cut(lo)
 }
 
-/// Chips side by side, going on to another line when the next one doesn't fit; one wider than the
-/// line is cut to its width. Returns each chip's box.
-pub fn place_chips(chips: &[String], x: f32, y: f32, w: f32, measure: &mut dyn FnMut(&str) -> f32) -> Vec<Rect> {
-    let mut out = Vec::with_capacity(chips.len());
-    let (mut cx, mut cy) = (x, y);
-    for c in chips {
-        let cw = (measure(c) + 2.0 * dims::CHIP_PAD).ceil().min(w).max(0.0);
-        if cx > x && cx + cw > x + w {
-            cx = x;
-            cy += dims::CHIP_H + dims::CHIP_GAP;
+/// The line under the name ("JPG, 2 KB, 4000 × 3000"), going on to another line where the next part
+/// doesn't fit.
+pub fn about_lines(parts: &[String], w: f32, measure: &mut dyn FnMut(&str) -> f32) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in parts {
+        match out.last_mut() {
+            Some(line) if measure(&format!("{line}, {part}")) <= w => {
+                line.push_str(", ");
+                line.push_str(part);
+            }
+            Some(line) => {
+                line.push(',');
+                out.push(part.clone());
+            }
+            None => out.push(part.clone()),
         }
-        out.push(Rect::new(cx, cy, cw, dims::CHIP_H));
-        cx += cw + dims::CHIP_GAP;
     }
     out
 }
 
 // ---------------------------------------------------------------- drawing pieces
 
-fn chip_style(theme: &Theme) -> TextStyle {
-    TextStyle::new(theme.text).size(dims::CHIP_FONT).align(Align::Center)
+fn about_style(theme: &Theme) -> TextStyle {
+    TextStyle::new(theme.muted)
 }
 
 fn name_style(theme: &Theme) -> TextStyle {
@@ -472,33 +475,28 @@ pub fn draw_name(r: &mut Renderer, theme: &Theme, x: f32, y: f32, w: f32, name: 
     }
 }
 
-/// The chips at `y`; returns where they end (at least one line of chips, so the rows below don't
-/// move when the chips peek.rs adds arrive).
-pub fn draw_chips(r: &mut Renderer, theme: &Theme, x: f32, y: f32, w: f32, chips: &[String]) -> f32 {
-    let style = chip_style(theme);
-    let boxes = place_chips(chips, x, y, w, &mut |t| r.measure(t, &style));
-    let mut bottom = y + dims::CHIP_H;
-    for (text, b) in chips.iter().zip(&boxes) {
-        fill_box(r, theme, *b, 0.0, theme.chip);
-        r.text(text, b.inset(4.0, 0.0), &style);
-        bottom = bottom.max(b.bottom());
+/// The line about it at `y`; returns where it ends (at least one line, so the rows below don't move
+/// when what peek.rs finds out arrives).
+fn draw_about(r: &mut Renderer, theme: &Theme, x: f32, y: f32, w: f32, parts: &[String]) -> f32 {
+    let style = about_style(theme);
+    let lines = about_lines(parts, w, &mut |t| r.measure(t, &style));
+    for (n, text) in lines.iter().enumerate() {
+        r.text(text, Rect::new(x, y + n as f32 * dims::ABOUT_LINE, w, dims::ABOUT_LINE), &style);
     }
-    bottom
+    y + lines.len().max(1) as f32 * dims::ABOUT_LINE
 }
 
-/// A row's hairline and its label on the left, at `y`; returns where its value may start.
+/// A row's label at `y`; returns where its value starts (the same for every row).
 fn draw_row_label(r: &mut Renderer, theme: &Theme, x: f32, y: f32, w: f32, label: &str) -> f32 {
-    let style = TextStyle::new(theme.muted);
-    r.fill_rect(Rect::new(x, y, w, 1.0), theme.line);
-    let label_w = r.measure(label, &style);
-    r.text(label, Rect::new(x, y, w, dims::ROW_H), &style);
-    (x + label_w + 12.0).min(x + w)
+    let vx = dims::VALUE_X.min(w * 0.45);
+    r.text(label, Rect::new(x, y, vx - 4.0, dims::ROW_H), &TextStyle::new(theme.muted));
+    x + vx
 }
 
-/// The rows from `y` down, stopping above `limit`; a hairline above each, the label on the left and
-/// the value on the right. Returns where they end.
+/// The rows from `y` down, stopping above `limit`: the label, and the value beside it. Returns
+/// where they end.
 pub fn draw_rows(r: &mut Renderer, theme: &Theme, x: f32, y: f32, w: f32, limit: f32, rows: &[Row]) -> f32 {
-    let value_style = TextStyle::new(theme.text).align(Align::Right);
+    let value_style = TextStyle::new(theme.text);
     let mut y = y;
     for row in rows {
         if y + dims::ROW_H > limit {
@@ -530,10 +528,10 @@ pub fn draw_bar(r: &mut Renderer, theme: &Theme, rect: Rect, used: f32) {
 fn info_height(r: &mut Renderer, theme: &Theme, w: f32, info: &Info) -> f32 {
     let name = name_style(theme);
     let lines = if wrap_name(&info.name, w, &mut |t| r.measure(t, &name)).1.is_some() { 2.0 } else { 1.0 };
-    let chip = chip_style(theme);
-    let chips = place_chips(&info.chips, 0.0, 0.0, w, &mut |t| r.measure(t, &chip)).last().map_or(dims::CHIP_H, Rect::bottom);
+    let style = about_style(theme);
+    let about = about_lines(&info.about, w, &mut |t| r.measure(t, &style)).len().max(1) as f32 * dims::ABOUT_LINE;
     let bar = if info.bar.is_some() { 14.0 } else { 0.0 };
-    lines * dims::NAME_LINE + 8.0 + chips + 10.0 + bar + info.rows.len() as f32 * dims::ROW_H
+    lines * dims::NAME_LINE + dims::ABOUT_TOP + about + dims::ABOUT_BOTTOM + bar + info.rows.len() as f32 * dims::ROW_H
 }
 
 /// The part of `b` that shows in `view`, if any does.
@@ -542,11 +540,11 @@ fn in_view(b: Rect, view: Rect) -> Option<Rect> {
     (bottom > top).then(|| Rect::new(b.x, top, b.w, bottom - top))
 }
 
-/// Name, chips, usage bar and rows from the top of `area`; returns where they end.
+/// Name, the line about it, usage bar and rows from the top of `area`; returns where they end.
 pub fn draw_info(r: &mut Renderer, theme: &Theme, area: Rect, info: &Info) -> f32 {
     let mut y = area.y;
-    y += draw_name(r, theme, area.x, y, area.w, &info.name) + 8.0;
-    y = draw_chips(r, theme, area.x, y, area.w, &info.chips) + 10.0;
+    y += draw_name(r, theme, area.x, y, area.w, &info.name) + dims::ABOUT_TOP;
+    y = draw_about(r, theme, area.x, y, area.w, &info.about) + dims::ABOUT_BOTTOM;
     if let Some(used) = info.bar {
         draw_bar(r, theme, Rect::new(area.x, y, area.w, 4.0), used);
         y += 14.0;
@@ -555,15 +553,16 @@ pub fn draw_info(r: &mut Renderer, theme: &Theme, area: Rect, info: &Info) -> f3
 }
 
 /// A picture centred in `area`, shrunk to fit and keeping its shape; never blown up past its own
-/// size (its pixels at this scale). Icons are drawn at most `icon_max` DIPs.
-pub fn draw_fitted(r: &mut Renderer, pic: &std::sync::Arc<Picture>, area: Rect, scale: f32, icon_max: f32) -> bool {
+/// size (its pixels at this scale). Icons are drawn at most `icon_max` DIPs;
+/// other pictures have corners as round as `round`.
+pub fn draw_fitted(r: &mut Renderer, pic: &std::sync::Arc<Picture>, area: Rect, scale: f32, icon_max: f32, round: f32) -> bool {
     let (pw, ph) = (pic.width() as f32 / scale, pic.height() as f32 / scale);
     let mut k = (area.w / pw).min(area.h / ph).min(1.0);
     if pic.is_icon() {
         k = k.min(icon_max / pw.max(ph));
     }
     let (w, h) = ((pw * k).max(1.0), (ph * k).max(1.0));
-    r.picture(pic, area.center(w, h), None, 1.0, true)
+    r.picture_round(pic, area.center(w, h), if pic.is_icon() { 0.0 } else { round })
 }
 
 /// The first lines of a text file, as many as fit.
@@ -614,47 +613,43 @@ fn draw_stack(r: &mut Renderer, theme: &Theme, area: Rect, n: usize) {
     r.text(&label, front, &big);
 }
 
-/// A flat button in the skin's shape: lighter under the mouse, darker while pressed.
-#[allow(clippy::too_many_arguments)]
-fn button(r: &mut Renderer, theme: &Theme, rect: Rect, label: &str, hover: bool, pressed: bool, accent: bool, text_color: Option<Color>) {
+/// A flat, quiet button in the skin's shape: lighter under the mouse, darker while pressed.
+fn button(r: &mut Renderer, theme: &Theme, rect: Rect, label: &str, hover: bool, pressed: bool, text_color: Option<Color>) {
     if rect.is_empty() {
         return;
     }
-    let style = TextStyle::new(text_color.unwrap_or(if accent { theme.on_accent } else { theme.text })).semibold().align(Align::Center);
     if theme.buttons == ButtonStyle::Liquid {
-        // Glossy capsules, as SORT, VIEW and SETTINGS: the accent's glass for Open, the button's
-        // for the others; white words with a dark shadow.
-        // (A light accent is taken darker, so the white word on it stays easy to read.)
-        let lit = theme.accent_paint.base().lightness() > 0.55;
-        let glass = if accent && lit {
-            theme.accent_paint.darker(0.3)
-        } else if accent {
-            theme.accent_paint
-        } else if hover {
-            theme.chip_hover_paint
-        } else {
-            theme.chip_paint
-        };
-        let glass = if pressed { glass.darker(0.12) } else if hover && accent { glass.lighter(0.12) } else { glass };
+        // Glossy capsules, as SORT and VIEW: words with a dark shadow.
+        let glass = if hover { theme.chip_hover_paint } else { theme.chip_paint };
+        let glass = if pressed { glass.darker(0.12) } else { glass };
         let capsule = rect.inset(0.0, 2.0);
         r.liquid_capsule(capsule, &glass);
-        let ink = text_color.unwrap_or(theme.button_text);
-        let style = TextStyle::new(ink).bold().align(Align::Center);
+        let style = TextStyle::new(text_color.unwrap_or(theme.button_text)).bold().align(Align::Center);
         let shadow = glass.last().darker(0.5).with_alpha(0.8);
-        r.text(label, Rect::new(capsule.x + 6.0, capsule.y + 1.0, (capsule.w - 12.0).max(0.0), capsule.h), &style.color(shadow));
-        r.text(label, capsule.inset(6.0, 0.0), &style);
+        r.text(label, Rect::new(capsule.x + 3.0, capsule.y + 1.0, (capsule.w - 6.0).max(0.0), capsule.h), &style.color(shadow));
+        r.text(label, capsule.inset(3.0, 0.0), &style);
         return;
     }
-    if accent {
-        let fill = if pressed { blend(theme.accent, Color::hex(0), 0.18) } else if hover { blend(theme.accent, Color::hex(0xffffff), 0.1) } else { theme.accent };
-        // Straight (or rounded, as the skin says): nothing is beside it, so nothing leans.
-        fill_box(r, theme, rect, 0.0, fill);
-    } else {
-        let fill = if pressed { theme.button_pressed.into() } else if hover { theme.chip_hover_paint } else { theme.chip_paint };
-        fill_box_paint(r, theme, rect, 0.0, &fill);
+    let fill = if pressed { theme.button_pressed.into() } else if hover { theme.chip_hover_paint } else { theme.chip_paint };
+    fill_box_paint(r, theme, rect, 0.0, &fill);
+    if theme.era.old() {
         outline_box(r, theme, rect, 0.0, 1.0, theme.line);
     }
-    r.text(label, rect.inset(6.0, 0.0), &style);
+    r.text(label, rect.inset(3.0, 0.0), &TextStyle::new(text_color.unwrap_or(theme.text)).align(Align::Center));
+}
+
+/// A word that is pressed (Show, Copy, Check): in the accent colour, underlined under the mouse,
+/// fainter while pressed. `at` is as wide as the word.
+fn word_button(r: &mut Renderer, theme: &Theme, at: Rect, word: &str, hover: bool, pressed: bool) {
+    let color = if pressed { theme.accent.with_alpha(theme.accent.a * 0.7) } else { theme.accent };
+    r.text(word, at, &word_style(theme).color(color));
+    if hover {
+        r.fill_rect(Rect::new(at.x, r.snap(at.y + at.h / 2.0 + 7.0), at.w, 1.0), color);
+    }
+}
+
+fn word_style(theme: &Theme) -> TextStyle {
+    TextStyle::new(theme.accent).semibold()
 }
 
 // ---------------------------------------------------------------- fingerprints
@@ -1048,9 +1043,8 @@ enum Hit {
     CheckPrint,
 }
 
-/// Where the parts that never move sit: the label, the preview box and the buttons.
+/// Where the parts that never move sit: the preview box and the buttons.
 struct Frame {
-    label: Rect,
     preview: Rect,
     open_with: Rect,
     copy: Rect,
@@ -1074,7 +1068,7 @@ pub struct DetailsPanel {
     print_buttons: (String, Vec<(Hit, Rect)>),
     /// Whether the item at this path is inside a .zip or .7z (`in_archive`).
     archived: (String, bool),
-    /// How far the name, chips and rows are scrolled up (in a window too short for them), how far
+    /// How far the name and rows are scrolled up (in a window too short for them), how far
     /// they can be, and the item they're of.
     scroll: f32,
     scroll_max: f32,
@@ -1085,6 +1079,21 @@ impl Default for DetailsPanel {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Between two buttons.
+const BUTTON_GAP: f32 = 6.0;
+
+/// How wide Open, Open with… (0 without it) and Copy path are in a row `w` wide: the same each, or in
+/// a narrow panel as their words need.
+fn button_widths(w: f32, open_with: bool) -> [f32; 3] {
+    if !open_with {
+        let half = ((w - BUTTON_GAP) / 2.0).max(0.0);
+        return [half, 0.0, half];
+    }
+    let room = (w - 2.0 * BUTTON_GAP).max(0.0);
+    let share = if room >= 3.0 * 78.0 { [1.0 / 3.0; 3] } else { [0.25, 0.41, 0.34] };
+    share.map(|s| room * s)
 }
 
 impl DetailsPanel {
@@ -1124,21 +1133,21 @@ impl DetailsPanel {
         let r = self.rect;
         let pad = dims::PAD;
         let w = (r.w - 2.0 * pad).max(0.0);
-        let label = Rect::new(r.x + pad, r.y + 12.0, w, 14.0);
-        let top = label.bottom() + 8.0;
-        let open = Rect::new(r.x + pad, r.bottom() - pad - dims::OPEN_H, w, dims::OPEN_H);
-        // Above Open: Open with… and Copy path side by side for a file, Copy path across for the rest.
-        let row_y = open.y - 8.0 - dims::BUTTON_H;
-        let half = ((w - 6.0) / 2.0).max(0.0);
-        let open_with_rect = Rect::new(r.x + pad, row_y, half, dims::BUTTON_H);
-        let copy = if open_with { Rect::new(r.x + pad + w - half, row_y, half, dims::BUTTON_H) } else { Rect::new(r.x + pad, row_y, w, dims::BUTTON_H) };
-        // The box is 16:10 but leaves room for two lines of name, a line of chips and six rows (an
+        let top = r.y + pad;
+        // The buttons side by side: Open, Open with… (a file) and Copy path.
+        let y = r.bottom() - pad - dims::BUTTON_H;
+        let [a, b, c] = button_widths(w, open_with);
+        let x = r.x + pad;
+        let open = Rect::new(x, y, a, dims::BUTTON_H);
+        let open_with_rect = Rect::new(open.right() + BUTTON_GAP, y, b, dims::BUTTON_H);
+        let copy = Rect::new(x + w - c, y, c, dims::BUTTON_H);
+        // The box is 3:2 but leaves room for two lines of name, the line about it and six rows (an
         // archive has five, with its Fingerprint). It has the same size for every item, so it doesn't
         // jump while arrowing through files; a fingerprint's codes scroll if they need more.
-        let room = copy.y - top - (12.0 + 2.0 * dims::NAME_LINE + 8.0 + dims::CHIP_H + 10.0 + 6.0 * dims::ROW_H + 10.0);
-        let ideal = w * 10.0 / 16.0;
+        let room = y - top - (14.0 + 2.0 * dims::NAME_LINE + dims::ABOUT_TOP + dims::ABOUT_LINE + dims::ABOUT_BOTTOM + 6.0 * dims::ROW_H + 10.0);
+        let ideal = w * 2.0 / 3.0;
         let h = ideal.min(room).max(ideal.min(72.0)).max(0.0);
-        Frame { label, preview: Rect::new(r.x + pad, top, w, h), open_with: open_with_rect, copy, open }
+        Frame { preview: Rect::new(x, top, w, h), open_with: open_with_rect, copy, open }
     }
 
     /// Which buttons there are for this selection: (Open, Open with…, Copy path).
@@ -1192,7 +1201,6 @@ impl DetailsPanel {
         let sel = selection(app);
         let (can_open, open_with, can_copy) = Self::buttons(&sel);
         let f = self.frame(open_with);
-        r.text("Details", f.label, &TextStyle::new(theme.muted).size(dims::LABEL_FONT).semibold());
 
         // Ask peek.rs about a new item (facts and the first lines of text are kept by key).
         let one = match &sel {
@@ -1220,7 +1228,7 @@ impl DetailsPanel {
         let facts = one.and_then(|o| self.facts.get(&o.key));
 
         // The preview, the name and the rows stop above the buttons, however short the panel gets.
-        let buttons_top = if can_copy { f.copy.y } else { f.open.y } - 10.0;
+        let buttons_top = f.open.y - 10.0;
         r.push_clip(Rect::new(rect.x, rect.y, rect.w, (buttons_top - rect.y).max(0.0)));
         self.paint_preview(r, theme, &sel, facts, f.preview, ctx.scale);
         let mut info = info(&sel, facts, app);
@@ -1229,7 +1237,7 @@ impl DetailsPanel {
                 mark_unpacked(&mut info, &folder::format_size_as(o.entry.size, app.settings.size_format));
             }
         }
-        let rows = Rect::new(f.preview.x, f.preview.bottom() + 12.0, f.preview.w, (buttons_top - f.preview.bottom() - 12.0).max(0.0));
+        let rows = Rect::new(f.preview.x, f.preview.bottom() + 14.0, f.preview.w, (buttons_top - f.preview.bottom() - 14.0).max(0.0));
         // What doesn't fit scrolls. (Another item starts from its top again.)
         let item = one.map_or("", |o| o.key.as_str());
         if self.scrolled != item {
@@ -1263,17 +1271,17 @@ impl DetailsPanel {
 
         if open_with {
             let (hover, pressed) = self.look(Hit::OpenWith);
-            button(r, theme, f.open_with, "Open with\u{2026}", hover, pressed, false, None);
+            button(r, theme, f.open_with, "Open with\u{2026}", hover, pressed, None);
         }
         if can_copy {
             let copied = one.is_some_and(|o| self.copied.as_deref() == Some(o.key.as_str())) && app.note() == Some("Path copied.");
             let (hover, pressed) = self.look(Hit::Copy);
-            button(r, theme, f.copy, if copied { "Copied" } else { "Copy path" }, hover, pressed, false, copied.then_some(theme.accent));
+            button(r, theme, f.copy, if copied { "Copied" } else { "Copy path" }, hover, pressed, copied.then_some(theme.accent));
         }
         // Open only for one item (Enter opens several). Its place stays empty otherwise.
         if can_open {
             let (hover, pressed) = self.look(Hit::Open);
-            button(r, theme, f.open, "Open", hover, pressed, true, None);
+            button(r, theme, f.open, "Open", hover, pressed, None);
         }
         r.pop_clip();
     }
@@ -1306,41 +1314,44 @@ impl DetailsPanel {
         let mut buttons = Vec::new();
         let (x, w) = (from.x, view.w);
         let line = |n: usize| from.y + n as f32 * dims::ROW_H;
-        // The buttons are as wide as the longest word they show, so none moves when Copy says "Copied".
-        let word = TextStyle::new(theme.text).bold();
-        let bw = (["Show", "Copied", "Check"].iter().map(|t| r.measure(t, &word)).fold(0.0, f32::max).ceil() + 24.0).min(w);
-        // The button at the end of line `n`.
-        let at = |n: usize| Rect::new(x + w - bw, line(n) + 3.0, bw, dims::ROW_H - 5.0);
-        // The room for a value in line `n`, from `vx` to the line's button or (without one) its end.
+        // The words that are pressed: Show and Check where the values start, a code's Copy at its
+        // line's end (as wide as "Copied", so a code isn't cut differently once it says that).
+        let word = word_style(theme);
+        let [show_w, copy_w, check_w] = ["Show", "Copied", "Check"].map(|t| r.measure(t, &word).ceil().min(w));
+        // The room for a value in line `n`, from `vx` to `right`.
         let value = |n: usize, vx: f32, right: f32| Rect::new(vx, line(n), (right - vx).max(0.0), dims::ROW_H);
-        let muted = TextStyle::new(theme.muted).align(Align::Right);
+        // A little more than the word can be pressed.
+        let press = |b: Rect| Rect::new(b.x - 6.0, b.y, b.w + 12.0, b.h);
+        let muted = TextStyle::new(theme.muted);
         match self.print.as_ref().map(|p| &p.step) {
             None => {
-                draw_row_label(r, theme, x, line(0), w, "Fingerprint");
+                let at = value(0, draw_row_label(r, theme, x, line(0), w, "Fingerprint"), f32::MAX);
+                let at = Rect { w: show_w, ..at };
                 let (hover, pressed) = self.look(Hit::Show);
-                button(r, theme, at(0), "Show", hover, pressed, false, None);
-                buttons.push((Hit::Show, at(0)));
+                word_button(r, theme, at, "Show", hover, pressed);
+                buttons.push((Hit::Show, press(at)));
             }
             Some(Step::Done(codes)) => {
-                let style = TextStyle::new(theme.text).align(Align::Right);
+                let style = TextStyle::new(theme.text);
                 for (n, (kind, code)) in KINDS.into_iter().zip(codes).enumerate() {
                     let vx = draw_row_label(r, theme, x, line(n), w, kind.label());
-                    let room = value(n, vx, at(n).x - 8.0);
+                    let at = Rect::new(x + w - copy_w, line(n), copy_w, dims::ROW_H);
+                    let room = value(n, vx, at.x - 10.0);
                     let shown = fit_code(code, room.w, &mut |t| r.measure(t, &style));
                     r.text(&shown, room, &style);
                     let copied = self.print.as_ref().is_some_and(|p| p.copied == Some(kind)) && app.note() == Some(kind.copied());
                     let (hover, pressed) = self.look(Hit::CopyPrint(kind));
-                    button(r, theme, at(n), if copied { "Copied" } else { "Copy" }, hover, pressed, false, copied.then_some(theme.accent));
-                    buttons.push((Hit::CopyPrint(kind), at(n)));
+                    word_button(r, theme, at, if copied { "Copied" } else { "Copy" }, hover && !copied, pressed);
+                    buttons.push((Hit::CopyPrint(kind), press(at)));
                 }
                 let n = KINDS.len();
-                draw_row_label(r, theme, x, line(n), w, "Compare");
+                let at = Rect { w: check_w, ..value(n, draw_row_label(r, theme, x, line(n), w, "Compare"), x + w) };
                 let (hover, pressed) = self.look(Hit::CheckPrint);
-                button(r, theme, at(n), "Check", hover, pressed, false, None);
-                buttons.push((Hit::CheckPrint, at(n)));
+                word_button(r, theme, at, "Check", hover, pressed);
+                buttons.push((Hit::CheckPrint, press(at)));
                 if let Some(v) = self.print.as_ref().and_then(|p| p.check) {
                     let (text, color) = v.text(theme);
-                    r.text(text, value(n + 1, x, x + w), &TextStyle::new(color).align(Align::Right));
+                    r.text(text, value(n + 1, x, x + w), &TextStyle::new(color));
                 }
             }
             Some(other) => {
@@ -1362,7 +1373,11 @@ impl DetailsPanel {
         if area.h <= 0.0 {
             return;
         }
-        fill_box_paint(r, theme, area, 0.0, &theme.window_paint);
+        // (Only a text file's lines are in a box: a picture stands on the panel.)
+        let lines = |r: &mut Renderer, text: &peek::Text| {
+            fill_box_paint(r, theme, area, 0.0, &theme.window_paint);
+            draw_lines(r, theme, area, text);
+        };
         let px = (area.w.max(area.h) * scale).ceil() as u32;
         let icon_max = (area.h * 0.75).min(dims::ICON_MAX);
         match sel {
@@ -1379,13 +1394,13 @@ impl DetailsPanel {
                 // (A computer on the network isn't asked for its picture: it could take long to answer.)
                 let place = if path.is_empty() { THIS_PC_ID } else if crate::sidebar::extraplaces::is_server(path) { NETWORK_ID } else { path.as_str() };
                 if let Some(pic) = thumbs::request(place, (icon_max * scale) as u32) {
-                    draw_fitted(r, &pic, area, scale, icon_max);
+                    draw_fitted(r, &pic, area, scale, icon_max, 0.0);
                 }
             }
             Sel::One(one) => {
                 // Text by its name: its lines (no picture asked for).
                 if let Some(text) = facts.and_then(|f| f.text.as_ref()).filter(|_| facts.is_some_and(|f| f.text_by_name)) {
-                    draw_lines(r, theme, area, text);
+                    lines(r, text);
                     return;
                 }
                 if one.is_file() && peek::is_text_file(one.entry.ext()) && facts.is_none() {
@@ -1394,15 +1409,15 @@ impl DetailsPanel {
                 let pic = thumbs::request_versioned(&one.shell_path, one.version, px);
                 match pic {
                     Some(p) if !p.is_icon() => {
-                        draw_fitted(r, &p, area, scale, icon_max);
+                        draw_fitted(r, &p, area, scale, icon_max, theme.picture_corner(area.h));
                     }
                     other => {
                         // No real thumbnail: small files that turn out to be text show their lines
                         // (README, .gitignore, .svg...); everything else its icon.
                         if let Some(text) = facts.and_then(|f| f.text.as_ref()) {
-                            draw_lines(r, theme, area, text);
+                            lines(r, text);
                         } else if let Some(p) = other {
-                            draw_fitted(r, &p, area, scale, icon_max);
+                            draw_fitted(r, &p, area, scale, icon_max, theme.picture_corner(area.h));
                         }
                     }
                 }
@@ -1564,17 +1579,30 @@ mod tests {
     }
 
     #[test]
-    fn chips_go_on_to_the_next_line() {
-        let chips: Vec<String> = ["JPG", "3.1 MB", "4000 x 3000"].iter().map(|s| s.to_string()).collect();
-        // Chips are their text + 2 x 9 wide; 60 units hold the first two (21 + 6 + 24), not the third.
-        let boxes = place_chips(&chips, 0.0, 0.0, 60.0, &mut chars);
-        assert_eq!(boxes[0].y, 0.0);
-        assert_eq!(boxes[1].y, 0.0);
-        assert_eq!(boxes[2].y, dims::CHIP_H + dims::CHIP_GAP);
-        assert_eq!(boxes[2].x, 0.0);
-        // One wider than the line is cut to it.
-        let wide = place_chips(&["a very long chip text indeed".to_string()], 0.0, 0.0, 10.0, &mut chars);
-        assert_eq!(wide[0].w, 10.0);
+    fn the_line_about_it_goes_on_to_the_next_line() {
+        let parts: Vec<String> = ["JPG", "3.1 MB", "4000 x 3000"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(about_lines(&parts, 60.0, &mut chars), ["JPG, 3.1 MB, 4000 x 3000"]);
+        assert_eq!(about_lines(&parts, 20.0, &mut chars), ["JPG, 3.1 MB,", "4000 x 3000"]);
+        assert_eq!(about_lines(&parts, 2.0, &mut chars), ["JPG,", "3.1 MB,", "4000 x 3000"]);
+        assert!(about_lines(&[], 60.0, &mut chars).is_empty());
+    }
+
+    /// Three buttons in one row that never touch, from the narrowest panel to a wide one.
+    #[test]
+    fn the_buttons_share_one_row() {
+        let mut panel = DetailsPanel::new();
+        for w in [220.0, 280.0, 500.0] {
+            panel.layout(Rect::new(900.0, 90.0, w, 700.0));
+            let f = panel.frame(true);
+            assert!(f.open.right() < f.open_with.x && f.open_with.right() < f.copy.x, "{w}");
+            assert_eq!((f.open.y, f.open.y), (f.open_with.y, f.copy.y));
+            assert_eq!(f.open.x, f.preview.x);
+            assert!((f.copy.right() - f.preview.right()).abs() < 0.01);
+            assert!(f.open_with.w >= 72.0, "{w}: room for its words");
+            let f = panel.frame(false);
+            assert!(f.open.right() < f.copy.x && f.open.w == f.copy.w, "{w}");
+            assert!(f.preview.bottom() < f.open.y);
+        }
     }
 
     #[test]
@@ -1602,14 +1630,14 @@ mod tests {
         let facts = Facts { dims: Some((4000, 3000)), duration: None, ..Facts::default() };
         let i = info(&Sel::One(Box::new(one.clone())), Some(&facts), &app);
         assert_eq!(i.name, "photo.jpg");
-        assert_eq!(i.chips, vec!["JPG", "2 KB", "4000 \u{d7} 3000"]);
+        assert_eq!(i.about, vec!["JPG", "2 KB", "4000 \u{d7} 3000"]);
         assert_eq!(i.rows, vec![Row { label: "Folder", value: "pics".into(), path: false }]);
         // Before peek.rs answers: no picture size yet, the rest is there.
-        assert_eq!(info(&Sel::One(Box::new(one.clone())), None, &app).chips, vec!["JPG", "2 KB"]);
-        // Inside a .zip or .7z: the size chip says it's the unpacked size.
+        assert_eq!(info(&Sel::One(Box::new(one.clone())), None, &app).about, vec!["JPG", "2 KB"]);
+        // Inside a .zip or .7z: its size says it's the unpacked size.
         let mut inside = info(&Sel::One(Box::new(one.clone())), Some(&facts), &app);
         mark_unpacked(&mut inside, "2 KB");
-        assert_eq!(inside.chips, vec!["JPG", "2 KB unpacked", "4000 \u{d7} 3000"]);
+        assert_eq!(inside.about, vec!["JPG", "2 KB unpacked", "4000 \u{d7} 3000"]);
         // An archive: how many items are in it, once that's known. No row when it can't be counted.
         let mut zip = one.clone();
         zip.path = "C:\\pics\\photos.zip".into();
@@ -1624,9 +1652,9 @@ mod tests {
         assert_eq!(contents(&zip, None), None, "an archive inside another one");
         let many = info(&Sel::Many { count: 3, files: 2, folders: 1, bytes: 4096 }, None, &app);
         assert_eq!(many.name, "3 items selected");
-        assert_eq!(many.chips, vec!["2 files", "4 KB", "1 folder"]);
+        assert_eq!(many.about, vec!["2 files", "4 KB", "1 folder"]);
         let place = info(&Sel::Folder { path: String::new(), items: 1 }, None, &app);
-        assert_eq!((place.name.as_str(), place.chips.clone(), place.rows.len()), ("This PC", vec!["1 item".to_string()], 0));
+        assert_eq!((place.name.as_str(), place.about.clone(), place.rows.len()), ("This PC", vec!["1 item".to_string()], 0));
     }
 
     // ---------------------------------------------------------------- fingerprints

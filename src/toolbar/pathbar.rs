@@ -16,6 +16,7 @@
 
 use crate::app::AppState;
 use crate::render::{Align, Renderer, TextStyle};
+use crate::skin::parts::PathCurrent;
 use crate::theme::{size, ButtonStyle, Color, Paint, Stop, Theme};
 use crate::ui::{Point, Rect};
 
@@ -134,6 +135,7 @@ pub enum PathHit {
 #[derive(Default)]
 pub struct PathBar {
     rect: Rect,
+    end_room: f32,
     crumbs: Vec<Crumb>,
     /// The steps behind "…", earliest first: (name, path).
     hidden: Vec<(String, String)>,
@@ -147,8 +149,9 @@ pub struct PathBar {
 }
 
 impl PathBar {
-    pub fn set_rect(&mut self, rect: Rect) {
-        self.rect = rect;
+    /// Where the box is, and the room at its right end that isn't the path's (the magnifier's).
+    pub fn set_rect(&mut self, rect: Rect, end: f32) {
+        (self.rect, self.end_room) = (rect, end);
     }
 
     pub fn set_style(&mut self, style: Crumbs) {
@@ -217,7 +220,9 @@ impl PathBar {
         let modern = style_now == Crumbs::Modern;
         let lean = if modern { app.theme.path_lean() } else { 0.0 };
         let font = r.font_generation();
-        let bold = app.theme.buttons == ButtonStyle::Liquid && modern;
+        // (As `paint` draws it: wider than the plain name.)
+        let current = app.theme.parts.path_current();
+        let bold = modern && (current == PathCurrent::Bold || (current == PathCurrent::Box && app.theme.buttons == ButtonStyle::Liquid));
         if let Some((s, at, l, f, b, st)) = &self.laid_out {
             if *s == steps && *at == self.rect && *l == lean && *f == font && *b == bold && *st == style_now {
                 return;
@@ -237,7 +242,7 @@ impl PathBar {
         let top = self.rect.y + (self.rect.h - box_h) / 2.0;
         let (lead, trail) = self.margins();
         let left = self.rect.x + lead;
-        let room = self.rect.right() - trail - left;
+        let room = self.rect.right() - self.end_room - trail - left;
 
         let last = steps.len().saturating_sub(1);
         let mut widths: Vec<f32> = steps
@@ -305,7 +310,7 @@ impl PathBar {
         // the steps before it are in the normal text colour.
         // The skin's path-current: the folder you're in in its box (as always), in bold, or plain.
         let current = theme.parts.path_current();
-        let liquid = theme.buttons == ButtonStyle::Liquid || current != crate::skin::parts::PathCurrent::Box;
+        let liquid = theme.buttons == ButtonStyle::Liquid || current != PathCurrent::Box;
         let step_color = if liquid { theme.text } else { theme.muted };
         let style = TextStyle::new(step_color);
         let lean = theme.path_lean();
@@ -321,7 +326,7 @@ impl PathBar {
                     fill_box(r, theme, c.rect, lean, theme.crumb_hover);
                 }
                 color = theme.text_strong;
-                if current != crate::skin::parts::PathCurrent::Plain {
+                if current != PathCurrent::Plain {
                     style = style.bold();
                 }
                 inset = PAD + lean;

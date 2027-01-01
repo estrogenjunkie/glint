@@ -26,7 +26,8 @@ use crate::app::AppState;
 use crate::render::{Renderer, TextStyle};
 use crate::retro;
 use crate::skin::parts::{Shown, P};
-use crate::theme::{size, CaptionStyle, Color, Era, Paint, TabStyle, Theme};
+use crate::sidebar::sideicons::{self, Glyph};
+use crate::theme::{size, CaptionStyle, Color, Era, IconSet, Paint, TabStyle, Theme};
 use crate::app::workspaces;
 use crate::ui::{Command, Component, Ctx, DropTarget, Effect, Hit, Menu, MenuItem, MouseButton, MouseEvent, Point, Rect};
 
@@ -324,10 +325,13 @@ impl TitleBar {
                 seven_tab(r, theme, rect, active, hot);
             } else if active {
                 fill_tab(r, rect, round, &theme.tab_active);
-                r.push_clip(rect);
-                r.fill_round_rect(Rect::new(rect.x, rect.y, rect.w, theme.tab_line_w + 2.0 * round), round, theme.tab_line);
-                r.pop_clip();
-                if round > 0.0 {
+                // (At 0 there's no line: not even a rim of its colour at the round corners.)
+                if theme.tab_line_w > 0.0 {
+                    r.push_clip(rect);
+                    r.fill_round_rect(Rect::new(rect.x, rect.y, rect.w, theme.tab_line_w + 2.0 * round), round, theme.tab_line);
+                    r.pop_clip();
+                }
+                if round > 0.0 && theme.tab_line_w > 0.0 {
                     fill_tab(r, Rect::new(rect.x, rect.y + theme.tab_line_w, rect.w, rect.h - theme.tab_line_w), (round - theme.tab_line_w).max(0.0), &theme.tab_active);
                 }
             } else if hot {
@@ -558,9 +562,11 @@ fn xp_tab(r: &mut Renderer, theme: &Theme, bar: Rect, tab: Rect, active: bool, h
         r.fill_rect_toward(tall, radius, &theme.toolbar_paint, Point::new(bar.x, y), Point::new(bar.right(), y));
         r.stroke_round_rect(tall.inset(0.5, 0.5), radius - 0.5, 1.0, theme.tab_border);
         // The orange edge: a dark orange line over two light ones, inside the round corners.
-        r.push_clip(Rect::new(tab.x, tab.y, tab.w, theme.tab_line_w.max(1.0)));
-        r.fill_round_rect(Rect::new(tab.x, tab.y, tab.w, 2.0 * radius + 2.0), radius, Color::hex(0xe68b2c));
-        r.pop_clip();
+        if theme.tab_line_w > 0.0 {
+            r.push_clip(Rect::new(tab.x, tab.y, tab.w, theme.tab_line_w.max(1.0)));
+            r.fill_round_rect(Rect::new(tab.x, tab.y, tab.w, 2.0 * radius + 2.0), radius, Color::hex(0xe68b2c));
+            r.pop_clip();
+        }
         if theme.tab_line_w > 1.0 {
             // (Inside the round corners too.)
             r.push_clip(Rect::new(tab.x, tab.y + 1.0, tab.w, theme.tab_line_w - 1.0));
@@ -619,10 +625,36 @@ fn caption_hover(theme: &Theme, pressed: bool) -> Color {
     }
 }
 
+/// A place's simple icon and its colour, as the sidebar has them: places in the accent colour,
+/// drives, the network and the bin grey.
+fn simple_icon(path: &str, theme: &Theme) -> (Glyph, Color) {
+    use crate::retro::eraicons::{role_of_path, DriveKind, Role};
+    if crate::sidebar::extraplaces::is_network(path) {
+        return (Glyph::Network, theme.muted);
+    }
+    match role_of_path(path) {
+        Role::Home => (Glyph::Home, theme.accent),
+        Role::Computer | Role::Desktop => (Glyph::Desktop, theme.accent),
+        Role::Documents => (Glyph::Document, theme.accent),
+        Role::Downloads => (Glyph::Download, theme.accent),
+        Role::Pictures => (Glyph::Picture, theme.accent),
+        Role::Music => (Glyph::Music, theme.accent),
+        Role::Videos => (Glyph::Video, theme.accent),
+        Role::Bin { full } => (Glyph::Bin { full }, theme.muted),
+        Role::Drive(DriveKind::Removable) => (Glyph::Usb, theme.muted),
+        Role::Drive(_) => (Glyph::Drive, theme.muted),
+        Role::Folder | Role::FolderOpen | Role::File(_) => (Glyph::Folder, theme.accent),
+    }
+}
+
 /// A tab's picture in `at`: the folder's, a drive's, This PC's (the era's own where the skin has one).
 fn tab_icon(r: &mut Renderer, theme: &Theme, app: &AppState, path: &str, at: Rect) {
     let icon = if let Some(tag) = crate::sidebar::extraplaces::tag_of(path) {
         return crate::tags::picture(r, theme, tag, at);
+    } else if theme.icons == IconSet::Windows && !theme.parts.windows_sidebar_icons() {
+        // As the sidebar shows it: a simple line icon.
+        let (glyph, color) = simple_icon(path, theme);
+        return sideicons::draw(r, glyph, at, color);
     } else if crate::retro::eraicons::draw_place(r, theme.icons, path, at) {
         None
     } else if crate::sidebar::extraplaces::is_network(path) {
@@ -828,6 +860,8 @@ fn paint_pill(r: &mut Renderer, theme: &Theme, rect: Rect, active: bool, hot: bo
     // (The current one and the one under the mouse solid over a see-through title bar.)
     let paint: Paint = if active {
         theme.tab_active
+    } else if hot && theme.tab.is_clear() {
+        theme.hover_paint
     } else if hot {
         theme.tab.lighter(if theme.dark { 0.08 } else { 0.45 })
     } else {
@@ -835,13 +869,14 @@ fn paint_pill(r: &mut Renderer, theme: &Theme, rect: Rect, active: bool, hot: bo
     };
     r.fill_paint(rect, radius, &paint);
     r.fill_rect(Rect::new(rect.x + radius * 0.7, rect.y + 1.0, (rect.w - 1.4 * radius).max(0.0), 1.0), theme.highlight);
-    if active && theme.tab_line_w > 0.0 {
-        r.fill_rect(Rect::new(rect.x + radius, rect.y, (rect.w - 2.0 * radius).max(0.0), theme.tab_line_w), theme.tab_line);
-    }
     if theme.bevels {
         crate::toolbar::pathbar::bevel(r, theme, rect, true, paint.base());
     } else {
         r.stroke_round_rect(rect.inset(0.5, 0.5), (radius - 0.5).max(0.0), 1.0, theme.tab_border);
+    }
+    // (Over the edge, which would hide its first pixel.)
+    if active && theme.tab_line_w > 0.0 {
+        r.fill_rect(Rect::new(rect.x + radius, rect.y, (rect.w - 2.0 * radius).max(0.0), theme.tab_line_w), theme.tab_line);
     }
 }
 

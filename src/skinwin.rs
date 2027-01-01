@@ -611,7 +611,6 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
                 part(P::ToolbarH, "Toolbar height"),
                 part(P::PathSep, "Path separator"),
                 (Ctl::Part(P::PathCurrent), "Current folder", "Box colour: Buttons"),
-                part(P::FilterW, "Search bar width"),
                 part(P::BoxRadius, "Box corners"),
                 (Ctl::ToolbarLine, "Bottom line width", ""),
                 col("toolbar", "Toolbar, also the current tab"),
@@ -628,7 +627,7 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
         (
             "Buttons",
             vec![
-                (Ctl::Buttons, "Button style", "The Sort, View and Settings buttons"),
+                (Ctl::Buttons, "Button style", "The Sort and View buttons"),
                 part(P::ToolButtons, "Buttons show"),
                 part(P::ButtonCaps, "Words in capitals"),
                 part(P::ButtonRadius, "Button corners"),
@@ -637,7 +636,7 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
                 col("button-text", "Button text"),
             ],
         ),
-        ("Panels", vec![part(P::Gap, "Space between panels"), (Ctl::Part(P::PanelRadius), "Panel corners", "See-through: Wallpaper")]),
+        ("Panels", vec![part(P::Gap, "Space between panels"), (Ctl::Part(P::PanelRadius), "Panel corners", "See-through: Wallpaper"), col("panel-border", "Panel edges")]),
         (
             "Sidebar",
             vec![
@@ -648,6 +647,7 @@ fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'stati
                 part(P::SidebarIcon, "Sidebar icon size"),
                 (Ctl::Part(P::SidebarIcons), "Sidebar icons", "Older icon sets keep their own"),
                 part(P::SidebarIndent, "Indent"),
+                part(P::SidebarMargin, "Space beside the rows"),
                 part(P::SidebarHeadings, "Headings"),
                 part(P::DriveBars, "Drive bars"),
                 part(P::DriveBarH, "Drive bar thickness"),
@@ -772,7 +772,7 @@ const TEXT_GROUP: u64 = u64::MAX;
 
 /// Every colour a skin has (skin::COLOURS), by the skin's name for it, with its title here, in
 /// the order the skin's text lists them in (`cards` places each in its card).
-const COLOURS: [(&str, &str); 78] = [
+const COLOURS: [(&str, &str); 79] = [
     // Main colours
     ("accent", "Accent"),
     ("accent-text", "Text on accent"),
@@ -857,6 +857,8 @@ const COLOURS: [(&str, &str); 78] = [
     ("menu-selection", "Menu item under the mouse"),
     ("menu-selection-text", "Menu item under the mouse, text"),
     ("menu-border", "Menu edges"),
+    // Panels
+    ("panel-border", "Panel edges"),
     // 3D edges
     ("bevel-highlight", "Outer light edge"),
     ("bevel-light", "Inner light edge"),
@@ -3143,20 +3145,24 @@ impl SkinWindow {
                 let need = shown.iter().map(|(c, t, _, v)| self.pop_row_need(m, *c, t, v)).fold(0.0, f32::max) + 2.0;
                 boxes.push((heading, shown, need));
             }
-            // Each box goes under the shortest line so far; a line with a longer row gets wider when
-            // the others can spare it, else there's one line fewer.
+            // Each box goes under the shortest line so far that has room for its longest row; a line
+            // with a longer row gets wider when the others can spare it, else there's one line fewer.
             let (places, widths) = loop {
                 let mut tops = vec![m.first_y; cols];
                 let mut needs = vec![0.0_f32; cols];
                 let mut places = Vec::new();
+                let total = room - (cols as f32 - 1.0) * POP_GAP;
                 for (_, shown, need) in &boxes {
-                    let col = (0..cols).min_by(|a, b| tops[*a].total_cmp(&tops[*b])).unwrap_or(0);
+                    let shortest = |all: &[usize]| all.iter().copied().min_by(|a, b| tops[*a].total_cmp(&tops[*b]));
+                    let all: Vec<usize> = (0..cols).collect();
+                    let roomy: Vec<usize> = all.iter().copied().filter(|&c| needs.iter().sum::<f32>() + (need - needs[c]).max(0.0) <= total).collect();
+                    let col = shortest(&roomy).or_else(|| shortest(&all)).unwrap_or(0);
                     let height = m.heading_h + 2.0 * m.heading_gap + shown.iter().map(|(c, ..)| h_of(*c)).sum::<f32>();
                     places.push((col, tops[col], height));
                     tops[col] += height + m.card_gap;
                     needs[col] = needs[col].max(*need);
                 }
-                match share_widths(&needs, room - (cols as f32 - 1.0) * POP_GAP) {
+                match share_widths(&needs, total) {
                     Some(widths) => break (places, widths),
                     None if cols == 1 => break (places, vec![col_w(1).max(160.0).floor()]),
                     None => cols -= 1,
@@ -3176,7 +3182,10 @@ impl SkinWindow {
                         standard
                     } else {
                         let title_w = self.renderer.measure(t, &TextStyle::new(Color::hex(0))).ceil();
-                        grown(standard, value_need(&mut self.renderer, ctl, &value), w - 2.0 - 2.0 * m.row_pad - POP_NAME_GAP - controls_w(m, ctl, 0.0) - title_w)
+                        let free = w - 2.0 - 2.0 * m.row_pad - POP_NAME_GAP - controls_w(m, ctl, 0.0) - title_w;
+                        let need = value_need(&mut self.renderer, ctl, &value);
+                        // (A value of any length, like a file's name, never takes the row's own name's room.)
+                        grown(standard, if any_length(ctl) { need.min(free) } else { need }, free)
                     };
                     rows.push(Row { ctl, rect: Rect::new(x + 1.0, y, w - 2.0, h), title: t, note: n, value, value_w, name_lines: Vec::new(), note_lines: Vec::new(), inline: false });
                     y += h;

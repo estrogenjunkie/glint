@@ -1,5 +1,5 @@
 //! The toolbar under the title bar: the sidebar switch; back, forward, up and refresh; the path bar
-//! (pathbar.rs); the search bar; the SORT, VIEW and SETTINGS word buttons. A line in the skin's
+//! (pathbar.rs), which is the search bar too; the SORT and VIEW buttons. A line in the skin's
 //! colour runs along its bottom (2 DIPs of red in AMD Radeon).
 //!
 //! - Nav buttons draw their arrows as vector shapes (no icon font needed) and grey out when there
@@ -8,16 +8,17 @@
 //!   hidden earlier steps, right-click to copy or edit it. Clicking the empty part, double-clicking,
 //!   Ctrl+L or F4 switch to typing: a real Win32 text box (textbox.rs) with Windows' own folder
 //!   suggestions; Enter goes there, Esc cancels.
-//! - The search bar filters the list live as you type (several words, or a pattern like `*.pdf`;
-//!   the first match is selected and Enter opens it, Down goes to the list); Esc or its × clears
-//!   it. The switch at its right end (Ctrl+Shift+F) makes it search the subfolders too (search.rs).
-//! - SORT, VIEW and SETTINGS are word buttons in the skin's shape - slanted in AMD Radeon where
-//!   they meet (the sides between them lean the same way; SORT's left side and SETTINGS' right
-//!   side have nothing beside them and are straight). With `buttons: liquid` they are glossy
-//!   capsules with white words, and the sidebar switch, back, forward, up and refresh are glass marbles with white signs.
-//!   SORT opens a popup menu; VIEW a menu of the six views (Ctrl+Shift+1 to 6; list.rs, views.rs)
-//!   and the sidebar and status bar switches; SETTINGS opens the Settings window (settingswin.rs),
-//!   and right-clicking it opens a small menu of the quickest choices.
+//! - The magnifier at the box's right end (or Ctrl+F) turns it into the search bar: the path makes
+//!   way for the words. It filters the list live as you type (several words, or a pattern like
+//!   `*.pdf`; the first match is selected and Enter opens it, Down goes to the list); Esc or its ×
+//!   clears it and brings the path back. The switch at its right end (Ctrl+Shift+F) makes it search
+//!   the subfolders too (search.rs).
+//! - SORT and VIEW are flat, as the arrows are: a box in the skin's shape (slanted in AMD Radeon
+//!   where the two meet) only under the mouse. With `buttons: liquid` they are glossy capsules with
+//!   white words, and the sidebar switch, back, forward, up and refresh are glass marbles with
+//!   white signs. SORT opens a popup menu; VIEW a menu of the six views (Ctrl+Shift+1 to 6;
+//!   list.rs, views.rs) and the sidebar and status bar switches. (Settings is at the sidebar's
+//!   bottom, and Ctrl+,.)
 //! - The sidebar switch (Ctrl+B) sits at the left end: a little
 //!   window with its left pane filled while the sidebar shows.
 //!
@@ -44,14 +45,10 @@ use crate::skin::parts::{ToolButtons, P};
 use crate::theme::{size, ButtonStyle, Color, Era, Theme};
 use crate::ui::{Command, Component, Ctx, CursorKind, DropTarget, Effect, Menu, MenuItem, MouseButton, MouseEvent, Point, Rect};
 
-/// Which sides of SORT, VIEW or SETTINGS have another of them beside it: the sides between them
-/// lean, the two outer ones are straight.
+/// Which side of SORT or VIEW has the other beside it: the sides between them lean, the two outer
+/// ones are straight.
 fn beside(part: Part) -> Beside {
-    match part {
-        Part::Sort => Beside::RIGHT,
-        Part::View => Beside::BOTH,
-        _ => Beside::LEFT,
-    }
+    if part == Part::Sort { Beside::RIGHT } else { Beside::LEFT }
 }
 
 /// Text box ids (100-199 belong to the toolbar).
@@ -60,17 +57,16 @@ const FILTER_BOX: u16 = 101;
 
 /// Our popup menus, told apart in `menu_pick`.
 const MENU_SORT: u32 = 1;
-/// The window timer that shows what SORT, VIEW or SETTINGS is, when they show only icons, once the
+/// The window timer that shows what SORT or VIEW is, when they show only icons, once the
 /// mouse has rested on one; window.rs hands it to [`Toolbar::tip_due`].
 pub const TIP_TIMER: usize = 15;
 
-/// Whether the menu `tag` drops from a button (SORT, VIEW, SETTINGS, the hidden steps, Back and
-/// Forward's lists), so Glint draws it itself, like the Settings window's drop-downs. A right-click
+/// Whether the menu `tag` drops from a button (SORT, VIEW, the hidden steps, Back and Forward's
+/// lists), so Glint draws it itself, like the Settings window's drop-downs. A right-click
 /// on the path gets Windows' own menu, as right-clicks do everywhere.
 pub fn drawn_menu(tag: u32) -> bool {
     tag != MENU_PATH
 }
-const MENU_SETTINGS: u32 = 2;
 /// The steps hidden behind "…".
 const MENU_HIDDEN: u32 = 3;
 /// Right-click on the path.
@@ -91,30 +87,24 @@ const VIEW_CUSTOM: u32 = 24;
 /// VIEW's Size slider: the icons' size between the steps (its moves come as WM_APP_MENU_SLIDER).
 pub const VIEW_SIZE: u32 = 25;
 
-/// The SETTINGS button's right-click menu: what the Settings window doesn't have, the Skins window
-/// and Folder rules a click away, and a shortcut to its About page.
-const SET_WINDOW: u32 = 80;
-const SET_SKINS: u32 = 81;
-const SET_RULES: u32 = 82;
-const SET_ABOUT: u32 = 50;
-const SET_QUIT: u32 = 95;
-/// SORT and SETTINGS lean this far in AMD Radeon (their top edge sits this many DIPs right of the
+/// SORT and VIEW lean this far in AMD Radeon (their top edge sits this many DIPs right of the
 /// bottom edge); other skins lean in proportion, or not at all (`Theme::lean`).
 const WORD_LEAN: f32 = 8.0;
 const SORT_W: f32 = 74.0;
 const VIEW_W: f32 = 72.0;
-const SETTINGS_W: f32 = 108.0;
-/// SORT, VIEW and SETTINGS as icons only (`toolbar-buttons: icons`) are this wide (and their
+/// SORT and VIEW as icons only (`toolbar-buttons: icons`) are this wide (and their
 /// lean); with icons and words, this much wider than with words.
 const ICON_ONLY_W: f32 = 36.0;
 const ICON_ROOM: f32 = 20.0;
 /// The space between two word buttons, measured across (between their parallel sides).
 const WORD_GAP: f32 = 6.0;
-/// Room for the magnifier on the left of the search bar, and for its × on the right.
-const FILTER_ICON_W: f32 = 28.0;
+/// Searching: room for the magnifier on the left of the box, and for its × on the right.
+const FILTER_ICON_W: f32 = 30.0;
 const FILTER_CLEAR_W: f32 = 26.0;
-/// The Subfolders switch at the right end of the search bar.
-const SUBFOLDERS_W: f32 = 26.0;
+/// What's at the right end of the box: the magnifier, or the Subfolders switch while searching.
+const BOX_END_W: f32 = 30.0;
+/// 98 to XP and 7: the box's drop arrow, right of the magnifier.
+const ERA_DROP_W: f32 = 18.0;
 /// 2000 and XP: the word "Address" before the path, and the Go button after it.
 const ADDRESS_W: f32 = 54.0;
 const GO_W: f32 = 44.0;
@@ -136,14 +126,16 @@ enum Part {
     Forward,
     Up,
     Refresh,
+    /// The box with the path in it...
     Path,
+    /// ...its magnifier, which starts a search...
+    Search,
+    /// ...and the same box while searching, its × and the switch that searches subfolders too.
     Filter,
     FilterClear,
-    /// The switch that makes the filter search subfolders too.
     Subfolders,
     Sort,
     View,
-    Settings,
     /// The Address band's Go (2000 and XP skins).
     Go,
     /// XP's drop arrows beside Back and Forward: the places you've been.
@@ -157,13 +149,13 @@ const PARTS: [Part; 15] = [
     Part::Forward,
     Part::Up,
     Part::Refresh,
+    Part::Search,
     Part::Path,
     Part::FilterClear,
     Part::Subfolders,
     Part::Filter,
     Part::Sort,
     Part::View,
-    Part::Settings,
     Part::Go,
     Part::BackMenu,
     Part::ForwardMenu,
@@ -184,32 +176,35 @@ pub struct Toolbar {
     path: PathBar,
     path_box: TextBox,
     filter_box: TextBox,
+    /// A search was started (the magnifier, Ctrl+F): the box is the search bar until it's left
+    /// empty. While the tab has words to search for it is, whatever this says (`searching`).
+    search_open: bool,
     /// Windows' folder suggestions are switched on for the path box the first time it is used.
     autocomplete: bool,
     /// The search text the box shows, to notice when the tab's filter changes under us.
     shown_filter: String,
     shown_tab: u64,
+    /// The folder the search was started in: going to another ends an empty search.
+    shown_path: String,
     /// The search bar's grey hint as it reads now (`search_hint`).
     hint: &'static str,
     /// The paths behind the items of the last "…" popup (item id - 1).
     menu_paths: Vec<String>,
-    /// The path the last menu was about (the path's right-click menu; SETTINGS > When Glint
-    /// starts, open > This folder).
+    /// The path the last menu was about (the path's right-click menu).
     menu_target: String,
     /// Keep painting until this time (seconds, as `Ctx::now`). Under Wine a text box that was just
     /// hidden stays on screen until Wine catches up with a later frame; see `hide_path_box`.
     repaint_until: f64,
-    /// The skin's lean for SORT and SETTINGS, and how thick the line along the bottom is (taken in
+    /// The skin's lean for SORT and VIEW, and how thick the line along the bottom is (taken in
     /// `layout`; the window lays everything out again when the skin changes).
     lean: f32,
     line_w: f32,
-    /// What SORT, VIEW and SETTINGS show (`toolbar-buttons`), their words in capitals
-    /// (`button-capitals`), and the search bar's width when the skin fixes it (`filter-width`).
+    /// What SORT and VIEW show (`toolbar-buttons`), and their words in capitals
+    /// (`button-capitals`).
     buttons: ToolButtons,
     /// An older Windows' toolbar: what the skin's toolbar-buttons asks for (None: the era's own look).
     era_show: Option<ToolButtons>,
     caps: bool,
-    filter_fixed: Option<f32>,
     /// The skin's older Windows, if any (taken in `layout`): its own toolbar (retrotool.rs).
     era: Era,
     /// The main window (for the tip's timer).
@@ -240,9 +235,11 @@ impl Toolbar {
             path: PathBar::default(),
             path_box,
             filter_box,
+            search_open: false,
             autocomplete: false,
             shown_filter: String::new(),
             shown_tab: 0,
+            shown_path: String::new(),
             hint,
             menu_paths: Vec::new(),
             menu_target: String::new(),
@@ -252,7 +249,6 @@ impl Toolbar {
             buttons: ToolButtons::Words,
             era_show: None,
             caps: true,
-            filter_fixed: None,
             era: Era::None,
             hwnd,
             tip_shown: false,
@@ -287,18 +283,36 @@ impl Toolbar {
         self.path_box.show();
         self.path_box.focus();
         self.path_box.select_all();
+        // (One box: the search makes way for typing a path.)
+        self.search_open = false;
+        self.filter_box.hide();
         self.pressed_step = None;
         Effect::Redraw
     }
 
-    /// Put the cursor in the search bar (Ctrl+F).
-    pub fn focus_filter(&mut self, _ctx: &Ctx, _app: &mut AppState) -> Effect {
-        // (Hidden while see-through over a wallpaper: it shows to be typed in.)
-        let was_hidden = !self.filter_box.is_visible();
+    /// Whether the box is the search bar now, and not the path.
+    fn searching(&self, app: &AppState) -> bool {
+        !self.path_box.is_visible() && (self.search_open || !app.tab().filter.is_empty())
+    }
+
+    /// Turn the box into the search bar, with the cursor in it (the magnifier, Ctrl+F).
+    pub fn focus_filter(&mut self, ctx: &Ctx, app: &mut AppState) -> Effect {
+        self.search_open = true;
+        self.shown_path = app.tab().path.clone();
         self.filter_box.show();
         self.filter_box.focus();
         self.filter_box.select_all();
-        if was_hidden { Effect::Redraw } else { Effect::None }
+        if self.path_box.is_visible() {
+            self.hide_path_box(ctx, false);
+        }
+        Effect::Redraw
+    }
+
+    /// The search is over: no words, and the box is the path again.
+    fn end_search(&mut self) {
+        self.search_open = false;
+        self.filter_box.set_text("");
+        self.shown_filter.clear();
     }
 
     /// After the search bar got the keyboard for a search picked elsewhere (the command box's
@@ -357,7 +371,7 @@ impl Toolbar {
         }
     }
 
-    /// The word of SORT, VIEW or SETTINGS when it's under the mouse and shows only its icon.
+    /// The word of SORT or VIEW when it's under the mouse and shows only its icon.
     fn tip_word(&self) -> Option<(Part, &'static str)> {
         if self.buttons != ToolButtons::Icons {
             return None;
@@ -365,7 +379,6 @@ impl Toolbar {
         match self.hover? {
             Part::Sort => Some((Part::Sort, "Sort")),
             Part::View => Some((Part::View, "View")),
-            Part::Settings => Some((Part::Settings, "Settings")),
             _ => None,
         }
     }
@@ -424,36 +437,29 @@ impl Toolbar {
         }
     }
 
-    /// The search bar gets narrower when the window does, so the path keeps some room.
-    fn filter_w(&self) -> f32 {
-        if let Some(w) = self.filter_fixed {
-            return w;
-        }
-        if self.rect.w >= 1100.0 {
-            220.0
-        } else if self.rect.w >= 860.0 {
-            180.0
-        } else {
-            130.0
-        }
-    }
-
     fn rect_of(&self, part: Part) -> Rect {
         let band = self.band();
         let iy = band.y + (band.h - size::INPUT_H) / 2.0;
-        let (sort_w, view_w, settings_w) = (self.word_w(SORT_W), self.word_w(VIEW_W), self.word_w(SETTINGS_W));
-        let settings = Rect::new(band.right() - 8.0 - settings_w, iy, settings_w, size::INPUT_H);
+        let (sort_w, view_w) = (self.word_w(SORT_W), self.word_w(VIEW_W));
+        let view = Rect::new(band.right() - 8.0 - view_w, iy, view_w, size::INPUT_H);
         // Boxes leaning the same way: across, the gap between two is WORD_GAP when one's right
         // edge sits the lean minus WORD_GAP right of the next one's left edge.
-        let view = Rect::new(settings.x + self.lean - WORD_GAP - view_w, iy, view_w, size::INPUT_H);
         let sort = Rect::new(view.x + self.lean - WORD_GAP - sort_w, iy, sort_w, size::INPUT_H);
-        let filter = Rect::new(sort.x - 8.0 - self.filter_w(), iy, self.filter_w(), size::INPUT_H);
-        // The address takes what is left between the buttons and the search bar. 7 has Refresh at its
+        // The address takes what is left between the buttons. 7 has Refresh at its
         // right end instead of among the buttons; 2000 and XP put "Address" before it and Go after.
         let seven = self.era == Era::Win7;
         let band_era = matches!(self.era, Era::Win98 | Era::Win2000 | Era::Xp);
         let left = self.nav_rect(if seven { 4.0 } else { 5.0 }).x + 6.0;
-        let area = Rect::new(left, iy, (filter.x - 8.0 - left).max(40.0), size::INPUT_H);
+        let area = Rect::new(left, iy, (sort.x - 8.0 - left).max(40.0), size::INPUT_H);
+        let path = if seven {
+            Rect::new(area.x, iy, (area.w - REFRESH7_W).max(40.0), size::INPUT_H)
+        } else if band_era {
+            let x = area.x + ADDRESS_W;
+            Rect::new(x, iy, (area.right() - GO_W - 4.0 - x).max(40.0), size::INPUT_H)
+        } else {
+            area
+        };
+        let end = Rect::new(path.right() - BOX_END_W, iy, BOX_END_W, size::INPUT_H);
         match part {
             Part::Sidebar => self.nav_rect(0.0),
             // XP: the drop arrow at the button's right end is a part of its own.
@@ -471,41 +477,33 @@ impl Toolbar {
             Part::Up => self.nav_rect(3.0),
             Part::Refresh if seven => Rect::new(area.right() - REFRESH7_W, iy, REFRESH7_W, size::INPUT_H),
             Part::Refresh => self.nav_rect(4.0),
-            Part::Path if seven => Rect::new(area.x, iy, (area.w - REFRESH7_W).max(40.0), size::INPUT_H),
-            Part::Path if band_era => {
-                let x = area.x + ADDRESS_W;
-                Rect::new(x, iy, (area.right() - GO_W - 4.0 - x).max(40.0), size::INPUT_H)
-            }
-            Part::Path => area,
+            // (One box: the path, or the search in its place.)
+            Part::Path | Part::Filter => path,
+            Part::Search if self.era.old() => Rect::new(end.x - ERA_DROP_W, iy, end.w, end.h),
+            Part::Search | Part::Subfolders => end,
+            Part::FilterClear => Rect::new(end.x - FILTER_CLEAR_W, iy, FILTER_CLEAR_W, size::INPUT_H),
             Part::Go if band_era => Rect::new(area.right() - GO_W, iy + (size::INPUT_H - ERA_FIELD_H) / 2.0 - 1.0, GO_W, ERA_FIELD_H + 2.0),
             Part::Go => Rect::default(),
-            Part::Filter => filter,
-            Part::FilterClear => Rect::new(filter.right() - SUBFOLDERS_W - FILTER_CLEAR_W, iy, FILTER_CLEAR_W, size::INPUT_H),
-            Part::Subfolders => Rect::new(filter.right() - SUBFOLDERS_W, iy, SUBFOLDERS_W, size::INPUT_H),
             Part::Sort => sort,
             Part::View => view,
-            Part::Settings => settings,
         }
     }
 
     /// Where the search bar's text box sits: between the magnifier and the × (and the switch).
     fn filter_edit_rect(&self) -> Rect {
         let f = self.rect_of(Part::Filter);
-        Rect::new(f.x + FILTER_ICON_W, f.y, (f.w - FILTER_ICON_W - FILTER_CLEAR_W - SUBFOLDERS_W).max(10.0), f.h)
+        Rect::new(f.x + FILTER_ICON_W, f.y, (f.w - FILTER_ICON_W - FILTER_CLEAR_W - BOX_END_W).max(10.0), f.h)
     }
 
     fn part_at(&self, p: Point, app: &AppState) -> Option<Part> {
+        let searching = self.searching(app);
         PARTS.into_iter().find(|&part| match part {
-            Part::Sort | Part::View | Part::Settings => box_contains_beside(self.rect_of(part), self.lean, beside(part), p),
+            Part::Path | Part::Search if searching => false,
+            Part::Filter | Part::FilterClear | Part::Subfolders if !searching => false,
             Part::FilterClear => !app.tab().filter.is_empty() && self.rect_of(part).contains(p),
+            Part::Sort | Part::View => box_contains_beside(self.rect_of(part), self.lean, beside(part), p),
             _ => self.rect_of(part).contains(p),
         })
-    }
-
-    /// The Subfolders switch: a little folder tree (a stem with two branches ending in folders),
-    /// red while it's on.
-    fn paint_subfolders(r: &mut Renderer, c: Point, color: Color) {
-        lucide::draw_at(r, lucide::FOLDER_TREE, c, 16.0, color);
     }
 
     fn enabled(&self, part: Part, app: &AppState) -> bool {
@@ -650,53 +648,29 @@ impl Toolbar {
         }
     }
 
-    /// SORT's, VIEW's or SETTINGS' icon (by its word), centred on `c`: for an older Windows' toolbar.
+    /// SORT's or VIEW's icon (by its word), about 13 DIPs across, centred on `c`: for an older
+    /// Windows' toolbar.
     pub(crate) fn word_glyph(r: &mut Renderer, word: &str, c: Point, ink: Color) {
-        let part = match word.to_ascii_lowercase().as_str() {
-            "sort" => Part::Sort,
-            "view" => Part::View,
-            _ => Part::Settings,
-        };
-        Self::word_icon(r, part, c, ink);
-    }
-
-    /// SORT's, VIEW's or SETTINGS' icon (lucide.rs), centred on `c`.
-    fn face_icon(r: &mut Renderer, part: Part, c: Point, ink: Color) {
-        let icon = match part {
-            Part::Sort => lucide::ARROW_UP_DOWN,
-            Part::View => lucide::LAYOUT_GRID,
-            _ => lucide::SETTINGS,
-        };
-        lucide::draw_at(r, icon, c, 16.0, ink);
-    }
-
-    /// The same for an older Windows' toolbar: SORT's arrows, VIEW's squares or SETTINGS' cog, about 13 DIPs across, centred on `c`.
-    fn word_icon(r: &mut Renderer, part: Part, c: Point, ink: Color) {
         let p = |x: f32, y: f32| Point::new(c.x + x, c.y + y);
-        match part {
-            Part::Sort => {
-                r.line(p(-3.0, 5.5), p(-3.0, -5.5), 1.3, ink);
-                r.polyline(&[p(-6.0, -2.5), p(-3.0, -5.5), p(0.0, -2.5)], 1.3, ink);
-                r.line(p(3.0, -5.5), p(3.0, 5.5), 1.3, ink);
-                r.polyline(&[p(0.0, 2.5), p(3.0, 5.5), p(6.0, 2.5)], 1.3, ink);
-            }
-            Part::View => {
-                for (x, y) in [(-5.5, -5.5), (0.5, -5.5), (-5.5, 0.5), (0.5, 0.5)] {
-                    r.fill_rect(Rect::new(c.x + x, c.y + y, 5.0, 5.0), ink);
-                }
-            }
-            _ => {
-                r.stroke_ellipse(c, 3.6, 3.6, 1.5, ink);
-                for k in 0..8 {
-                    let a = k as f32 * std::f32::consts::FRAC_PI_4;
-                    let (s, co) = a.sin_cos();
-                    r.line(p(co * 5.0, s * 5.0), p(co * 6.8, s * 6.8), 2.2, ink);
-                }
+        if word.eq_ignore_ascii_case("sort") {
+            r.line(p(-3.0, 5.5), p(-3.0, -5.5), 1.3, ink);
+            r.polyline(&[p(-6.0, -2.5), p(-3.0, -5.5), p(0.0, -2.5)], 1.3, ink);
+            r.line(p(3.0, -5.5), p(3.0, 5.5), 1.3, ink);
+            r.polyline(&[p(0.0, 2.5), p(3.0, 5.5), p(6.0, 2.5)], 1.3, ink);
+        } else {
+            for (x, y) in [(-5.5, -5.5), (0.5, -5.5), (-5.5, 0.5), (0.5, 0.5)] {
+                r.fill_rect(Rect::new(c.x + x, c.y + y, 5.0, 5.0), ink);
             }
         }
     }
 
-    /// SORT, VIEW or SETTINGS as a glossy capsule (`buttons: liquid`): the skin's `button` glass
+    /// SORT's or VIEW's icon (lucide.rs), centred on `c`.
+    fn face_icon(r: &mut Renderer, part: Part, c: Point, ink: Color) {
+        let icon = if part == Part::Sort { lucide::ARROW_UP_DOWN } else { lucide::LAYOUT_GRID };
+        lucide::draw_at(r, icon, c, 16.0, ink);
+    }
+
+    /// SORT or VIEW as a glossy capsule (`buttons: liquid`): the skin's `button` glass
     /// (`button-hover` under the mouse), its word in bold `button-text` with a dark shadow under it.
     fn paint_capsule(r: &mut Renderer, theme: &Theme, b: Rect, label: &str, hot: bool) {
         let capsule = b.inset(0.0, 2.0);
@@ -704,11 +678,6 @@ impl Toolbar {
         let style = TextStyle::new(theme.button_text).bold().size(size::FONT - 1.0).align(Align::Center);
         r.text(label, Rect::new(capsule.x, capsule.y + 1.0, capsule.w, capsule.h), &style.color(text_shadow(theme)));
         r.text(label, capsule, &style);
-    }
-
-    /// A magnifying glass: a ring and a handle going down to the right.
-    fn paint_magnifier(r: &mut Renderer, c: Point, color: Color) {
-        lucide::draw_at(r, lucide::SEARCH, c, 15.0, color);
     }
 
     // ------------------------------------------------------------ menus
@@ -771,37 +740,6 @@ impl Toolbar {
         Effect::Menu(Menu { tag: MENU_VIEW, at: Point::new(b.x, b.bottom() + 2.0), items, right_aligned: false })
     }
 
-    /// Right-click on SETTINGS (a click opens the Settings window).
-    fn settings_menu(&mut self) -> Effect {
-        let b = self.rect_of(Part::Settings);
-        Effect::Menu(Menu {
-            tag: MENU_SETTINGS,
-            // Opens leftwards from the button's right end, so it stays inside the window.
-            at: Point::new(b.right(), b.bottom() + 2.0),
-            right_aligned: true,
-            items: vec![
-                MenuItem::new(SET_WINDOW, "Settings\tCtrl+,"),
-                MenuItem::new(SET_SKINS, "Edit skins"),
-                MenuItem::new(SET_RULES, "Edit folder rules"),
-                MenuItem::new(SET_ABOUT, "About Glint"),
-                MenuItem::separator(),
-                MenuItem::new(SET_QUIT, "Exit Glint\tCtrl+Q"),
-            ],
-        })
-    }
-
-    fn settings_pick(&mut self, item: u32) -> Effect {
-        match item {
-            SET_WINDOW => Effect::Command(Command::OpenSettings(None)),
-            SET_SKINS => Effect::Command(Command::OpenSkinEditor),
-            SET_RULES => Effect::Command(Command::OpenSortEditor),
-            SET_ABOUT => Effect::Command(Command::OpenSetting(crate::settingswin::ABOUT, crate::settingswin::ABOUT_ROW.to_string())),
-            SET_QUIT => Effect::Command(Command::Quit),
-            _ => Effect::None,
-        }
-    }
-
-    /// The popup of the steps hidden behind "…", nearest first, under it.
     /// XP's list beside Back or Forward: the places you've been, the nearest first.
     fn history_menu(&self, forward: bool, app: &AppState) -> Effect {
         let t = app.tab();
@@ -811,6 +749,7 @@ impl Toolbar {
         Effect::Menu(Menu { tag: if forward { MENU_FORWARD } else { MENU_BACK }, at: Point::new(b.x, b.bottom() + 2.0), items, right_aligned: false })
     }
 
+    /// The popup of the steps hidden behind "…", nearest first, under it.
     fn hidden_menu(&mut self, at: Rect) -> Effect {
         let hidden = self.path.hidden_nearest_first();
         self.menu_paths = hidden.iter().map(|(_, p)| p.clone()).collect();
@@ -842,22 +781,78 @@ impl Toolbar {
     }
 }
 
-/// The shadow under white words and signs on liquid buttons: the glass's darkest colour, darker.
 impl Toolbar {
-    /// The toolbar of a skin with an older Windows (retrotool.rs): the era's band, its buttons
-    /// and pictures, the Address band or 7's breadcrumb box, and its word buttons.
     /// Over a wallpaper behind the whole window, Windows' text box (which is solid) only shows
     /// while typing; otherwise the box is see-through and its words are drawn here
-    /// (`paint_filter_words`). Shows or hides the box to match; true while it shows.
-    fn filter_typing(&mut self, theme: &Theme) -> bool {
-        let typing = !theme.wallpaper_behind() || self.filter_box.has_focus();
+    /// (`paint_filter_words`). Shows or hides the search's text box to match, and with the search
+    /// itself; true while it shows.
+    fn filter_typing(&mut self, theme: &Theme, app: &AppState) -> bool {
+        let typing = self.searching(app) && (!theme.wallpaper_behind() || self.filter_box.has_focus());
         if typing != self.filter_box.is_visible() {
             if typing { self.filter_box.show() } else { self.filter_box.hide() }
         }
         typing
     }
 
-    /// The filter's words (or its grey hint) where Windows' box would show them.
+    /// What's in the box while searching, on its own background: the magnifier, the words (unless
+    /// Windows' text box shows them, `typing`), × once there are some, and the Subfolders switch.
+    fn paint_search(&self, r: &mut Renderer, theme: &Theme, app: &AppState, typing: bool) {
+        if !typing {
+            self.paint_filter_words(r, theme, app);
+        }
+        let f = self.rect_of(Part::Filter);
+        let words = !app.tab().filter.is_empty();
+        self.paint_magnifier(r, theme, Point::new(f.x + FILTER_ICON_W / 2.0 + 1.0, f.y + f.h / 2.0), if words { theme.accent } else { theme.muted });
+        if words {
+            let ink = self.paint_box_button(r, theme, Part::FilterClear);
+            let x = self.rect_of(Part::FilterClear);
+            crate::kit::cross(r, Point::new(x.x + x.w / 2.0, x.y + x.h / 2.0), 3.5, 1.2, ink);
+        }
+        // The Subfolders switch: a little folder tree, in the accent colour while on, grey (and
+        // doing nothing but saying why) in This PC.
+        let ink = self.paint_box_button(r, theme, Part::Subfolders);
+        let ink = if app.tab().path.is_empty() {
+            theme.disabled
+        } else if app.subfolders {
+            theme.accent
+        } else {
+            ink
+        };
+        let sub = self.rect_of(Part::Subfolders);
+        lucide::draw_at(r, lucide::FOLDER_TREE, Point::new(sub.x + sub.w / 2.0, sub.y + sub.h / 2.0), 16.0, ink);
+    }
+
+    /// A small button inside the box: its face under the mouse (an older Windows' has none).
+    /// Returns the colour of its sign.
+    fn paint_box_button(&self, r: &mut Renderer, theme: &Theme, part: Part) -> Color {
+        if self.hover != Some(part) {
+            return theme.muted;
+        }
+        if !theme.era.old() {
+            let face = self.rect_of(part).center(22.0, 22.0);
+            pathbar::under_box(r, theme, face, 0.0, &theme.button_hover.into());
+            fill_box(r, theme, face, 0.0, theme.button_hover);
+        }
+        theme.text
+    }
+
+    /// The magnifier, centred on `c`: the skin's own older Windows' (coloured) or a line one.
+    fn paint_magnifier(&self, r: &mut Renderer, theme: &Theme, c: Point, ink: Color) {
+        if theme.era.old() {
+            retrotool::magnifier(r, theme, c, !self.shown_filter.is_empty());
+        } else {
+            lucide::draw_at(r, lucide::SEARCH, c, 15.0, ink);
+        }
+    }
+
+    /// The magnifier at the box's end, which starts a search.
+    fn paint_search_button(&self, r: &mut Renderer, theme: &Theme) {
+        let ink = self.paint_box_button(r, theme, Part::Search);
+        let b = self.rect_of(Part::Search);
+        self.paint_magnifier(r, theme, Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0), ink);
+    }
+
+    /// The search's words (or its grey hint) where Windows' box would show them.
     fn paint_filter_words(&self, r: &mut Renderer, theme: &Theme, app: &AppState) {
         let words = &app.tab().filter;
         let (text, color) = if words.is_empty() { (self.hint, theme.muted) } else { (words.as_str(), theme.text) };
@@ -866,6 +861,8 @@ impl Toolbar {
         r.text(text, Rect::new(at.x + 3.0, at.y, (at.w - 3.0).max(0.0), at.h), &TextStyle::new(color));
     }
 
+    /// The toolbar of a skin with an older Windows (retrotool.rs): the era's band, its buttons
+    /// and pictures, the Address band or 7's breadcrumb box, and its word buttons.
     fn paint_era(&mut self, r: &mut Renderer, theme: &Theme, app: &AppState, active: bool) {
         let era = theme.era;
         let seven = era == Era::Win7;
@@ -926,15 +923,19 @@ impl Toolbar {
             }
         }
 
-        // The address.
+        // The address, or the search in its place.
         let path = self.rect_of(Part::Path);
-        let path_hot = self.hover == Some(Part::Path);
+        let path_hot = matches!(self.hover, Some(Part::Path | Part::Search | Part::Filter));
+        let searching = self.searching(app);
+        let typing = self.filter_typing(theme, app);
         if seven {
             let refresh = self.rect_of(Part::Refresh);
             let both = Rect::new(path.x, path.y, refresh.right() - path.x, path.h).center(refresh.right() - path.x, ERA_FIELD_H);
-            retrotool::field(r, theme, both, path_hot || self.hover == Some(Part::Refresh) || self.path_box.is_visible());
+            retrotool::field(r, theme, both, path_hot || self.hover == Some(Part::Refresh) || self.path_box.is_visible() || typing);
             let inner = Rect::new(path.x, both.y, path.w, both.h);
-            retrotool::drop_arrow(r, theme, inner, false);
+            if !searching {
+                retrotool::drop_arrow(r, theme, inner, false);
+            }
             r.fill_rect(Rect::new(refresh.x, both.y + 1.0, 1.0, both.h - 2.0), Color::hex(0x8e9baa));
             let hot = self.hover == Some(Part::Refresh);
             let look = Look { enabled: true, hot, pressed: hot && self.pressed == Some(Part::Refresh), checked: false };
@@ -944,45 +945,28 @@ impl Toolbar {
             retrotool::address_label(r, theme, label);
             let field = path.center(path.w, ERA_FIELD_H);
             retrotool::field(r, theme, field, path_hot);
-            retrotool::drop_arrow(r, theme, field, false);
+            if !searching {
+                retrotool::drop_arrow(r, theme, field, false);
+            }
             let go = self.rect_of(Part::Go);
             let hot = self.hover == Some(Part::Go);
             retrotool::go_button(r, theme, go, Look { enabled: true, hot, pressed: hot && self.pressed == Some(Part::Go), checked: false });
         }
-        let mouse = self.mouse.filter(|_| path_hot);
-        self.path.paint(r, theme, app, self.path_box.is_visible(), mouse);
-
-        // The search bar: the era's box, its magnifier, and × while filtering.
-        let f = self.rect_of(Part::Filter);
-        retrotool::field(r, theme, f.center(f.w, ERA_FIELD_H), self.hover == Some(Part::Filter));
-        if !self.filter_typing(theme) {
-            self.paint_filter_words(r, theme, app);
-        }
-        let filtering = !app.tab().filter.is_empty();
-        retrotool::magnifier(r, theme, Point::new(f.x + FILTER_ICON_W / 2.0 + 1.0, f.y + f.h / 2.0), filtering);
-        if filtering {
-            let x = self.rect_of(Part::FilterClear);
-            let hot = self.hover == Some(Part::FilterClear);
-            crate::kit::cross(r, Point::new(x.x + x.w / 2.0, x.y + x.h / 2.0), 3.5, 1.2, if hot { theme.text } else { theme.muted });
-        }
-        let sub = self.rect_of(Part::Subfolders);
-        let color = if app.tab().path.is_empty() {
-            theme.disabled
-        } else if app.subfolders {
-            theme.accent
-        } else if self.hover == Some(Part::Subfolders) {
-            theme.text
+        if searching {
+            self.paint_search(r, theme, app, typing);
         } else {
-            theme.muted
-        };
-        Self::paint_subfolders(r, Point::new(sub.x + sub.w / 2.0, sub.y + sub.h / 2.0), color);
+            let mouse = self.mouse.filter(|_| self.hover == Some(Part::Path));
+            self.path.paint(r, theme, app, self.path_box.is_visible(), mouse);
+            self.paint_search_button(r, theme);
+        }
 
-        for (part, label, menu) in [(Part::Sort, "SORT", true), (Part::View, "VIEW", true), (Part::Settings, "SETTINGS", false)] {
-            retrotool::word_button(r, theme, self.rect_of(part), label, self.hover == Some(part), menu, self.era_show);
+        for (part, label) in [(Part::Sort, "SORT"), (Part::View, "VIEW")] {
+            retrotool::word_button(r, theme, self.rect_of(part), label, self.hover == Some(part), self.era_show);
         }
     }
 }
 
+/// The shadow under white words and signs on liquid buttons: the glass's darkest colour, darker.
 fn text_shadow(theme: &Theme) -> Color {
     theme.chip_paint.last().darker(0.5).with_alpha(0.8)
 }
@@ -999,9 +983,8 @@ impl Component for Toolbar {
         self.era_show = if modern { None } else { parts.get(P::ToolButtons).map(|_| parts.tool_buttons()) };
         self.buttons = if modern { parts.tool_buttons() } else { self.era_show.unwrap_or(ToolButtons::Words) };
         self.caps = parts.on(P::ButtonCaps) || !modern;
-        self.filter_fixed = parts.filter_w();
         let path = self.rect_of(Part::Path);
-        self.path.set_rect(path);
+        self.path.set_rect(path, BOX_END_W);
         self.path.set_style(match self.era {
             Era::None => Crumbs::Modern,
             Era::Win7 => Crumbs::Seven,
@@ -1010,12 +993,12 @@ impl Component for Toolbar {
         if self.era.old() {
             // Typing goes after the place's icon, short of the drop arrow.
             let (lead, trail) = if self.era == Era::Win7 { (24.0, 20.0) } else { (22.0, 20.0) };
-            self.path_box.place(Rect::new(path.x + lead, path.y, (path.w - lead - trail).max(10.0), path.h), 0.0, ctx.scale);
+            self.path_box.place(Rect::new(path.x + lead, path.y, (path.w - lead - trail - BOX_END_W).max(10.0), path.h), 0.0, ctx.scale);
         } else {
-            self.path_box.place(path, 9.0, ctx.scale);
+            self.path_box.place(Rect::new(path.x, path.y, (path.w - BOX_END_W).max(10.0), path.h), 9.0, ctx.scale);
         }
         self.filter_box.place(self.filter_edit_rect(), 0.0, ctx.scale);
-        // (Shown or hidden as it's painted: see-through over a wallpaper while not typing.)
+        // (Shown or hidden as it's painted: only while searching.)
         if !self.filter_box.is_visible() && self.filter_box.has_focus() {
             self.filter_box.show();
         }
@@ -1076,72 +1059,48 @@ impl Component for Toolbar {
             }
         }
 
-        let mouse = self.mouse.filter(|_| self.hover == Some(Part::Path));
-        self.path.paint(r, theme, app, self.path_box.is_visible(), mouse);
-
-        // The search bar: magnifier, the text box (a child window drawn by Windows), and × while filtering.
-        let f = self.rect_of(Part::Filter);
-        let typing = self.filter_typing(theme);
-        fill_field(r, theme, f, typing);
-        if !typing {
-            self.paint_filter_words(r, theme, app);
-        }
-        let filtering = !app.tab().filter.is_empty();
-        let mag = Point::new(f.x + FILTER_ICON_W / 2.0 + 1.0, f.y + f.h / 2.0);
-        Self::paint_magnifier(r, mag, if filtering { theme.accent } else { theme.muted });
-        if filtering {
-            let x = self.rect_of(Part::FilterClear);
-            let hot = self.hover == Some(Part::FilterClear);
-            if hot {
-                pathbar::under_box(r, theme, x.center(20.0, 20.0), 0.0, &theme.button_hover.into());
-                fill_box(r, theme, x.center(20.0, 20.0), 0.0, theme.button_hover);
-            }
-            crate::kit::cross(r, Point::new(x.x + x.w / 2.0, x.y + x.h / 2.0), 3.5, 1.2, if hot { theme.text } else { theme.muted });
-        }
-        // The Subfolders switch: red while on, grey (and doing nothing but saying why) in This PC.
-        let sub = self.rect_of(Part::Subfolders);
-        let hot = self.hover == Some(Part::Subfolders);
-        if hot {
-            pathbar::under_box(r, theme, sub.center(20.0, 20.0), 0.0, &theme.button_hover.into());
-            fill_box(r, theme, sub.center(20.0, 20.0), 0.0, theme.button_hover);
-        }
-        let color = if app.tab().path.is_empty() {
-            theme.disabled
-        } else if app.subfolders {
-            theme.accent
-        } else if hot {
-            theme.text
+        // The box: the path, or the search in its place (its words in a text box drawn by Windows).
+        let field = self.rect_of(Part::Path);
+        let typing = self.filter_typing(theme, app);
+        if self.searching(app) {
+            fill_field(r, theme, field, typing);
+            self.paint_search(r, theme, app, typing);
         } else {
-            theme.muted
-        };
-        Self::paint_subfolders(r, Point::new(sub.x + sub.w / 2.0, sub.y + sub.h / 2.0), color);
+            let mouse = self.mouse.filter(|_| self.hover == Some(Part::Path));
+            self.path.paint(r, theme, app, self.path_box.is_visible(), mouse);
+            self.paint_search_button(r, theme);
+        }
+        if (self.path_box.is_visible() || self.filter_box.has_focus()) && !theme.bevels {
+            // Being typed in: a line round it in the accent colour.
+            r.stroke_round_rect(field.inset(0.75, 0.75), (theme.box_corner(field.h) - 0.75).max(0.0), 1.5, theme.accent);
+        }
 
-        // SORT, VIEW and SETTINGS: word buttons in the skin's shape, or glossy capsules.
-        for (part, caps, word) in [(Part::Sort, "SORT", "Sort"), (Part::View, "VIEW", "View"), (Part::Settings, "SETTINGS", "Settings")] {
+        // SORT and VIEW: flat like the arrows, lit under the mouse, or glossy capsules.
+        for (part, caps, word) in [(Part::Sort, "SORT", "Sort"), (Part::View, "VIEW", "View")] {
             let label = if self.caps { caps } else { word };
             let b = self.rect_of(part);
             let hot = self.hover == Some(part);
             // (Their menus open as the button goes down, so there is no "pressed" look to show.)
             if liquid {
                 Self::paint_capsule(r, theme, b, label, hot);
-            } else {
-                if theme.bevels || crate::kit::old_windows(theme) {
-                    let look = crate::kit::Look { hover: hot, enabled: true, ..crate::kit::Look::default() };
-                    crate::kit::push_button(r, theme, b.inset(1.0, 1.0), label, look, false);
-                    continue;
-                }
-                let paint = &if hot { theme.chip_hover_paint } else { theme.through(&theme.chip_paint) };
-                if hot {
-                    pathbar::under_box_beside(r, theme, b, self.lean, beside(part), paint);
-                }
-                if self.lean > 0.0 {
-                    fill_box_paint_beside(r, theme, b, self.lean, beside(part), paint);
-                } else {
-                    r.fill_paint(b, theme.button_corner(b.h), paint);
-                }
-                let middle = pathbar::face(b, self.lean, beside(part));
-                self.paint_face(r, middle, part, label, &TextStyle::new(theme.button_text).semibold().align(Align::Center));
+                continue;
             }
+            if theme.bevels || crate::kit::old_windows(theme) {
+                let look = crate::kit::Look { hover: hot, enabled: true, ..crate::kit::Look::default() };
+                crate::kit::push_button(r, theme, b.inset(1.0, 1.0), label, look, false);
+                continue;
+            }
+            if hot {
+                let paint = theme.button_hover.into();
+                pathbar::under_box_beside(r, theme, b, self.lean, beside(part), &paint);
+                if self.lean > 0.0 {
+                    fill_box_paint_beside(r, theme, b, self.lean, beside(part), &paint);
+                } else {
+                    r.fill_paint(b, theme.button_corner(b.h), &paint);
+                }
+            }
+            let ink = if hot { theme.text } else { theme.muted };
+            self.paint_face(r, pathbar::face(b, self.lean, beside(part)), part, label, &TextStyle::new(ink).semibold().align(Align::Center));
         }
     }
 
@@ -1194,10 +1153,6 @@ impl Component for Toolbar {
             if part == Some(Part::Path) && !self.path_box.is_visible() {
                 self.pressed = Some(Part::Path);
             }
-            // SETTINGS: right-click for the quick choices (a click opens the Settings window).
-            if part == Some(Part::Settings) {
-                self.pressed = Some(Part::Settings);
-            }
             return Effect::None;
         }
         if e.button == MouseButton::Middle {
@@ -1220,7 +1175,7 @@ impl Component for Toolbar {
                 PathHit::Empty => self.begin_path_edit(ctx, app),
                 PathHit::Nothing => Effect::None,
             },
-            Some(Part::Filter) => self.focus_filter(ctx, app),
+            Some(Part::Filter | Part::Search) => self.focus_filter(ctx, app),
             Some(Part::Sort) => self.sort_menu(app),
             Some(Part::View) => self.view_menu(app),
             Some(p @ (Part::BackMenu | Part::ForwardMenu)) if self.enabled(p, app) => self.history_menu(p == Part::ForwardMenu, app),
@@ -1254,9 +1209,6 @@ impl Component for Toolbar {
         if e.button == MouseButton::Right {
             if pressed == Some(Part::Path) && self.part_at(e.pos, app) == Some(Part::Path) {
                 return self.path_menu(e.pos, app);
-            }
-            if pressed == Some(Part::Settings) && self.part_at(e.pos, app) == Some(Part::Settings) {
-                return self.settings_menu();
             }
             return Effect::None;
         }
@@ -1292,11 +1244,9 @@ impl Component for Toolbar {
             Some(Part::Forward) => Effect::Command(Command::Forward),
             Some(Part::Up) => Effect::Command(Command::Up),
             Some(Part::Refresh) => Effect::Command(Command::Refresh),
-            Some(Part::Settings) => Effect::Command(Command::OpenSettings(None)),
             Some(Part::Sidebar) => Effect::Command(Command::ToggleSidebar),
             Some(Part::FilterClear) => {
-                self.filter_box.set_text("");
-                self.shown_filter.clear();
+                self.end_search();
                 Effect::Command(Command::SetFilter(String::new()))
             }
             Some(Part::Subfolders) => Effect::Command(Command::ToggleSubfolders),
@@ -1328,12 +1278,13 @@ impl Component for Toolbar {
         if ev.id == self.filter_box.id() {
             return match ev.kind {
                 TextEventKind::Changed => {
+                    // (Emptied while typing, it stays the search bar.)
+                    self.search_open = true;
                     self.shown_filter = self.filter_box.text();
                     Effect::Command(Command::SetFilter(self.shown_filter.clone()))
                 }
                 TextEventKind::Escape => {
-                    self.filter_box.set_text("");
-                    self.shown_filter.clear();
+                    self.end_search();
                     self.filter_box.give_focus_back();
                     Effect::Command(Command::SetFilter(String::new()))
                 }
@@ -1346,6 +1297,7 @@ impl Component for Toolbar {
                         t.reveal_focus = true;
                     }
                     let open = ev.kind == TextEventKind::Enter && !t.selected_entries().is_empty() && !t.waiting_long();
+                    self.search_open = false;
                     self.filter_box.give_focus_back();
                     if open {
                         Effect::Command(Command::OpenSelected)
@@ -1353,8 +1305,13 @@ impl Component for Toolbar {
                         Effect::Redraw
                     }
                 }
-                // (A redraw: see-through over a wallpaper, the box hides again.)
-                TextEventKind::LostFocus | TextEventKind::Tab => Effect::Redraw,
+                // Left empty, it's the path again. (The message was posted: the box may have the
+                // focus back by now.)
+                TextEventKind::LostFocus => {
+                    self.search_open &= self.filter_box.has_focus();
+                    Effect::Redraw
+                }
+                TextEventKind::Tab => Effect::Redraw,
             };
         }
         Effect::None
@@ -1376,7 +1333,6 @@ impl Component for Toolbar {
                 use crate::list::groups::GroupBy;
                 Effect::Command(Command::SetGroup([GroupBy::None, GroupBy::Date, GroupBy::Type][item as usize - 12]))
             }
-            (MENU_SETTINGS, _) => self.settings_pick(item),
             (MENU_VIEW, VIEW_RULES) => Effect::Command(Command::OpenSortEditor),
             (MENU_VIEW, VIEW_CUSTOM) => Effect::Command(Command::SetCustomViews(!app.settings.custom_views)),
             (MENU_VIEW, VIEW_SIDEBAR) => Effect::Command(Command::ToggleSidebar),
@@ -1432,6 +1388,13 @@ impl Component for Toolbar {
             self.shown_filter = tab.filter.clone();
             self.shown_tab = tab.id;
             self.filter_box.set_text(&self.shown_filter);
+        }
+        // Gone to another folder (or tab) with nothing searched for: the box shows where you are.
+        if self.search_open && tab.filter.is_empty() && tab.path != self.shown_path {
+            self.search_open = false;
+            if self.filter_box.has_focus() {
+                self.filter_box.give_focus_back();
+            }
         }
         // The grey hint says what the filter does: filter this folder, search below it too, or
         // search Home.
@@ -1572,5 +1535,42 @@ mod tests {
         // An emptied box still goes (the window says what's wrong), never just reloads.
         assert!(matches!(go_command(Some(String::new())), Command::Navigate(p) if p.is_empty()));
         assert!(matches!(go_command(None), Command::Refresh));
+    }
+
+    /// One box for the path and the search, in every Windows look: the path hides while searching, and
+    /// the box's end always does something.
+    #[test]
+    fn the_path_and_the_search_share_one_box() {
+        // (No window: its text boxes aren't made, only where things are is asked.)
+        let mut bar = Toolbar::new(HWND::default());
+        let mut app = AppState::for_tests(crate::settings::Settings::default());
+        for era in [Era::None, Era::Win98, Era::Win2000, Era::Xp, Era::Win7] {
+            for w in [700.0, 1180.0, 2400.0] {
+                bar.era = era;
+                bar.rect = Rect::new(0.0, 40.0, w, 44.0);
+                bar.search_open = false;
+                let b = bar.rect_of(Part::Path);
+                assert_eq!(b, bar.rect_of(Part::Filter), "{era:?} {w}");
+                let mid = b.y + b.h / 2.0;
+                let end = bar.rect_of(Part::Search);
+                assert!(end.x > b.x + b.w / 2.0 && end.right() <= b.right() + 0.01, "{era:?} {w}: the magnifier is inside the box");
+                assert_eq!(bar.part_at(Point::new(end.x + end.w / 2.0, mid), &app), Some(Part::Search), "{era:?} {w}");
+                assert_eq!(bar.part_at(Point::new(b.x + 40.0, mid), &app), Some(Part::Path), "{era:?} {w}");
+                // The toolbar's right end is Sort, then View; nothing after it.
+                assert!(b.right() < bar.rect_of(Part::Sort).x + bar.lean && bar.rect_of(Part::View).right() <= w, "{era:?} {w}");
+                // Searching: the same box is the search bar.
+                bar.search_open = true;
+                assert_eq!(bar.part_at(Point::new(b.x + 40.0, mid), &app), Some(Part::Filter), "{era:?} {w}");
+                assert_eq!(bar.part_at(Point::new(b.right() - 10.0, mid), &app), Some(Part::Subfolders), "{era:?} {w}");
+                let typing = bar.filter_edit_rect();
+                assert!(typing.x > b.x && typing.right() <= bar.rect_of(Part::FilterClear).x + 0.01, "{era:?} {w}");
+                bar.search_open = false;
+            }
+        }
+        // A search kept in the tab shows without being opened again.
+        app.tab_mut().filter = "cat".into();
+        assert!(bar.searching(&app));
+        let clear = bar.rect_of(Part::FilterClear);
+        assert_eq!(bar.part_at(Point::new(clear.x + 3.0, clear.y + 5.0), &app), Some(Part::FilterClear));
     }
 }

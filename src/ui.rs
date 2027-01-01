@@ -304,6 +304,8 @@ pub enum Command {
     /// (cut, Ctrl+X) - pasting works in File Explorer too. See app/files.rs.
     CopyFiles,
     CutFiles,
+    /// Windows' Share window for the selected files (File buttons).
+    Share,
     /// Paste files copied or cut (in Glint or File Explorer) into the folder the tab is in (Ctrl+V).
     Paste,
     /// Paste them into this folder instead (right-click on a folder > Paste into folder).
@@ -381,6 +383,8 @@ pub enum Command {
     /// Show or hide the status bar (the Settings window's "Show the status bar"). Handled by the
     /// window.
     ShowStatusBar(bool),
+    /// The row of file buttons came or went (Settings > Appearance, "File buttons").
+    FileButtons,
     /// Show the tab on screen this way (the VIEW button, Ctrl+Shift+1 to 6, right-click > View).
     SetView(ViewMode),
     /// The icon views' picture size between the steps, in DIPs (Ctrl+wheel, VIEW's Size).
@@ -393,7 +397,7 @@ pub enum Command {
     ToggleTheme,
     /// Light, dark, or following Windows' app mode. Handled by the window.
     SetTheme(ThemeMode),
-    /// Open the Settings window (Ctrl+, and SETTINGS), or bring it to the front - at this page
+    /// Open the Settings window (Ctrl+, and Settings in the sidebar), or bring it to the front - at this page
     /// (settingswin::ABOUT for "About Glint"). Handled by the window.
     OpenSettings(Option<usize>),
     /// Open Settings at this page with the keyboard on the row with this title (found with the

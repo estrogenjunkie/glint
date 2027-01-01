@@ -65,9 +65,11 @@ pub enum P {
     ToolButtons,
     PathSep,
     PathCurrent,
+    /// (Older skins have it: the search bar was a box of its own.)
     FilterW,
     SidebarIcon,
     SidebarIndent,
+    SidebarMargin,
     SidebarIcons,
     SidebarHeadings,
     DriveBarH,
@@ -131,6 +133,7 @@ pub const ALL: [P; COUNT] = [
     P::FilterW,
     P::SidebarIcon,
     P::SidebarIndent,
+    P::SidebarMargin,
     P::SidebarIcons,
     P::SidebarHeadings,
     P::DriveBarH,
@@ -191,7 +194,7 @@ pub const SPECS: [Spec; COUNT] = [
     flag("selection-lines", "a coloured line beside selected rows (file list, sidebar, menus, lists): true or false (false if not set)", false),
     words("hover-look", "how the row under the mouse looks: fill, outline or none", &[("fill", "Filled"), ("outline", "Outline"), ("none", "Nothing")]),
     flag("selection-bold", "a selected row's name in bold: true or false", false),
-    auto("button-radius", "the corners of SORT, VIEW and SETTINGS, 0 to 16 (the shape's if not set)", 0.0, 16.0, CORNER_OFFER),
+    auto("button-radius", "the corners of SORT and VIEW, 0 to 16 (the shape's if not set)", 0.0, 16.0, CORNER_OFFER),
     auto("box-radius", "the corners of the path box and the search bar, 0 to 16 (the shape's if not set)", 0.0, 16.0, CORNER_OFFER),
     auto("row-radius", "the corners of selected rows and the row under the mouse, 0 to 16 (the shape's if not set)", 0.0, 16.0, CORNER_OFFER),
     auto("panel-radius", "the corners of the sidebar, the file list and the details panel, 0 to 16 (the shape's if not set)", 0.0, 16.0, CORNER_OFFER),
@@ -205,14 +208,15 @@ pub const SPECS: [Spec; COUNT] = [
     num("sidebar-text-size", "the sidebar's text, bigger or smaller than the rest, -2 to 4", -2.0, 4.0, 0.0, TEXT_OFFER),
     num("list-text-size", "the file list's text, bigger or smaller than the rest, -2 to 4", -2.0, 4.0, 0.0, TEXT_OFFER),
     words("column-titles-weight", "how heavy the column titles are: regular, semibold or bold", &[("regular", "Regular"), ("semibold", "Semi-bold"), ("bold", "Bold")]),
-    flag("button-capitals", "SORT, VIEW and SETTINGS in capitals: true or false", true),
+    flag("button-capitals", "SORT and VIEW in capitals: true or false", true),
     // (Icons unless a skin says otherwise: calmer, and each says what it is under the mouse.)
-    Spec { kind: Kind::Words { words: &[("words", "Words"), ("icons", "Icons"), ("both", "Icons and words")], standard: 1 }, ..words("toolbar-buttons", "SORT, VIEW and SETTINGS show: words, icons or both (icons if not set)", &[]) },
+    Spec { kind: Kind::Words { words: &[("words", "Words"), ("icons", "Icons"), ("both", "Icons and words")], standard: 1 }, ..words("toolbar-buttons", "SORT and VIEW show: words, icons or both (icons if not set)", &[]) },
     words("path-separator", "the sign between the path's folders: chevron, slash or backslash", &[("chevron", "\u{203a}"), ("slash", "/"), ("backslash", "\\")]),
     words("path-current", "how the path's last folder stands out: box, bold or plain", &[("box", "In a box"), ("bold", "Bold"), ("plain", "Plain")]),
-    words("filter-width", "how wide the search bar is: auto (by the window), narrow, normal or wide", &[("auto", "Automatic"), ("narrow", "Narrow"), ("normal", "Normal"), ("wide", "Wide")]),
+    words("filter-width", "does nothing any more: the search bar is the path box, as wide as that", &[("auto", "Automatic"), ("narrow", "Narrow"), ("normal", "Normal"), ("wide", "Wide")]),
     num("sidebar-icon-size", "the sidebar's icons, 12 to 32", 12.0, 32.0, 16.0, ICON_OFFER),
     num("sidebar-indent", "the space before the sidebar's icons, 4 to 40", 4.0, 40.0, 16.0, &[4.0, 8.0, 10.0, 12.0, 16.0, 20.0, 24.0, 28.0]),
+    num("sidebar-margin", "the space between the window's edge and the sidebar's rows, 0 to 16", 0.0, 16.0, 0.0, &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0]),
     words("sidebar-icons", "the sidebar's icons: simple (one-colour lines) or windows (Windows' own); a skin with older icons keeps those", &[("simple", "Simple"), ("windows", "Windows\u{2019} own")]),
     words("sidebar-headings", "the sidebar's headings (Quick access, This PC): shown, capitals or hidden", &[("shown", "Shown"), ("capitals", "CAPITALS"), ("hidden", "Hidden")]),
     num("drive-bar-height", "how thick the drives' usage bars are, 1 to 10", 1.0, 10.0, 3.0, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0]),
@@ -467,10 +471,6 @@ impl Parts {
     pub fn path_current(&self) -> PathCurrent {
         [PathCurrent::Box, PathCurrent::Bold, PathCurrent::Plain][self.word(P::PathCurrent).min(2)]
     }
-    /// The search bar's width, or None to go by the window's width.
-    pub fn filter_w(&self) -> Option<f32> {
-        [None, Some(130.0), Some(180.0), Some(260.0)][self.word(P::FilterW).min(3)]
-    }
     pub fn sidebar_headings(&self) -> Headings {
         [Headings::Shown, Headings::Capitals, Headings::Hidden][self.word(P::SidebarHeadings).min(2)]
     }
@@ -609,7 +609,6 @@ mod tests {
         assert!(!p.on(P::SelectBold));
         assert!(!p.on(P::SelectLines), "no selection lines unless a skin turns them on");
         assert_eq!(p.num(P::MenuRowH), 22.0);
-        assert_eq!(p.filter_w(), None);
         assert_eq!(p.path_sep(), None);
         // Keys are unique, and each standard is in range and among what's offered.
         for (i, s) in SPECS.iter().enumerate() {

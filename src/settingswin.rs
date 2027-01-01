@@ -1,4 +1,4 @@
-//! Settings (Ctrl+, or the SETTINGS button): a tab of the main window, or a small window of its own,
+//! Settings (Ctrl+, or Settings at the sidebar's bottom): a tab of the main window, or a small window of its own,
 //! drawn by Glint like everything else. Its pages (`pages::PAGES`) are a list down the left or tabs
 //! along the top, with a search box above them and a line at the bottom (Report an issue, RESET THIS
 //! PAGE). A change applies at once and is saved like any other choice.
@@ -1512,7 +1512,7 @@ impl SettingsWindow {
         self.invalidate();
     }
 
-    /// Opened again (Ctrl+, or SETTINGS while it's open), maybe for a particular page. (A tab comes to
+    /// Opened again (Ctrl+, or the sidebar's Settings while it's open), maybe for a particular page. (A tab comes to
     /// the front in the main window: `window::open_settings`.)
     pub fn reopen(&mut self, page: Option<usize>) -> Vec<Ask> {
         if let Some(p) = page {

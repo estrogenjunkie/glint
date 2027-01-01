@@ -3139,10 +3139,10 @@ fn a_cancel_stops_every_thread_and_leaves_no_half() {
         let id = crate::fileops::copyqueue::shown().into_iter().find(|t| t.label == label).expect("listed").id;
         let out = t.dir(&format!("out {ext}"));
         let watch = out.clone();
-        // CANCEL once some files are there.
+        // CANCEL once some files are there: more than the 8 being written, so at least one is whole.
         let canceller = std::thread::spawn(move || {
             let start = Instant::now();
-            while files_in(&watch) < 5 && start.elapsed() < Duration::from_secs(20) {
+            while files_in(&watch) < 9 && start.elapsed() < Duration::from_secs(20) {
                 std::thread::sleep(Duration::from_millis(1));
             }
             crate::fileops::copyqueue::cancel(id);

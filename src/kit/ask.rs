@@ -42,7 +42,7 @@ const TITLE_SIZE: f32 = 14.0;
 const TITLE_LINE: f32 = 22.0;
 const TEXT_LINE: f32 = 19.0;
 const BUTTON_H: f32 = 30.0;
-/// The buttons lean like SORT and SETTINGS (this much in AMD Radeon; as the skin says, `lean`).
+/// The buttons lean like SORT and VIEW (this much in AMD Radeon; as the skin says, `lean`).
 const LEAN: f32 = 8.0;
 const BUTTON_GAP: f32 = 6.0;
 

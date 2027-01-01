@@ -299,6 +299,7 @@ dependencies = [
  "serde_json",
  "sevenz-rust2",
  "windows",
+ "windows-collections",
  "windows-core",
  "windows-numerics",
  "zip",

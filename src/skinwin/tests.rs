@@ -48,12 +48,13 @@ fn every_skin_colour_is_offered_once() {
     for i in 0..COLOURS.len() {
         assert_eq!(cards.iter().flat_map(|(_, r)| r).filter(|(c, ..)| *c == Ctl::Colour(i)).count(), 1, "{}", COLOURS[i].0);
     }
-    for p in crate::skin::parts::ALL {
+    // (filter-width does nothing any more: it has no row.)
+    for p in crate::skin::parts::ALL.into_iter().filter(|p| *p != crate::skin::parts::P::FilterW) {
         assert_eq!(cards.iter().flat_map(|(_, r)| r).filter(|(c, ..)| *c == Ctl::Part(p)).count(), 1, "{p:?}");
     }
     let rows: Vec<Ctl> = cards.iter().flat_map(|(_, r)| r.iter().map(|(c, ..)| *c)).collect();
     assert!(rows.iter().enumerate().all(|(n, c)| !rows[..n].contains(c)), "no row twice");
-    assert_eq!(rows.len(), 178, "100 settings and 78 colours");
+    assert_eq!(rows.len(), 179, "100 settings and 79 colours");
     // Each shows what the skin says, read back from its own line.
     let text: String = COLOURS.iter().enumerate().map(|(i, (k, _))| format!("{k}: #{:02x}0203\n", i + 1)).collect();
     for (i, c) in shown_colours(&text).iter().enumerate() {

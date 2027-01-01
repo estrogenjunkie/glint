@@ -50,7 +50,7 @@ use crate::icons::{IconId, Icons};
 use crate::preview::thumbs::Picture;
 use std::sync::{Arc, Weak};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1BitmapBrush, ID2D1DeviceContext, D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_EXTEND_MODE_WRAP, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+    ID2D1BitmapBrush, ID2D1DeviceContext, D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_EXTEND_MODE_WRAP, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
 };
 // A wallpaper's fade at the list's edges (`wallpaper`).
 use windows::Win32::Graphics::Direct2D::{ID2D1Brush, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS};
@@ -1436,7 +1436,7 @@ impl Renderer {
         self.gloss_ellipse(shine, 0.85);
     }
 
-    /// A glossy pill filling `r` (the liquid SORT, VIEW and SETTINGS): the paint laid out like lit
+    /// A glossy pill filling `r` (the liquid SORT and VIEW): the paint laid out like lit
     /// glass (light at the top, darkest across the middle, a glow of light at the bottom), a white
     /// shine over the top ~40 %, a thin darker edge and a slight shadow under it.
     pub fn liquid_capsule(&mut self, r: Rect, paint: &Paint) {
@@ -1776,6 +1776,42 @@ impl Renderer {
                     t.rt.DrawBitmap(bmp, Some(&rect), opacity, mode, src_ptr)
                 }
             }
+        }
+        true
+    }
+
+    /// Draws a whole picture into `dest` with corners as round as `radius` (0: as `picture`).
+    /// Returns false when it couldn't be drawn (as `picture`).
+    pub fn picture_round(&mut self, pic: &Arc<Picture>, dest: Rect, radius: f32) -> bool {
+        if radius <= 0.0 {
+            return self.picture(pic, dest, None, 1.0, true);
+        }
+        if !self.in_frame || dest.is_empty() {
+            return false;
+        }
+        let rect = self.snapped(dest);
+        let Some(t) = self.target.as_mut() else { return false };
+        let Some(bmp) = picture_bitmap(t, pic) else { return false };
+        // The picture as a brush filling the round box: smooth edges, and no layer for each picture.
+        let m = windows_numerics::Matrix3x2 { M11: (rect.right - rect.left) / pic.width() as f32, M12: 0.0, M21: 0.0, M22: (rect.bottom - rect.top) / pic.height() as f32, M31: rect.left, M32: rect.top };
+        let round = D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius };
+        let brush = match &t.pictures.dc {
+            Some(dc) => {
+                let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+                // SAFETY: a brush of a bitmap of this target; the properties live across the call.
+                unsafe { dc.CreateBitmapBrush(&bmp, Some(&props), None) }.and_then(|b| b.cast::<ID2D1Brush>())
+            }
+            None => {
+                let props = D2D1_BITMAP_BRUSH_PROPERTIES { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR };
+                // SAFETY: as above.
+                unsafe { t.rt.CreateBitmapBrush(&bmp, Some(&props), None) }.and_then(|b| b.cast::<ID2D1Brush>())
+            }
+        };
+        let Ok(brush) = brush else { return self.picture(pic, dest, None, 1.0, true) };
+        // SAFETY: the brush belongs to this target; `m` and `round` live across the calls.
+        unsafe {
+            brush.SetTransform(&m);
+            t.rt.FillRoundedRectangle(&round, &brush);
         }
         true
     }

@@ -694,7 +694,7 @@ pub struct AppState {
     pub active: usize,
     pub dark: bool,
     pub theme: Theme,
-    /// The choices from settings.json and the SETTINGS menu (Show hidden files, New tabs open,
+    /// The choices from settings.json and the Settings window (Show hidden files, New tabs open,
     /// Ask before deleting...). Change them here: the window notices and saves them a moment later
     /// (see `snapshot` and window.rs). Its remembered state (tabs, window position) is only
     /// up to date in `snapshot`.
@@ -1226,7 +1226,7 @@ impl AppState {
         }
     }
 
-    /// Turns the error log on or off (SETTINGS > Error log).
+    /// Turns the error log on or off (Settings > Error log).
     pub fn set_error_log(&mut self, on: bool) {
         self.settings.error_log = on;
         log::set_error_log(on);
@@ -1397,6 +1397,7 @@ impl AppState {
             Command::NewTabBehind(p) => self.open_tab_behind(folder::normalize(&p)),
             Command::OpenWith => self.open_with(),
             Command::Properties => self.properties(),
+            Command::Share => self.share(),
             Command::OpenTerminal(dir) => self.open_terminal(dir),
             Command::SortBy(key) => {
                 // While the custom sort order decides, no column is the sorted one (its title has no
@@ -2598,6 +2599,15 @@ impl AppState {
         }
         if !shellmenu::properties(self.owner().hwnd(), paths) {
             self.say("Failed to show the properties. Try again.");
+        }
+    }
+
+    /// Windows' Share window for the selected files (folders can't be shared).
+    fn share(&mut self) {
+        let t = self.tab();
+        let files: Vec<String> = t.selected_entries().iter().map(|&i| &t.folder.entries[i]).filter(|e| e.kind == folder::EntryKind::File).map(|e| e.path_in(&t.folder.path)).collect();
+        if !files.is_empty() && !fileops::share::show(self.owner().hwnd(), files) {
+            self.say("Failed to open Windows' Share.");
         }
     }
 

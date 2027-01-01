@@ -22,6 +22,8 @@ serde_json = "1.0.145"
 # Needed by name for `#[implement]` (fileops.rs: the copy engine's progress reports). Already part of
 # the `windows` crate, so nothing new is downloaded or built.
 windows-core = "=0.62.2"
+# The list of files handed to Windows' Share window (share.rs). Already part of the `windows` crate too.
+windows-collections = "=0.3.2"
 # .zip files (archive.rs): browsing and unpacking every packing method the crate knows (Deflate,
 # Deflate64, BZip2, LZMA, XZ, Zstandard, PPMd, and the old Shrink, Reduce and Implode), and making them
 # (Compress to zip, with Deflate). "aes-crypto": zips with a password (ZipCrypto and AES-128/192/256
@@ -46,6 +48,10 @@ regex-lite = "=0.1.9"
 [dependencies.windows]
 version = "=0.62.2"
 features = [
+    # Windows' Share window (share.rs).
+    "ApplicationModel_DataTransfer",
+    "Foundation_Collections",
+    "Storage_Streams",
     # Ejecting external hard disks (eject.rs).
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Foundation",

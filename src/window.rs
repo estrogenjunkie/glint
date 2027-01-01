@@ -84,6 +84,7 @@ use crate::life::{self, Request, WM_APP_LIFE};
 use windows::Win32::UI::WindowsAndMessaging::{SC_CLOSE, SW_HIDE, WM_CLOSE};
 use crate::theme::size;
 use crate::titlebar::TitleBar;
+use crate::list::filebuttons::{self, FileButtons};
 use crate::toolbar::{self, Toolbar};
 use crate::ui::{Command, Component, Ctx, CursorKind, Effect, Hit, Menu, Mods, MouseButton, MouseEvent, Point, Rect};
 // Drag and drop (dragdrop.rs, and the window's side in window/drag.rs).
@@ -182,6 +183,8 @@ enum Part {
     Title,
     Toolbar,
     Sidebar,
+    /// The row of file buttons over the list, when it's on (filebuttons.rs).
+    Files,
     List,
     /// Split view's other half (`list2`).
     List2,
@@ -229,6 +232,7 @@ pub struct Window {
     renderer: Renderer,
     titlebar: TitleBar,
     toolbar: Toolbar,
+    files: FileButtons,
     sidebar: Sidebar,
     list: ListView,
     /// Split view's other half (see `follow_split`).
@@ -416,6 +420,7 @@ pub fn create(app: AppState, options: Options) -> Result<HWND> {
             renderer,
             titlebar: TitleBar::new(),
             toolbar: Toolbar::new(hwnd),
+            files: FileButtons::new(hwnd),
             sidebar: Sidebar::new(),
             list,
             list2,
@@ -780,7 +785,7 @@ fn run_deferred(hwnd: HWND, ptr: *mut Window) {
                 Deferred::Menu(part, menu) => {
                     // SAFETY: as above, a short borrow to read the scale.
                     let scale = unsafe { (*ptr).scale() };
-                    let picked = if part == Part::Toolbar && toolbar::drawn_menu(menu.tag) {
+                    let picked = if part == Part::Files || (part == Part::Toolbar && toolbar::drawn_menu(menu.tag)) {
                         // SAFETY: as above, a short borrow to read the skin.
                         let look = unsafe { crate::kit::droplist::DropLook::of(&(*ptr).app.theme) };
                         drawn_menu(hwnd, &menu, scale, look)
@@ -1302,11 +1307,12 @@ impl Window {
     /// Calls `f` with one part and the app state (two separate borrows of self).
     /// (Split view's other half sees its own tab as the active one meanwhile.)
     fn with_part<R>(&mut self, part: Part, f: impl FnOnce(&mut dyn Component, &mut AppState) -> R) -> R {
-        let Window { titlebar, toolbar, sidebar, list, list2, status, side, app, .. } = self;
+        let Window { titlebar, toolbar, sidebar, files, list, list2, status, side, app, .. } = self;
         let c: &mut dyn Component = match part {
             Part::Title => titlebar,
             Part::Toolbar => toolbar,
             Part::Sidebar => sidebar,
+            Part::Files => files,
             Part::List => list,
             Part::List2 => {
                 let Some(other) = app.split_index() else { return f(list2, app) };
@@ -1321,7 +1327,7 @@ impl Window {
         f(c, app)
     }
 
-    const PARTS: [Part; 7] = [Part::Title, Part::Toolbar, Part::Sidebar, Part::List, Part::List2, Part::Status, Part::Side];
+    const PARTS: [Part; 8] = [Part::Title, Part::Toolbar, Part::Sidebar, Part::Files, Part::List, Part::List2, Part::Status, Part::Side];
 
     /// The parts on screen: split view's second half only while split view is open. (Closed, the
     /// hidden half would act on the tab Glint works in: with no size of its own it scrolled Home
@@ -1336,6 +1342,7 @@ impl Window {
             Part::Title => self.titlebar.rect(),
             Part::Toolbar => self.toolbar.rect(),
             Part::Sidebar => self.sidebar.rect(),
+            Part::Files => self.files.rect(),
             Part::List => self.list.rect(),
             Part::List2 if self.app.split.is_some() => self.list2.rect(),
             Part::List2 => Rect::default(),
@@ -1343,7 +1350,7 @@ impl Window {
             Part::Side => self.side.rect(),
         };
         // (Settings' tab lies over the list and the details panel.)
-        let covered = |part| self.app.on_settings() && matches!(part, Part::List | Part::List2 | Part::Side);
+        let covered = |part| self.app.on_settings() && matches!(part, Part::Files | Part::List | Part::List2 | Part::Side);
         Self::PARTS.into_iter().filter(|&part| !covered(part)).find(|&part| rect(part).contains(p))
     }
 
@@ -1381,7 +1388,11 @@ impl Window {
         let room = (w - sidebar_w - 2.0 * gap).max(0.0);
         let pane = self.side.pane_width(&self.app, room);
         let list_w = if pane > 0.0 { room - pane - gap } else { room };
-        let list = Rect::new(b + sidebar_w + gap, body_y, list_w, body_h);
+        // The file buttons sit over the list, in the same panel (over both halves in split view).
+        let files_h = if self.app.settings.file_buttons { filebuttons::ROW_H.min(body_h) } else { 0.0 };
+        let files = Rect::new(b + sidebar_w + gap, body_y, list_w, files_h);
+        let split_room = if files_h > 0.0 && self.app.split_index().is_some() { gap } else { 0.0 };
+        let list = Rect::new(files.x, body_y + files_h + split_room, list_w, (body_h - files_h - split_room).max(0.0));
         self.settings_area = Rect::new(list.x, body_y, room, body_h);
         let side = if pane > 0.0 { Rect::new(list.right(), body_y, gap + pane, body_h) } else { Rect::default() };
         // The sidebar's edge: the gap, from where its rows and scroll bar end. A gap too thin to
@@ -1417,6 +1428,7 @@ impl Window {
             (Part::Title, Rect::new(b, b, w, title_h)),
             (Part::Toolbar, Rect::new(b, b + title_h, w, toolbar_h)),
             (Part::Sidebar, Rect::new(b, body_y, sidebar_w + self.sidebar_reach(gap), body_h)),
+            (Part::Files, files),
             (Part::List, mine),
             (Part::List2, other),
             (Part::Status, status),
@@ -1831,6 +1843,7 @@ impl Window {
             }
             Command::DetailsWidth => self.side_changed(ctx.now),
             Command::ShowStatusBar(show) => self.show_status_bar(show, ctx.now),
+            Command::FileButtons => self.side_changed(ctx.now),
             Command::ToggleSubfolders => {
                 // The switch, then the cursor in the search bar, ready to type what to look for.
                 self.app.run(Command::ToggleSubfolders);
@@ -2418,7 +2431,7 @@ impl Window {
         let shown = self.renderer.begin() && {
             marks.mark("begin (render target)");
             let (dragging_edge, edge_hover) = (self.sidebar_drag.is_some(), self.edge_hover);
-            let Window { renderer, app, titlebar, toolbar, sidebar, list, list2, split_strips, split_area, status, side, ask, form, queue, palette, hwnd, size: client, maximized, .. } = self;
+            let Window { renderer, app, titlebar, toolbar, sidebar, files: file_buttons, list, list2, split_strips, split_area, status, side, ask, form, queue, palette, hwnd, size: client, maximized, .. } = self;
             // (7's panes are parted by thin pale lines: all that shows of the window there.)
             let seven = app.theme.era == crate::theme::Era::Win7;
             renderer.clear(if seven { crate::theme::Color::hex(0xd5dfe5) } else { app.theme.window });
@@ -2472,8 +2485,27 @@ impl Window {
             }
             marks.mark("sidebar");
             place(renderer, &app.theme, Place::List);
+            // (The file buttons and the list are one panel; in split view the buttons have their own.)
+            let row = file_buttons.rect();
+            // (In split view each half's folder name is the top of its panel.)
+            let with_strip = |b: Rect, strip: Rect| if strip.h > 0.0 { Rect::new(b.x, strip.y, b.w, b.bottom() - strip.y) } else { b };
+            let own = app.split_index().is_some();
+            let mut panel = if own { with_strip(list.rect(), split_strips[0]) } else { list.rect() };
+            let panel2 = with_strip(list2.rect(), split_strips[1]);
+            if row.h > 0.0 {
+                if !own {
+                    panel = Rect::new(row.x, row.y, row.w, panel.bottom() - row.y);
+                }
+                if round > 0.0 {
+                    renderer.push_round_clip(if own { row } else { panel }, round);
+                }
+                file_buttons.paint(renderer, &app.theme, app, &ctx);
+                if round > 0.0 {
+                    renderer.pop_round_clip();
+                }
+            }
             if round > 0.0 {
-                renderer.push_round_clip(list.rect(), round);
+                renderer.push_round_clip(panel, round);
             }
             list.paint(renderer, &app.theme, app, &ctx);
             if round > 0.0 {
@@ -2485,7 +2517,7 @@ impl Window {
                 // the top of the half Glint works in.
                 let keep = std::mem::replace(&mut app.active, other);
                 if round > 0.0 {
-                    renderer.push_round_clip(list2.rect(), round);
+                    renderer.push_round_clip(panel2, round);
                 }
                 list2.paint(renderer, &app.theme, app, &ctx);
                 if round > 0.0 {
@@ -2493,13 +2525,19 @@ impl Window {
                 }
                 app.active = keep;
                 // Each half's folder name over it; the half Glint works in has the skin's colour.
-                for (strip, i, mine) in [(split_strips[0], app.active, true), (split_strips[1], other, false)] {
+                for (strip, i, mine, whole) in [(split_strips[0], app.active, true, panel), (split_strips[1], other, false, panel2)] {
                     let t = &app.theme;
+                    if round > 0.0 {
+                        renderer.push_round_clip(whole, round);
+                    }
                     renderer.fill_paint(strip, 0.0, &t.through(&crate::theme::Paint::Flat(t.panel)));
                     renderer.fill_rect(Rect::new(strip.x, strip.bottom() - 2.0, strip.w, 2.0), if mine { t.accent } else { t.line });
                     let style = if mine { TextStyle::new(t.text_strong).bold() } else { TextStyle::new(t.muted) };
                     let name = app.display_name(&app.tabs[i].path);
                     renderer.text(&name, Rect::new(strip.x + 8.0, strip.y, (strip.w - 16.0).max(0.0), strip.h - 2.0), &style);
+                    if round > 0.0 {
+                        renderer.pop_round_clip();
+                    }
                 }
             }
             let pane = side.pane_rect();
@@ -2511,11 +2549,23 @@ impl Window {
             if round > 0.0 && pane.w > 0.0 {
                 renderer.pop_round_clip();
             }
+            // The skin's panel-border: a thin edge round the files and the panel on the right.
+            if app.theme.panel_border.a > 0.0 {
+                let mut boxes = vec![panel, pane];
+                if own {
+                    boxes.extend([panel2, row]);
+                }
+                for b in boxes.into_iter().filter(|b| b.w > 1.0 && b.h > 1.0) {
+                    let edge = Rect::new(renderer.snap(b.x), renderer.snap(b.y), renderer.snap(b.right()) - renderer.snap(b.x), renderer.snap(b.bottom()) - renderer.snap(b.y));
+                    renderer.stroke_round_rect(edge.inset(0.5, 0.5), (round - 0.5).max(0.0), 1.0, app.theme.panel_border);
+                }
+            }
             // The sidebar's edge, under the mouse or dragged: a line down the gap (as rightpane.rs's).
             if app.settings.show_sidebar && (dragging_edge || edge_hover) {
                 let gap = app.theme.gap();
                 let w = if dragging_edge { 2.0 } else { 1.0 };
-                let line = Rect::new(renderer.snap(split_area.x - gap / 2.0 - w / 2.0), split_area.y, w, split_area.h);
+                let side = sidebar.rect();
+                let line = Rect::new(renderer.snap(split_area.x - gap / 2.0 - w / 2.0), side.y, w, side.h);
                 renderer.fill_rect(line, if dragging_edge { app.theme.accent } else { app.theme.scroll_thumb_hover });
             }
             // The copy queue's list: over the bottom right of the files (in split view, of both).
@@ -2541,9 +2591,11 @@ impl Window {
                 let top = b + app.theme.title_h() + app.theme.toolbar_h();
                 sidebar.paint_tip(renderer, &app.theme, Rect::new(b, top, (client.0 - 2.0 * b).max(0.0), (client.1 - top - b).max(0.0)));
             }
-            // SORT, VIEW and SETTINGS showing only icons: the word of the one the mouse rests on.
+            // SORT and VIEW showing only icons: the word of the one the mouse rests on.
             if app.question.is_none() && app.form.is_none() {
-                toolbar.paint_tip(renderer, &app.theme, Rect::new(b, b, (client.0 - 2.0 * b).max(0.0), (client.1 - 2.0 * b).max(0.0)));
+                let inside = Rect::new(b, b, (client.0 - 2.0 * b).max(0.0), (client.1 - 2.0 * b).max(0.0));
+                toolbar.paint_tip(renderer, &app.theme, inside);
+                file_buttons.paint_tip(renderer, &app.theme, inside);
             }
             if let Some(q) = &app.question {
                 // Over everything below the toolbar (see ask.rs for why not the toolbar too).
@@ -2976,7 +3028,7 @@ impl Window {
             Some(Part::Toolbar) => self.toolbar.cursor(p, &self.app),
             Some(Part::Sidebar) => self.sidebar.cursor(p, &self.app),
             Some(Part::List) => self.list.cursor(p, &self.app),
-            Some(Part::List2) => CursorKind::Arrow,
+            Some(Part::Files | Part::List2) => CursorKind::Arrow,
             Some(Part::Status) => self.status.cursor(p, &self.app),
             Some(Part::Side) => self.side.cursor(p, &self.app),
             None => CursorKind::Arrow,
@@ -3486,6 +3538,15 @@ impl Window {
                 self.apply(Part::Toolbar, e);
                 Some(LRESULT(0))
             }
+            WM_TIMER if wparam.0 == filebuttons::TIP_TIMER => {
+                // SAFETY: stops our own one-off timer.
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), wparam.0);
+                }
+                let e = self.files.tip_due();
+                self.apply(Part::Files, e);
+                Some(LRESULT(0))
+            }
             WM_TIMER if wparam.0 == crate::sidebar::TIP_TIMER => {
                 // SAFETY: stops our own one-off timer.
                 unsafe {
@@ -3507,7 +3568,8 @@ impl Window {
                 Some(LRESULT(0))
             }
             WM_CLIPBOARDUPDATE => {
-                if self.app.clipboard_changed() {
+                // (Paste among the file buttons is grey while there's nothing to paste.)
+                if self.app.clipboard_changed() || self.app.settings.file_buttons {
                     self.invalidate();
                 }
                 Some(LRESULT(0))
@@ -3955,6 +4017,7 @@ fn stays_on_settings(cmd: &Command) -> bool {
             | Command::ShowDetails(_)
             | Command::DetailsWidth
             | Command::ShowStatusBar(_)
+            | Command::FileButtons
             | Command::ToggleHidden
             | Command::TogglePin(_)
             | Command::ToggleFavorites

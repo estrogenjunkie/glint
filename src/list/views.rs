@@ -92,6 +92,12 @@ impl Tile {
     }
 }
 
+/// How wide a photo may be in a tile `tile_w` wide with icons `side` big: a wide photo is bigger than
+/// a square box would make it, with room left for its outline.
+pub fn photo_width(side: f32, tile_w: f32) -> f32 {
+    (side * 1.25).min(tile_w - 10.0).max(side).round()
+}
+
 /// A key that moves the cursor (see `Geometry::step`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -561,6 +567,16 @@ impl<'a> Geometry<'a> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_wide_photo_is_bigger_and_stays_in_its_tile() {
+        for mode in [ViewMode::Medium, ViewMode::Large, ViewMode::ExtraLarge] {
+            let t = Tile::of(mode);
+            let w = photo_width(t.picture, t.min_w - TILE_GAP);
+            assert!(w > t.picture && w + 10.0 <= t.min_w - TILE_GAP, "{mode:?}: {w}");
+        }
+        assert_eq!(photo_width(96.0, 90.0), 96.0, "never smaller than an icon");
+    }
+
     #[test]
     fn a_tile_between_the_steps_is_as_wide_as_the_views_own_around_it() {
         use super::Tile;
