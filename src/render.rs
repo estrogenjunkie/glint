@@ -5,11 +5,21 @@
 //! scales for us; edges of filled rectangles are additionally "snapped" to whole screen pixels so
 //! lines and panel edges stay crisp at 125 % and 150 %.
 //!
+//! "Draw with" (Settings) picks the graphics card or the processor (render/drawwith.rs). A window
+//! whose target is the other kind changes over when it next draws: the pictures' pixels are read
+//! back first, and what is on screen stays until the new frame.
+//!
 //! If the graphics driver resets (a driver update, the GPU going to sleep, a remote-desktop switch),
 //! Direct2D reports D2DERR_RECREATE_TARGET when a frame ends. We then throw the render target and
 //! everything made from it away and build a new one on the next frame - see [`Renderer::end`].
 
+pub mod drawpolicy;
+pub mod drawwith;
+
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use drawpolicy::Device;
 
 use windows::core::{Result, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND, RECT};
@@ -50,7 +60,8 @@ use crate::icons::{IconId, Icons};
 use crate::preview::thumbs::Picture;
 use std::sync::{Arc, Weak};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1BitmapBrush, ID2D1DeviceContext, D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_EXTEND_MODE_WRAP, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+    ID2D1BitmapBrush, ID2D1DeviceContext, D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_EXTEND_MODE_WRAP, D2D1_INTERPOLATION_MODE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR,
 };
 // A wallpaper's fade at the list's edges (`wallpaper`).
 use windows::Win32::Graphics::Direct2D::{ID2D1Brush, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS};
@@ -192,6 +203,8 @@ pub enum FrameResult {
 /// Things made from the render target; they all die together when the device is lost.
 struct Target {
     rt: ID2D1HwndRenderTarget,
+    /// When the processor's last frame was on screen (`wait_for_screen`).
+    shown: Option<Instant>,
     brush: ID2D1SolidColorBrush,
     /// Direct2D copies of the cached icons, by `IconId`, made the first time each is drawn.
     bitmaps: Vec<Option<(u32, ID2D1Bitmap)>>,
@@ -206,6 +219,26 @@ struct Target {
     /// What `Renderer::fill_mask` last drew through in each of its places, to copy the next one
     /// into (and its size).
     masks: [Option<(u32, u32, ID2D1Bitmap)>; 2],
+    /// What "Draw with" wanted when this was made, and what it really is (the processor also when
+    /// the card couldn't be used).
+    asked: Device,
+    on: Device,
+    /// `drawwith::epoch` then.
+    epoch: u32,
+}
+
+impl Target {
+    /// "Draw with" wants another kind of target than this one.
+    fn stale(&self) -> bool {
+        stale(self.asked, self.on, self.epoch, drawwith::wanted(), drawwith::epoch())
+    }
+}
+
+/// A target made for `asked` that is `on`, at `epoch`, is to be replaced now that `wanted` is
+/// asked for: another kind, or one that fell back to the processor and may try the card again
+/// (the choice changed).
+fn stale(asked: Device, on: Device, epoch: u32, wanted: Device, now: u32) -> bool {
+    asked != wanted || (on != asked && epoch != now)
 }
 
 /// What a gradient's brushes are kept by: its colours (8 bits each of red, green, blue and
@@ -252,11 +285,18 @@ struct Pictures {
     dc: Option<ID2D1DeviceContext>,
     /// The checkerboard behind pictures (`fill_checker`) and the two colours it was made with.
     checker: Option<(ID2D1BitmapBrush, Color, Color)>,
+    /// The processor draws: pictures are shrunk a cheaper way (`interpolation`).
+    software: bool,
+    /// A picture was found without its pixels in this frame: another frame, so whoever made it
+    /// can make it again.
+    newly_lost: bool,
 }
 
 pub struct Renderer {
     hwnd: HWND,
     d2d: ID2D1Factory,
+    /// `d2d` has made a target on the graphics card.
+    drew_on_card: bool,
     dwrite: IDWriteFactory,
     target: Option<Target>,
     /// Round-capped lines for glyphs (arrows, chevrons, the caption-button signs).
@@ -283,6 +323,8 @@ pub struct Renderer {
     /// Round clips pushed (`push_round_clip`): their layers, popped newest first.
     round_clips: Vec<(windows::Win32::Graphics::Direct2D::ID2D1Layer, windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS)>,
     in_frame: bool,
+    /// When the frame being drawn started (Automatic only, and not for a new target's first).
+    frame_start: Option<Instant>,
     /// While set (`set_tint`), every colour drawn goes this far toward this colour, and a
     /// picture gets a veil of it over its shape: 98 / 2000's selected icon.
     tint: Option<(Color, f32)>,
@@ -349,27 +391,13 @@ impl Renderer {
     /// Sets up Direct2D and DirectWrite for `hwnd`. The render target itself is made on the first frame.
     pub fn new(hwnd: HWND, dpi: u32) -> Result<Renderer> {
         // SAFETY: plain factory constructors; the returned COM pointers are owned by us.
-        let (d2d, dwrite): (ID2D1Factory, IDWriteFactory) = unsafe {
-            (D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?, DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?)
-        };
-        let props = D2D1_STROKE_STYLE_PROPERTIES {
-            startCap: D2D1_CAP_STYLE_ROUND,
-            endCap: D2D1_CAP_STYLE_ROUND,
-            dashCap: D2D1_CAP_STYLE_ROUND,
-            lineJoin: D2D1_LINE_JOIN_ROUND,
-            miterLimit: 10.0,
-            dashStyle: D2D1_DASH_STYLE_SOLID,
-            dashOffset: 0.0,
-        };
-        // SAFETY: `props` lives across the call.
-        let round = unsafe { d2d.CreateStrokeStyle(&props, None)? };
-        let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_FLAT, endCap: D2D1_CAP_STYLE_FLAT, dashCap: D2D1_CAP_STYLE_FLAT, dashStyle: D2D1_DASH_STYLE_CUSTOM, ..props };
-        // SAFETY: `props` and the dashes live across the call.
-        let dashes = unsafe { d2d.CreateStrokeStyle(&props, Some(&[4.0, 3.5]))? };
+        let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let (d2d, round, dashes) = Self::factory()?;
         let family = HSTRING::from(pick_font_family(&dwrite));
         Ok(Renderer {
             hwnd,
             d2d,
+            drew_on_card: false,
             dwrite,
             target: None,
             round,
@@ -386,6 +414,7 @@ impl Renderer {
             clip_depth: 0,
             round_clips: Vec::new(),
             in_frame: false,
+            frame_start: None,
             tint: None,
             fade: 1.0,
             text_scale: 1.0,
@@ -397,6 +426,27 @@ impl Renderer {
             font_layouts: HashMap::new(),
             glass: Glass::default(),
         })
+    }
+
+    /// A Direct2D factory and the line styles made from it (all Glint keeps of it but the target).
+    fn factory() -> Result<(ID2D1Factory, ID2D1StrokeStyle, ID2D1StrokeStyle)> {
+        // SAFETY: a plain factory constructor; the returned COM pointer is owned by us.
+        let d2d: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
+        let props = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            dashCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 10.0,
+            dashStyle: D2D1_DASH_STYLE_SOLID,
+            dashOffset: 0.0,
+        };
+        // SAFETY: `props` lives across the call.
+        let round = unsafe { d2d.CreateStrokeStyle(&props, None)? };
+        let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_FLAT, endCap: D2D1_CAP_STYLE_FLAT, dashCap: D2D1_CAP_STYLE_FLAT, dashStyle: D2D1_DASH_STYLE_CUSTOM, ..props };
+        // SAFETY: `props` and the dashes live across the call.
+        let dashes = unsafe { d2d.CreateStrokeStyle(&props, Some(&[4.0, 3.5]))? };
+        Ok((d2d, round, dashes))
     }
 
     /// The font family for Windows' text boxes: the name as the skin wrote it when that named a
@@ -518,30 +568,45 @@ impl Renderer {
         };
         // SAFETY: both property structs live across the calls; the results are owned COM pointers.
         unsafe {
-            // The graphics card first; if that fails (broken driver, remote session), Windows'
-            // software renderer. GLINT_RENDER=software forces the latter, for testing.
-            let forced = std::env::var("GLINT_RENDER").is_ok_and(|v| v.eq_ignore_ascii_case("software"));
-            let hardware = if forced { Err(windows::core::Error::empty()) } else { self.d2d.CreateHwndRenderTarget(&props, &hwnd_props) };
-            let rt = match hardware {
-                Ok(rt) => rt,
+            // The graphics card first (unless "Draw with" says the processor); if that fails
+            // (broken driver, remote session), Windows' software renderer. GLINT_RENDER=software
+            // forces the latter, for testing.
+            let asked = drawwith::wanted();
+            let processor = asked == Device::Processor || std::env::var("GLINT_RENDER").is_ok_and(|v| v.eq_ignore_ascii_case("software"));
+            // A factory keeps a few MB of every card target it ever made, so each gets a new one.
+            if !processor && std::mem::replace(&mut self.drew_on_card, true) {
+                if let Ok(new) = Self::factory() {
+                    (self.d2d, self.round, self.dashes) = new;
+                }
+            }
+            let hardware = if processor { Err(windows::core::Error::empty()) } else { self.d2d.CreateHwndRenderTarget(&props, &hwnd_props) };
+            let (rt, on) = match hardware {
+                Ok(rt) => (rt, Device::Card),
                 Err(_) => {
                     let soft = D2D1_RENDER_TARGET_PROPERTIES { r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE, ..props };
-                    self.d2d.CreateHwndRenderTarget(&soft, &hwnd_props)?
+                    (self.d2d.CreateHwndRenderTarget(&soft, &hwnd_props)?, Device::Processor)
                 }
             };
             let brush = rt.CreateSolidColorBrush(&color_f(Color::hex(0)), None)?;
-            let pictures = Pictures { dc: rt.cast::<ID2D1DeviceContext>().ok(), ..Pictures::default() };
-            self.target = Some(Target { rt, brush, bitmaps: Vec::new(), pictures, wordmarks: Default::default(), gradients: HashMap::new(), masks: Default::default() });
+            let pictures = Pictures { dc: rt.cast::<ID2D1DeviceContext>().ok(), software: on == Device::Processor, ..Pictures::default() };
+            let epoch = drawwith::epoch();
+            self.target = Some(Target { rt, brush, bitmaps: Vec::new(), pictures, wordmarks: Default::default(), gradients: HashMap::new(), masks: Default::default(), asked, on, epoch, shown: None });
         }
         Ok(())
     }
 
     /// Starts a frame. Returns false if there is nothing to draw on (the device can't be made right now).
     pub fn begin(&mut self) -> bool {
-        if self.target.is_none() && self.create_target().is_err() {
+        if self.target.as_ref().is_some_and(Target::stale) {
+            self.retire_target();
+        }
+        let fresh = self.target.is_none();
+        if fresh && self.create_target().is_err() {
             return false;
         }
         let Some(t) = &self.target else { return false };
+        // (A new target's first frame makes all its copies: not a fair time.)
+        self.frame_start = (!fresh && drawwith::automatic()).then(Instant::now);
         // SAFETY: BeginDraw/EndDraw are always paired: `end` is called by the window after painting.
         unsafe {
             t.rt.BeginDraw();
@@ -571,6 +636,19 @@ impl Renderer {
         true
     }
 
+    /// Lets go of a target that still works, to make another kind: the pictures' pixels are read
+    /// back from it first. (What is on screen stays until the next frame is shown.)
+    fn retire_target(&mut self) {
+        if let Some(mut t) = self.target.take() {
+            keep_pictures(&mut t.pictures);
+        }
+        // The processor draws the window solid (`settle_glass`).
+        if self.glass.on > 0 && drawwith::wanted() == Device::Processor {
+            crate::frame::set_glass(self.hwnd, 0);
+            self.glass.on = 0;
+        }
+    }
+
     /// Lets go of the Direct2D copies of pictures nobody has any more (every frame, and when the
     /// window hides: thumbs.rs forgot its pictures then, and nothing is drawn while hidden).
     pub fn drop_unused_pictures(&mut self) {
@@ -598,13 +676,30 @@ impl Renderer {
         while self.clip_depth > 0 {
             self.pop_clip();
         }
-        let Some(t) = &self.target else { return FrameResult::DeviceLost };
+        let start = self.frame_start.take();
+        let Some(t) = &mut self.target else { return FrameResult::DeviceLost };
+        let mut shot = Duration::ZERO;
         if crate::frame::testhide::take(self.hwnd) {
+            let before = Instant::now();
             let _ = save_test_shot(&t.rt);
+            shot = before.elapsed();
         }
         // SAFETY: matches the BeginDraw in `begin`.
         match unsafe { t.rt.EndDraw(None, None) } {
             Ok(()) => {
+                drawwith::drew(t.on);
+                if let Some(start) = start {
+                    drawwith::frame(start.elapsed().saturating_sub(shot));
+                }
+                if t.on == Device::Processor {
+                    drawwith::wait_for_screen(&mut t.shown);
+                }
+                if std::mem::take(&mut t.pictures.newly_lost) {
+                    // SAFETY: our own window.
+                    unsafe {
+                        let _ = InvalidateRect(Some(self.hwnd), None, false);
+                    }
+                }
                 self.settle_glass();
                 FrameResult::Shown
             }
@@ -657,7 +752,9 @@ impl Renderer {
     /// than what is on, and draws again (a target with see-through pixels is made for it).
     fn settle_glass(&mut self) {
         let asked = std::mem::take(&mut self.glass.asked);
-        let want = if self.glass.cannot { 0 } else { (asked * self.scale()).floor() as i32 };
+        // (Not while the processor draws: see-through pixels from it may not show as they should.)
+        let solid = self.glass.cannot || self.target.as_ref().is_some_and(|t| t.on == Device::Processor);
+        let want = if solid { 0 } else { (asked * self.scale()).floor() as i32 };
         if want == self.glass.on {
             return;
         }
@@ -670,7 +767,7 @@ impl Renderer {
             return;
         }
         if (now > 0) != (self.glass.on > 0) {
-            self.target = None;
+            self.retire_target();
         }
         self.glass.on = now;
         // SAFETY: our own window; it draws again with the glass as it now is.
@@ -1325,7 +1422,10 @@ fn picture_bitmap(t: &mut Target, pic: &Arc<Picture>) -> Option<ID2D1Bitmap> {
     }
     if !t.pictures.bitmaps.contains_key(&id) {
         let Some(pixels) = pic.take_pixels() else {
-            pic.mark_lost();
+            if !pic.is_lost() {
+                pic.mark_lost();
+                t.pictures.newly_lost = true;
+            }
             return None;
         };
         let size = D2D_SIZE_U { width: pic.width(), height: pic.height() };
@@ -1345,12 +1445,77 @@ fn picture_bitmap(t: &mut Target, pic: &Arc<Picture>) -> Option<ID2D1Bitmap> {
             // memory there right now: the picture keeps its pixels for the next try, rather
             // than looking lost and being made again on every frame.
             Err(_) => {
-                pic.give_back(pixels);
+                // SAFETY: a plain query.
+                if pic.width().max(pic.height()) > unsafe { t.rt.GetMaximumBitmapSize() } {
+                    // Read for a card that takes bigger ones: read again, at a size this takes.
+                    pic.mark_lost();
+                    t.pictures.newly_lost = true;
+                } else {
+                    pic.give_back(pixels);
+                }
                 return None;
             }
         }
     }
     t.pictures.bitmaps.get(&id).map(|(_, bmp)| bmp.clone())
+}
+
+/// Before a target that still works is let go: each picture still wanted gets its pixels back from
+/// the copy, one at a time, each copy let go right after. A picture that can't be read is found
+/// without pixels when next drawn, and made again.
+fn keep_pictures(p: &mut Pictures) {
+    let Some(dc) = p.dc.clone() else { return };
+    for (_, (pic, bmp)) in p.bitmaps.drain() {
+        let Some(pic) = pic.upgrade() else { continue };
+        // (A video frame filled again since it was drawn has newer pixels already.)
+        if let Some(pixels) = pic.take_pixels() {
+            pic.give_back(pixels);
+        } else if let Some(pixels) = read_back(&dc, &bmp) {
+            pic.give_back(pixels);
+        }
+    }
+}
+
+/// The pixels of `bmp` (32 bits each), rows of its width, top down.
+fn read_back(dc: &ID2D1DeviceContext, bmp: &ID2D1Bitmap) -> Option<Vec<u8>> {
+    use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_BITMAP_PROPERTIES1, D2D1_MAP_OPTIONS_READ};
+    // SAFETY: the staging bitmap is made, filled, read and let go here; its bits are read only
+    // between Map and Unmap, row by row within the pitch and size Direct2D gives.
+    unsafe {
+        let size = bmp.GetPixelSize();
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: bmp.GetPixelFormat(),
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        let staging = dc.CreateBitmap(size, None, 0, &props).ok()?;
+        staging.CopyFromBitmap(None, bmp, None).ok()?;
+        let m = staging.Map(D2D1_MAP_OPTIONS_READ).ok()?;
+        let (row, rows) = (size.width as usize * 4, size.height as usize);
+        let mut out = Vec::new();
+        if out.try_reserve_exact(row * rows).is_ok() {
+            for y in 0..rows {
+                out.extend_from_slice(std::slice::from_raw_parts(m.bits.add(y * m.pitch as usize), row));
+            }
+        }
+        let _ = staging.Unmap();
+        (out.len() == row * rows).then_some(out)
+    }
+}
+
+/// How a picture is drawn smoothly through a device context, when `source` of its pixels go into
+/// each pixel on screen. The card: high-quality cubic. The processor, where that is slow: plain
+/// linear near its own size and when growing, several samples when shrinking a lot.
+fn interpolation(software: bool, source: f32) -> D2D1_INTERPOLATION_MODE {
+    if !software {
+        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
+    } else if source > 1.34 {
+        D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR
+    } else {
+        D2D1_INTERPOLATION_MODE_LINEAR
+    }
 }
 
 /// The soft shadow under a marble: dark in the middle, fading out at its edge.
@@ -1767,10 +1932,12 @@ impl Renderer {
         let bmp = &bmp;
         let src = src.map(|s| D2D_RECT_F { left: s.x, top: s.y, right: s.right(), bottom: s.bottom() });
         let src_ptr = src.as_ref().map(|s| s as *const D2D_RECT_F);
+        let pixels_wide = src.map_or(pic.width() as f32, |s| s.right - s.left);
+        let mode = interpolation(t.pictures.software, pixels_wide / ((rect.right - rect.left) * self.dpi / 96.0).max(1.0));
         // SAFETY: the bitmap belongs to this target; the rectangles live across the calls.
         unsafe {
             match (&t.pictures.dc, smooth) {
-                (Some(dc), true) => dc.DrawBitmap(bmp, Some(&rect), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, src_ptr, None),
+                (Some(dc), true) => dc.DrawBitmap(bmp, Some(&rect), opacity, mode, src_ptr, None),
                 _ => {
                     let mode = if smooth { D2D1_BITMAP_INTERPOLATION_MODE_LINEAR } else { D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR };
                     t.rt.DrawBitmap(bmp, Some(&rect), opacity, mode, src_ptr)
@@ -1795,9 +1962,10 @@ impl Renderer {
         // The picture as a brush filling the round box: smooth edges, and no layer for each picture.
         let m = windows_numerics::Matrix3x2 { M11: (rect.right - rect.left) / pic.width() as f32, M12: 0.0, M21: 0.0, M22: (rect.bottom - rect.top) / pic.height() as f32, M31: rect.left, M32: rect.top };
         let round = D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius };
+        let smooth = interpolation(t.pictures.software, pic.width() as f32 / ((rect.right - rect.left) * self.dpi / 96.0).max(1.0));
         let brush = match &t.pictures.dc {
             Some(dc) => {
-                let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+                let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: smooth };
                 // SAFETY: a brush of a bitmap of this target; the properties live across the call.
                 unsafe { dc.CreateBitmapBrush(&bmp, Some(&props), None) }.and_then(|b| b.cast::<ID2D1Brush>())
             }
@@ -2079,10 +2247,30 @@ const WARM_DEVICE_KEEP: std::time::Duration = std::time::Duration::from_secs(10)
 /// made, this does all that on two threads of its own - what they load stays loaded for the
 /// window - so the first frame only draws. Nothing it makes is used, so what the frame shows is
 /// the same; it is only quicker. If the window gets there first, it just does the work itself.
-/// GLINT_WARM_UP=off leaves it out (to compare start-up times with and without it).
+/// GLINT_WARM_UP=off leaves it out (to compare start-up times with and without it). The graphics
+/// driver is `warm_up_graphics`'s, once the settings say whether it's wanted.
 pub fn warm_up() {
-    if std::env::var("GLINT_WARM_UP").is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+    if warm_up_off() {
         note_warm_up("off".to_string());
+        return;
+    }
+    crate::shell::background("warm up: fonts and icons", || {
+        let t = std::time::Instant::now();
+        warm_up_text();
+        note_warm_up(format!("fonts {:.1} ms", ms(t)));
+        let t = std::time::Instant::now();
+        warm_up_shell();
+        note_warm_up(format!("shell icons {:.1} ms", ms(t)));
+    });
+}
+
+fn warm_up_off() -> bool {
+    std::env::var("GLINT_WARM_UP").is_ok_and(|v| v.eq_ignore_ascii_case("off"))
+}
+
+/// Loads the graphics card's driver on a thread of its own, unless the processor is to draw.
+pub fn warm_up_graphics() {
+    if warm_up_off() || drawwith::wanted() == Device::Processor {
         return;
     }
     let (tx, rx) = std::sync::mpsc::channel::<()>();
@@ -2102,14 +2290,6 @@ pub fn warm_up() {
             drop(device);
         });
     }
-    crate::shell::background("warm up: fonts and icons", || {
-        let t = std::time::Instant::now();
-        warm_up_text();
-        note_warm_up(format!("fonts {:.1} ms", ms(t)));
-        let t = std::time::Instant::now();
-        warm_up_shell();
-        note_warm_up(format!("shell icons {:.1} ms", ms(t)));
-    });
 }
 
 /// The first frame is on screen: the warm-up's graphics device can go.
@@ -2450,6 +2630,22 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_target_is_replaced_when_the_other_kind_is_wanted() {
+        use Device::{Card, Processor};
+        assert!(!stale(Card, Card, 1, Card, 2));
+        assert!(stale(Card, Card, 1, Processor, 1) && stale(Processor, Processor, 1, Card, 1));
+        // Fell back to the processor: not tried again every frame, only after a new choice.
+        assert!(!stale(Card, Processor, 1, Card, 1) && stale(Card, Processor, 1, Card, 2));
+    }
+
+    #[test]
+    fn the_processor_shrinks_pictures_a_cheaper_way() {
+        assert_eq!(interpolation(false, 1.0), D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+        assert_eq!(interpolation(true, 0.5), D2D1_INTERPOLATION_MODE_LINEAR);
+        assert_eq!(interpolation(true, 1.0), D2D1_INTERPOLATION_MODE_LINEAR);
+        assert_eq!(interpolation(true, 4.0), D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR);
+    }
 
     #[test]
     fn the_warm_up_runs_and_lets_go() {

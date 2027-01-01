@@ -88,6 +88,7 @@ pub const LIVE: &[&str] = &[
     "StartWithWindows",
     "ShellItemsInMenu",
     "Terminal",
+    "DrawWith",
     // Appearance
     "Skin",
     "Theme",
@@ -316,6 +317,11 @@ pub fn after_change(key: &str, before: &Settings, app: &mut AppState) -> Option<
         }
         "PackAllCores" => {
             crate::archive::set_pack_all_cores(app.settings.pack_all_cores);
+            None
+        }
+        // Every window draws again, with what was picked (render/drawwith.rs).
+        "DrawWith" => {
+            crate::render::drawwith::set_choice(app.settings.draw_with);
             None
         }
         // The next 7z is packed this hard.
@@ -684,6 +690,10 @@ fn general(f: &Facts) -> Vec<Item> {
         Item::Card(vec![
             toggle("ShellItemsInMenu", "Show menu commands from other apps", None).more(),
             Row::new("Terminal", "Open terminals in", None, Ctl::Choice("Terminal", terminals)).long().more(),
+        ]),
+        Item::Heading("Drawing"),
+        Item::Card(vec![
+            choice("DrawWith", "Draw with", None, &[(S("auto"), "Automatic"), (S("gpu"), "Graphics card"), (S("cpu"), "Processor")]).radios(),
         ]),
     ]
 }
@@ -1197,7 +1207,7 @@ mod tests {
     fn what_belongs_together_is_on_one_page() {
         let Value::Object(values) = serde_json::to_value(Settings::default()).unwrap() else { panic!() };
         let headings = |p: usize| -> Vec<&str> { page(p, &facts(&values)).iter().filter_map(|i| if let Item::Heading(h) = i { Some(*h) } else { None }).collect() };
-        assert_eq!(headings(0), ["Startup", "Home and tabs", "Mouse", "Default file explorer", "Right-click menu"]);
+        assert_eq!(headings(0), ["Startup", "Home and tabs", "Mouse", "Default file explorer", "Right-click menu", "Drawing"]);
         assert_eq!(headings(1), ["Skin", "Layout", "Details panel", "Status bar", "Settings window"]);
         assert_eq!(headings(2), ["Show", "Columns", "Folder rules", "Ask before deleting", "Disk space", "Compress"]);
         let under = |p: usize, heading: &'static str| -> Vec<&'static str> {

@@ -30,6 +30,7 @@
 //!                            the *_LOG switches below turn it on too)
 //!   GLINT_FRAME_LOG=1        write how long every frame took to the log
 //!   GLINT_RENDER=software    draw with Windows' software renderer instead of the graphics card
+//!   GLINT_TEST_LOAD=file     made-up card and processor loads for "Draw with: Automatic" (render/drawwith.rs)
 //!   GLINT_WARM_UP=off        skip warming up the graphics driver, fonts and icons at start (render.rs), to compare
 //!   GLINT_SETTINGS_DIR=dir   keep settings, cache and logs in this folder instead
 //!   GLINT_TEST_CRASH=1       crash on purpose once the window is up, to see the crash report work
@@ -190,7 +191,7 @@ fn main() {
         settings::set_extra_window();
     }
     let hidden = main && switches.background;
-    // The first frame's one-time costs (the graphics driver, the fonts, the shell's icons) on
+    // The first frame's one-time costs (the fonts, the shell's icons, then the graphics driver) on
     // threads of their own, while the settings load and the window is made (render.rs).
     if !hidden {
         render::warm_up();
@@ -199,6 +200,10 @@ fn main() {
     // Glint's files where they belong (a Portable switch moves them now), before anything reads them.
     let unsettled = if main { settings::settle() } else { Vec::new() };
     let loaded = settings::load();
+    render::drawwith::set_choice(loaded.draw_with);
+    if !hidden {
+        render::warm_up_graphics();
+    }
     log::set_error_log(loaded.error_log);
     archive::set_pack_all_cores(loaded.pack_all_cores);
     archive::set_pack_zstandard(loaded.pack_zstandard);

@@ -23,6 +23,8 @@ pub struct Machine {
     pub win_e: bool,
     /// How many errors the error log holds, and when the newest was ("2026-11-12 16:02").
     pub errors: (usize, Option<String>),
+    /// What draws Glint now: "Graphics card" or "Processor".
+    pub drawing: &'static str,
 }
 
 /// The lines to copy. `skins`: every skin's id and name (Settings' list), to name a built-in one.
@@ -83,6 +85,11 @@ pub fn text(values: &Map<String, Value>, skins: &[(String, String, String)], m: 
         format!("Hidden files: {}", if b("ShowHidden", false) { "shown" } else { "hidden" }),
         format!("Default file explorer: {}", on(m.default_explorer)),
         format!("Win+E opens Glint: {}", on(m.win_e)),
+        format!("Drawing with: {} (Draw with: {})", m.drawing, match s("DrawWith").as_str() {
+            "gpu" => "Graphics card",
+            "cpu" => "Processor",
+            _ => "Automatic",
+        }),
         format!("Errors logged: {errors}"),
     ]
     .join("\r\n")
@@ -97,6 +104,7 @@ pub fn machine() -> Machine {
         default_explorer: crate::life::default_explorer_on(),
         win_e: crate::life::win_e_on(),
         errors: errors_in(&std::fs::read_to_string(crate::log::error_log_path()).unwrap_or_default()),
+        drawing: crate::render::drawwith::drawing_now(),
     }
 }
 
@@ -180,7 +188,7 @@ mod tests {
     use super::*;
 
     fn machine() -> Machine {
-        Machine { windows: windows_line("26100", "24H2", Some(2314)), screens: "2, main one at 100%".into(), portable: false, default_explorer: true, win_e: false, errors: (0, None) }
+        Machine { windows: windows_line("26100", "24H2", Some(2314)), screens: "2, main one at 100%".into(), portable: false, default_explorer: true, win_e: false, errors: (0, None), drawing: "Graphics card" }
     }
 
     fn values(json: &str) -> Map<String, Value> {
@@ -218,6 +226,7 @@ mod tests {
         assert!(lines.contains(&"Hidden files: shown"), "{t}");
         assert!(lines.contains(&"Default file explorer: on") && lines.contains(&"Win+E opens Glint: off"), "{t}");
         assert!(lines.contains(&"Errors logged: none"), "{t}");
+        assert!(lines.contains(&"Drawing with: Graphics card (Draw with: Automatic)"), "{t}");
     }
 
     #[test]
@@ -239,7 +248,7 @@ mod tests {
     #[test]
     fn empty_settings_and_odd_logs_still_give_every_line() {
         let t = text(&Map::new(), &[], &machine());
-        assert_eq!(t.split("\r\n").count(), 13, "{t}");
+        assert_eq!(t.split("\r\n").count(), 14, "{t}");
         assert!(t.contains("Skin: Lilac, as Windows") && t.contains("View: Details, sorted by Name, normal order") && t.contains("Sort rules: off"), "{t}");
         assert_eq!(errors_in(""), (0, None));
         assert_eq!(errors_in("nonsense\n2026-xx\n    at 2026-11-12 16:02:11  Glint"), (0, None));

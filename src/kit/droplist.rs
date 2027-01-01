@@ -305,6 +305,15 @@ impl Open {
             return;
         }
         let (x0, x1) = self.track(menu);
+        // A picture whose copy went with a lost graphics device is made again.
+        let scale = self.renderer.scale();
+        for (pic, it) in self.pictures.iter_mut().zip(items) {
+            if let Some((p, ..)) = pic.as_mut().filter(|p| p.0.is_lost()) {
+                if let Some(again) = it.picture.and_then(|i| crate::menu::popup::picture_bytes(i, scale)).and_then(|(w, h, bytes)| Picture::new(w, h, bytes, false)) {
+                    *p = again;
+                }
+            }
+        }
         let r = &mut self.renderer;
         let (w, h) = self.size;
         r.clear(look.back);
@@ -571,8 +580,9 @@ fn run(owner: HWND, list: &DropList, parent: Option<Parent>) -> (u32, Closed) {
             let mut repaint = false;
             match msg.message {
                 WM_PAINT if msg.hwnd == hwnd => {
-                    open.paint(items, &list.look, list.menu);
+                    // (Validated first: a paint that asks for one more isn't swallowed.)
                     let _ = ValidateRect(Some(hwnd), None);
+                    open.paint(items, &list.look, list.menu);
                     continue;
                 }
                 WM_MOUSEMOVE if msg.hwnd == hwnd && open.dragging.is_some() => {

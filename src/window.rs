@@ -698,7 +698,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return LRESULT(0);
     }
     if ptr.is_null() || busy() {
-        if !ptr.is_null() && (msg == WM_CLOSE || msg == WM_APP_LIFE || msg == settings::WM_APP_WORKSPACES || msg == settings::workspaces_message() || (msg == WM_SYSCOMMAND && (wparam.0 & 0xFFF0) == SC_CLOSE as usize)) {
+        if !ptr.is_null() && (msg == WM_CLOSE || msg == WM_APP_LIFE || msg == settings::WM_APP_WORKSPACES || msg == settings::workspaces_message() || msg == settings::WM_APP_DRAW_WITH || msg == settings::draw_with_message() || (msg == WM_SYSCOMMAND && (wparam.0 & 0xFFF0) == SC_CLOSE as usize)) {
             // Closing (which may only hide the window) and requests from the door are decided by
             // the state: posted again once the message being handled is done (see below).
             MISSED.with(|m| m.borrow_mut().push((msg, wparam.0, lparam.0)));
@@ -3426,6 +3426,18 @@ impl Window {
             // Another Glint window saved, changed or removed a workspace: the list here follows.
             _ if msg != 0 && msg == settings::workspaces_message() => {
                 self.look_for_workspaces();
+                Some(LRESULT(0))
+            }
+            // Another Glint window saved another "Draw with": this one follows.
+            _ if msg != 0 && msg == settings::draw_with_message() => {
+                settings::look_for_draw_with(self.hwnd);
+                Some(LRESULT(0))
+            }
+            settings::WM_APP_DRAW_WITH => {
+                if let Some(choice) = settings::found_draw_with(self.app.settings.draw_with) {
+                    self.app.settings.draw_with = choice;
+                    crate::render::drawwith::set_choice(choice);
+                }
                 Some(LRESULT(0))
             }
             WM_TIMER if wparam.0 == WORKSPACES_TIMER => {

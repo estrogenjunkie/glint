@@ -895,6 +895,20 @@ pub enum DateFormat {
     Iso,
 }
 
+/// What draws Glint's windows ("DrawWith", Settings > General > Drawing): auto | gpu | cpu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DrawWith {
+    /// The graphics card, moving to the processor while something else keeps it busy
+    /// (render/drawpolicy.rs).
+    #[default]
+    Auto,
+    /// The graphics card; the processor only when the card can't be used.
+    Gpu,
+    /// The processor, in software.
+    Cpu,
+}
+
 /// How hard Compress packs a 7z ("PackSpeed", Settings > Files > Compress): smallest | balanced |
 /// fastest. On made-up game-like data on a 16-core PC: 41, 78 and 187 MB/s, leaving 67%, 66% and
 /// 80% of the size.
@@ -1430,6 +1444,8 @@ pub struct Settings {
     pub pack_zstandard: bool,
     /// How hard Compress packs a 7z (archive.rs).
     pub pack_speed: PackSpeed,
+    /// What draws the windows (render/drawwith.rs).
+    pub draw_with: DrawWith,
 }
 
 impl Default for Settings {
@@ -1538,6 +1554,7 @@ impl Default for Settings {
             pack_all_cores: false,
             pack_zstandard: false,
             pack_speed: PackSpeed::Balanced,
+            draw_with: DrawWith::Auto,
         }
     }
 }
@@ -1641,6 +1658,8 @@ const CHOICES: &[&str] = &[
     "PackAllCores",
     "PackZstandard",
     "PackSpeed",
+    // What draws the windows (render/drawwith.rs).
+    "DrawWith",
 ];
 
 /// The frame rates Settings offers for playing videos; anything else in the file becomes the
@@ -2234,8 +2253,7 @@ pub fn workspaces_message() -> u32 {
     *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("Glint.WorkspacesSaved")) })
 }
 
-fn tell_the_others() {
-    let message = workspaces_message();
+fn tell_the_others(message: u32) {
     if message != 0 {
         // SAFETY: a posted message without pointers; only Glint knows it.
         unsafe {
@@ -2285,6 +2303,55 @@ pub fn with_found(ours: &[Workspace], found: &FoundWorkspaces) -> Option<Vec<Wor
     let mut s = Settings { workspaces: serde_json::from_value(all).ok()?, ..Default::default() };
     s.tidy();
     (s.workspaces != ours).then_some(s.workspaces)
+}
+
+// "Draw with" changes at once in every Glint window, extra ones too: the one that saved it tells
+// the others, as for workspaces.
+
+const DRAW_WITH_KEY: &str = "DrawWith";
+/// Posted to the window when `look_for_draw_with` found another choice.
+pub const WM_APP_DRAW_WITH: u32 = WM_APP + 45;
+static FOUND_DRAW_WITH: Mutex<Option<DrawWith>> = Mutex::new(None);
+
+/// The message every Glint window gets when one of them saved another "Draw with".
+pub fn draw_with_message() -> u32 {
+    static MESSAGE: OnceLock<u32> = OnceLock::new();
+    // SAFETY: a plain call with a constant text.
+    *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("Glint.DrawWithSaved")) })
+}
+
+/// Reads the file's "Draw with" in the background; `window` gets WM_APP_DRAW_WITH.
+pub fn look_for_draw_with(window: HWND) {
+    let window = window.0 as isize;
+    shell::background("look for draw with", move || {
+        let value = {
+            let _writer = writer();
+            read_disk(&file_path()).ok().flatten().and_then(|mut file| file.remove(DRAW_WITH_KEY))
+        };
+        let Some(found) = value.and_then(|v| serde_json::from_value::<DrawWith>(v).ok()) else { return };
+        *FOUND_DRAW_WITH.lock().unwrap_or_else(PoisonError::into_inner) = Some(found);
+        // SAFETY: a posted message without pointers (it goes nowhere if the window is gone).
+        unsafe {
+            let _ = PostMessageW(Some(HWND(window as *mut _)), WM_APP_DRAW_WITH, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+/// What `look_for_draw_with` found, when this window is to take it: it differs from `ours`, and
+/// `ours` wasn't changed here since the file was last read or written.
+pub fn found_draw_with(ours: DrawWith) -> Option<DrawWith> {
+    let found = FOUND_DRAW_WITH.lock().unwrap_or_else(PoisonError::into_inner).take()?;
+    let mut w = writer();
+    let base = w.synced.as_ref().and_then(|s| s.get(DRAW_WITH_KEY)).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+    let take = take_draw_with(base, ours, found)?;
+    if let (Some(synced), Ok(v)) = (w.synced.as_mut(), serde_json::to_value(take)) {
+        synced.insert(DRAW_WITH_KEY.to_string(), v);
+    }
+    Some(take)
+}
+
+fn take_draw_with(base: DrawWith, ours: DrawWith, found: DrawWith) -> Option<DrawWith> {
+    (ours == base && found != ours).then_some(found)
 }
 
 /// The settings with values from a newer Glint after them, as they're written.
@@ -2377,6 +2444,8 @@ fn write_in_order(s: &Settings, number: u64) -> bool {
         }
     };
     let before = disk.as_ref().and_then(|d| d.get(WORKSPACES_KEY).cloned());
+    // (A file from before the setting says Automatic.)
+    let drew_with = disk.as_ref().and_then(|d| d.get(DRAW_WITH_KEY).cloned()).or_else(|| serde_json::to_value(DrawWith::Auto).ok());
     let (merged, extra) = merge(s, w.synced.as_ref(), disk, is_extra_window());
     let text = serde_json::to_string_pretty(&WithExtras { settings: &merged, extra: &extra }).unwrap_or_else(|_| s.to_json());
     match write_atomically(&path, &text) {
@@ -2385,7 +2454,10 @@ fn write_in_order(s: &Settings, number: u64) -> bool {
             WRITTEN.store(number, Ordering::SeqCst);
             w.synced = Some(choices_of(s));
             if serde_json::to_value(&merged.workspaces).ok() != before {
-                tell_the_others();
+                tell_the_others(workspaces_message());
+            }
+            if serde_json::to_value(merged.draw_with).ok() != drew_with {
+                tell_the_others(draw_with_message());
             }
             if w.last_problem.take().is_some() {
                 log::error(&format!("The settings could be saved again ({}).", path.display()));
@@ -2454,6 +2526,23 @@ pub fn save_and_wait(s: Settings, limit: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draw_with_is_saved_in_its_three_words() {
+        assert_eq!(Settings::default().draw_with, DrawWith::Auto);
+        for (value, word) in [(DrawWith::Auto, "auto"), (DrawWith::Gpu, "gpu"), (DrawWith::Cpu, "cpu")] {
+            let Parsed::Good(s) = parse(&format!("{{\"DrawWith\": \"{word}\"}}")) else { panic!("{word}") };
+            assert_eq!(s.draw_with, value);
+        }
+    }
+
+    #[test]
+    fn another_window_s_draw_with_is_taken_unless_it_was_changed_here() {
+        use DrawWith::{Auto, Cpu, Gpu};
+        assert_eq!(take_draw_with(Auto, Auto, Cpu), Some(Cpu));
+        assert_eq!(take_draw_with(Auto, Auto, Auto), None);
+        assert_eq!(take_draw_with(Auto, Gpu, Cpu), None);
+    }
 
     #[test]
     fn defaults_are_the_documented_ones() {

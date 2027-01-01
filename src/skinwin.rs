@@ -3275,6 +3275,12 @@ impl SkinWindow {
             self.renderer.set_origin(0.0, 0.0);
             frame::paint_classic_border(&mut self.renderer, &theme, Rect::new(0.0, 0.0, self.size.0 + 2.0 * b, self.size.1 + 2.0 * b));
         }
+        // A picture whose copy went with a lost graphics device is read again.
+        let lost = self.thumbs.iter().any(|t| t.1.as_ref().is_some_and(|p| p.is_lost())) || self.current_pic.as_ref().is_some_and(|p| p.0.is_lost());
+        if lost {
+            (self.thumbs, self.current_pic, self.thumbs_for) = (Vec::new(), None, None);
+            self.read_pictures(app);
+        }
         if self.renderer.end() == FrameResult::DeviceLost {
             more = true;
         }
