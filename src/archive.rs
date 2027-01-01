@@ -735,12 +735,34 @@ impl RarSet {
 
     /// Each name, with where it comes (in order) among the files: the unpacker names the file
     /// it's at, and this says which one that is, even when a name comes twice.
-    fn names(&self) -> HashMap<Vec<u8>, std::collections::VecDeque<usize>> {
-        let mut names: HashMap<Vec<u8>, std::collections::VecDeque<usize>> = HashMap::new();
+    fn names(&self) -> HashMap<&[u8], std::collections::VecDeque<usize>> {
+        let mut names: HashMap<&[u8], std::collections::VecDeque<usize>> = HashMap::new();
         for (index, m) in self.members.iter().enumerate() {
-            names.entry(m.meta.name.clone()).or_default().push_back(index);
+            names.entry(&m.meta.name).or_default().push_back(index);
         }
         names
+    }
+
+    /// How many of `workers` threads may unpack files of it at the same time. Only in a rar that
+    /// isn't solid, and is in one piece, can a file be got at without unpacking what's before it.
+    /// Each thread keeps as much of what it unpacked as the rar's dictionary is big (gigabytes, in
+    /// some), so there are no more of them than have room in a quarter of the memory free now.
+    fn unpackers(&self, workers: usize, wanted: &[(&Item, &Path)]) -> usize {
+        use rars::ArchiveMemberDetail as D;
+        const MB: u64 = 1 << 20;
+        if workers < 2 || self.solid() || self.parts.len() > 1 {
+            return 1;
+        }
+        let needs = |item: &Item| match self.members.get(item.index).map(|m| &m.detail) {
+            // (Its place may move once as it grows; and up to 16 MB of a file is unpacked before
+            // it's written.)
+            Some(D::Rar50Plus { compression_info, .. }) => rar5_dictionary(*compression_info).min(item.size).saturating_mul(2) + 32 * MB,
+            // (4 MB, but one way of packing text takes far more, and only says so in the data.)
+            _ => 96 * MB,
+        };
+        let most = wanted.iter().map(|(item, _)| needs(item)).max().unwrap_or(MB);
+        let room = free_memory().map_or(4, |free| free / 4 / most);
+        workers.min(usize::try_from(room).unwrap_or(usize::MAX)).max(1)
     }
 
     /// The error for a wanted file that runs on into a part that isn't there.
@@ -764,7 +786,7 @@ impl RarSet {
             return self.parts[0]
                 .extract_with_control(options, |m| {
                     use rars::ExtractionDecision as D;
-                    let Some(index) = names.get_mut(&m.meta.name).and_then(std::collections::VecDeque::pop_front) else { return Ok(D::Skip) };
+                    let Some(index) = names.get_mut(m.meta.name.as_slice()).and_then(std::collections::VecDeque::pop_front) else { return Ok(D::Skip) };
                     Ok(match decide(index) {
                         RarStep::Take(out) => D::Extract(out),
                         RarStep::Stop => D::Stop,
@@ -778,7 +800,7 @@ impl RarSet {
         // one wanted.
         let mut stopped = false;
         let result = rars::extract_volumes_to_with_options(&self.parts, options, |meta| {
-            let Some(index) = names.get_mut(&meta.name).and_then(std::collections::VecDeque::pop_front) else { return Ok(Box::new(io::sink()) as Box<dyn Write>) };
+            let Some(index) = names.get_mut(meta.name.as_slice()).and_then(std::collections::VecDeque::pop_front) else { return Ok(Box::new(io::sink()) as Box<dyn Write>) };
             match decide(index) {
                 RarStep::Take(out) => Ok(out),
                 RarStep::Skip => Ok(Box::new(io::sink())),
@@ -793,6 +815,14 @@ impl RarSet {
             r => r,
         }
     }
+}
+
+/// How big the dictionary of a RAR 5 or 7 file is, from its "compression information" field.
+fn rar5_dictionary(info: u64) -> u64 {
+    // (Bits 0-5: the version of the packing, 1 for RAR 7, whose sizes also come in 32nds.)
+    let newer = info & 0x3F != 0;
+    let base = 0x2_0000u64 << ((info >> 10) & if newer { 0x1F } else { 0x0F });
+    if newer { base + base / 32 * ((info >> 15) & 0x1F) } else { base }
 }
 
 fn list_rar(set: &RarSet) -> Vec<Item> {
@@ -1931,7 +1961,9 @@ struct RarOut {
     modified: u64,
     size: u64,
     written: u64,
-    meter: std::rc::Rc<Meter>,
+    meter: Arc<Meter>,
+    /// What went wrong here, in plain words (the unpacker's own errors say less).
+    problem: std::rc::Rc<RefCell<Option<String>>>,
     /// The files unpacked whole so far.
     whole: std::rc::Rc<RefCell<HashSet<PathBuf>>>,
 }
@@ -1939,12 +1971,12 @@ struct RarOut {
 impl Write for RarOut {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if let Err(e) = self.file.write_all(buf) {
-            self.meter.fail(write_error(&self.path, &e));
+            *self.problem.borrow_mut() = Some(write_error(&self.path, &e));
             return Err(io::Error::other("stopped"));
         }
         self.written += buf.len() as u64;
         if !self.meter.add(buf.len() as u64) {
-            self.meter.fail(CANCELLED.to_string());
+            *self.problem.borrow_mut() = Some(CANCELLED.to_string());
             return Err(io::Error::other("stopped"));
         }
         Ok(buf.len())
@@ -1967,59 +1999,76 @@ impl Drop for RarOut {
 }
 
 fn extract_rar(job: &Job, a: &RarSet, files: &[(&Item, &Path)]) -> Result<(), String> {
-    let (archive, meter) = (job.archive, job.meter);
-    let wanted: HashMap<usize, (&Item, &Path)> = files.iter().map(|&(item, out)| (item.index, (item, out))).collect();
-    let Some(&last) = wanted.keys().max() else { return Ok(()) };
     // A file that runs on into a part that isn't there: said before anything is written.
     if let Some(why) = files.iter().find_map(|(item, _)| a.cut_off(item)) {
         return Err(why);
     }
-    let local = std::rc::Rc::new(Meter { total: meter.total, done: AtomicU64::new(meter.done()), problem: Mutex::new(None), stopped: AtomicBool::new(false) });
+    let wanted: HashMap<usize, (&Item, &Path)> = files.iter().map(|&(item, out)| (item.index, (item, out))).collect();
+    // Each thread goes through the rar from its start, and takes every wanted file that no other
+    // one has begun (`begun`) as it gets to it.
+    let begun: Mutex<HashSet<usize>> = Mutex::default();
+    let workers = a.unpackers(job.workers, files);
+    // (The files being written count for themselves, so they need a meter of their own to hold on to.)
+    let local = Arc::new(Meter { total: job.meter.total, done: AtomicU64::new(job.meter.done()), problem: Mutex::new(None), stopped: AtomicBool::new(false) });
+    let result = at_once(&local, workers, workers, &mut (), &|| Some(()), &|_, _, _| extract_rar_files(job, a, &wanted, &begun, &local));
+    job.meter.set_done(local.done());
+    result?;
+    let begun = begun.into_inner().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, (item, _))) = wanted.iter().find(|(i, _)| !begun.contains(i)) {
+        return Err(format!("Failed to unpack \u{201c}{}\u{201d} from this rar file.", folder::file_name(&item.path)));
+    }
+    Ok(())
+}
+
+/// One thread's go through the rar, for [`extract_rar`].
+fn extract_rar_files(job: &Job, a: &RarSet, wanted: &HashMap<usize, (&Item, &Path)>, begun: &Mutex<HashSet<usize>>, meter: &Arc<Meter>) -> Result<(), String> {
+    let archive = job.archive;
+    let Some(&last) = wanted.keys().max() else { return Ok(()) };
     let whole: std::rc::Rc<RefCell<HashSet<PathBuf>>> = std::rc::Rc::default();
+    let problem: std::rc::Rc<RefCell<Option<String>>> = std::rc::Rc::default();
     let mut made: Vec<(usize, PathBuf)> = Vec::new();
     let mut failed: Option<String> = None;
     let result = a.run(job.password, &mut |index| {
-        if index > last {
+        if index > last || meter.stopped() {
             return RarStep::Stop;
         }
-        match wanted.get(&index) {
-            Some(&(item, out)) => match new_file(out, job.mark) {
-                Ok(file) => {
-                    made.push((index, out.to_path_buf()));
-                    RarStep::Take(Box::new(RarOut { file, path: out.to_path_buf(), modified: item.modified, size: item.size, written: 0, meter: local.clone(), whole: whole.clone() }))
-                }
-                Err(why) => {
-                    failed = Some(why);
-                    RarStep::Stop
-                }
-            },
-            None => RarStep::Skip,
+        let Some(&(item, out)) = wanted.get(&index) else { return RarStep::Skip };
+        if !begun.lock().unwrap_or_else(|e| e.into_inner()).insert(index) {
+            return RarStep::Skip;
+        }
+        if !crate::copyqueue::between_items() {
+            failed = Some(CANCELLED.to_string());
+            return RarStep::Stop;
+        }
+        match new_file(out, job.mark) {
+            Ok(file) => {
+                made.push((index, out.to_path_buf()));
+                RarStep::Take(Box::new(RarOut { file, path: out.to_path_buf(), modified: item.modified, size: item.size, written: 0, meter: meter.clone(), problem: problem.clone(), whole: whole.clone() }))
+            }
+            Err(why) => {
+                failed = Some(why);
+                RarStep::Stop
+            }
         }
     });
-    meter.set_done(local.done());
     // A file begun but not finished (an error, CANCEL) goes again; after an error, so does the last
     // one begun, even when it's all there (a rar4 file checks its data only once it's all out).
     let whole = whole.borrow();
-    let last_begun = made.last().map(|(_, p)| p.clone()).filter(|_| result.is_err());
-    let half = made.iter().filter(|(_, p)| !whole.contains(p) || last_begun.as_ref() == Some(p));
+    // (Without one, all that was begun is whole: the unpacker stops only between files.)
+    let last_begun = made.last().map(|(_, p)| p.clone());
+    let half = made.iter().filter(|(_, p)| result.is_err() && (!whole.contains(p) || last_begun.as_ref() == Some(p)));
     let mut half_locked = false;
     for (index, path) in half {
         half_locked |= wanted.get(index).is_some_and(|(item, _)| item.locked);
         let _ = std::fs::remove_file(path);
     }
-    if let Some(why) = local.take_problem().or(failed) {
+    if let Some(why) = problem.borrow_mut().take().or(failed) {
         return Err(why);
     }
-    if let Err(e) = result {
-        return Err(match e.kind() {
-            rars::ErrorKind::ChecksumMismatch if half_locked => needs_password(archive, true),
-            _ => rar_error(archive, &e),
-        });
-    }
-    if let Some((_, (item, _))) = wanted.iter().find(|(i, _)| !made.iter().any(|(m, _)| m == *i)) {
-        return Err(format!("Failed to unpack \u{201c}{}\u{201d} from this rar file.", folder::file_name(&item.path)));
-    }
-    Ok(())
+    result.map_err(|e| match e.kind() {
+        rars::ErrorKind::ChecksumMismatch if half_locked => needs_password(archive, true),
+        _ => rar_error(archive, &e),
+    })
 }
 
 /// Copies one file's data out of the archive to `out`, then gives it the time it had in the
@@ -3201,13 +3250,16 @@ fn lzma2_setup(bytes: u64, cores: usize, most_dict: u32) -> (u32, u32) {
 /// at least: on a PC short of memory a big 7z is packed by fewer threads rather than pushing
 /// everything else out to the page file.
 fn packers_with_room() -> usize {
+    free_memory().map_or(MOST_THREADS, |free| ((free / 4 / (12 * u64::from(LEVEL_DICT))) as usize).max(1))
+}
+
+/// How many bytes of the PC's memory are free now. None when Windows doesn't say.
+fn free_memory() -> Option<u64> {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut status = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     // SAFETY: a plain query filling our own struct, its size given.
-    if unsafe { GlobalMemoryStatusEx(&mut status) }.is_err() {
-        return MOST_THREADS;
-    }
-    ((status.ullAvailPhys / 4 / (12 * u64::from(LEVEL_DICT))) as usize).max(1)
+    unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
+    Some(status.ullAvailPhys)
 }
 
 /// How far unpacking or packing is, for the copy queue's list (copyqueue.rs) - and whether it was

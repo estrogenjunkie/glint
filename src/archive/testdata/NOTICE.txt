@@ -3,3 +3,4 @@ Apache-2.0. Passwords: rar5-locked, rar5-hidden, rar4-locked, rar4-hidden "passw
 rar7-hidden "Password"; rar4-mixed "known-pass"; rar4-unicode "test".
 The .zip and .7z files were made with 7-Zip, password "Secret123".
 split\*: made with WinRAR for Glint's tests
+rar5-many.rar and rar4-many.rar (60 small files, not solid): made with the rars project's own packer.

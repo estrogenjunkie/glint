@@ -3188,3 +3188,74 @@ fn a_few_small_files_are_unpacked_one_by_one() {
     assert!((1..=MOST_AT_ONCE).contains(&at_once(&here, &many(1000, 1000))));
     assert!(at_once(&here, &many(2, 1 << 30)) <= 2);
 }
+
+#[test]
+fn a_rars_files_are_unpacked_at_once() {
+    let t = Scratch::new("raronce");
+    for (name, password) in [("rar5-many.rar", ""), ("rar4-many.rar", ""), ("rar5-plain.rar", ""), ("rar5-solid.rar", ""), ("rar5-locked.rar", "password"), ("rar4-locked.rar", "password"), ("rar4-mixed.rar", "known-pass")] {
+        let rar = fixture(&t.0, name);
+        if !password.is_empty() {
+            set_password(&rar, password);
+        }
+        let unpacked = |workers: usize| {
+            let out = t.dir(&format!("{name} {workers}"));
+            at_a_time(workers, || extract_all(&rar, &s(&out), &mut Vec::new())).unwrap_or_else(|e| panic!("{name}, {workers} at once: {e}"));
+            all_under(&out)
+        };
+        let one = unpacked(1);
+        assert!(!one.is_empty());
+        for workers in [2, 8] {
+            assert!(unpacked(workers) == one, "{name}, {workers} at once");
+        }
+        if name.contains("many") {
+            assert_eq!(one.values().filter(|(data, _)| data.is_some()).count(), 60, "{name}");
+            let want = "this is file 33 ".repeat(33 * 7 + 1).into_bytes();
+            assert!(one["d3\\f33.txt"].0.as_ref() == Some(&want), "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_damaged_file_in_a_rar_stops_them_all_and_leaves_no_half() {
+    let t = Scratch::new("rarbad");
+    for name in ["rar5-many.rar", "rar4-many.rar"] {
+        let rar = PathBuf::from(fixture(&t.0, name));
+        let good = t.dir(&format!("good {name}"));
+        extract_all(&s(&rar), &s(&good), &mut Vec::new()).expect("unpack");
+        let good = files_under(&good);
+        // The packed data of the 41st file comes after its name in its header.
+        let mut bytes = std::fs::read(&rar).expect("read");
+        let at = bytes.windows(7).position(|w| w == b"f40.txt").expect("its header") + 7 + 24;
+        bytes[at] ^= 0xFF;
+        std::fs::write(&rar, bytes).expect("write");
+        for workers in [1, 6] {
+            let out = t.dir(&format!("out {name} {workers}"));
+            let mut made = Vec::new();
+            let err = at_a_time(workers, || extract_all(&s(&rar), &s(&out), &mut made)).expect_err("damaged");
+            assert_eq!(err, DAMAGED_RAR, "{name} {workers}");
+            let there = files_under(&out);
+            assert!(there.len() < 60 && !there.contains_key("d0\\f40.txt"), "{name} {workers}: {}", there.len());
+            assert!(there.iter().all(|(n, d)| good[n] == *d), "{name} {workers}: what's there is whole");
+            assert_eq!(made.len(), 5);
+        }
+    }
+}
+
+#[test]
+fn a_rars_dictionary_and_room_say_how_many_threads() {
+    assert_eq!(rar5_dictionary(0), 128 << 10);
+    assert_eq!(rar5_dictionary(8 << 10), 32 << 20);
+    assert_eq!(rar5_dictionary(1 | 8 << 10 | 16 << 15), 48 << 20, "RAR 7 has sizes in between");
+    let t = Scratch::new("rarroom");
+    let rar = |name: &str| match list(&fixture(&t.0, name)).expect("list") {
+        (Opened::Rar(set), items) => (set, items),
+        _ => panic!("a rar"),
+    };
+    let out = Path::new("C:\\out");
+    for (name, most) in [("rar5-many.rar", 8), ("rar5-solid.rar", 1)] {
+        let (set, items) = rar(name);
+        let files: Vec<(&Item, &Path)> = items.iter().map(|i| (i, out)).collect();
+        assert!((1..=most).contains(&set.unpackers(8, &files)), "{name}");
+        assert_eq!(set.unpackers(1, &files), 1);
+    }
+}
