@@ -19,7 +19,7 @@
 //! never shows, never takes the focus and touches no settings.
 
 use std::ffi::c_void;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -57,8 +57,8 @@ use crate::log;
 /// How long the stand-in waits for Windows' question. Windows asks within a moment of starting
 /// glint.exe (it looks for the folder's window over and over); a busy PC can take a few seconds.
 const WAIT: Duration = Duration::from_secs(5);
-/// How long Windows may take to make Glint's stand-in known, before the folder is handed over anyway.
-const READY_WAIT: Duration = Duration::from_millis(1000);
+/// Windows taking longer than this to let the stand-in into its list is written to the log.
+const SLOW: Duration = Duration::from_millis(1000);
 /// How long to look for the main Glint's door with the file to select (it may be starting).
 const SEND_WAIT: Duration = Duration::from_secs(10);
 /// The stand-in window's "Windows asked for a file" message (the files are in `Asked`).
@@ -73,12 +73,19 @@ const MORE_TIMER: usize = 2;
 /// its own.)
 type Asked = Arc<std::sync::Mutex<Vec<String>>>;
 
-/// The stand-in, while it waits on its thread.
+/// The stand-in: on its way into Windows' list, or waiting there, on its thread.
 pub struct StandIn {
     thread: JoinHandle<()>,
-    /// Its window (None while Windows hasn't let it in yet: `ready` brings it).
-    window: Option<isize>,
-    ready: Option<mpsc::Receiver<Option<isize>>>,
+    state: Arc<State>,
+}
+
+/// What the stand-in's thread and the one that started it tell each other.
+#[derive(Default)]
+struct State {
+    /// Its window (0 until it has one).
+    window: AtomicIsize,
+    /// It isn't wanted any more (`cancel`).
+    cancelled: AtomicBool,
 }
 
 /// The names Windows asked for, as one `Target::select` (several joined by
@@ -101,23 +108,25 @@ impl StandIn {
         let _ = self.thread.join();
     }
 
-    /// The stand-in goes now (this glint.exe opens a window of its own: no main Glint to tell).
+    /// The stand-in goes by itself, as soon as it can (this glint.exe opens a window of its own: no
+    /// main Glint to tell). Doesn't wait for that.
     pub fn cancel(self) {
-        // (Not in Windows' list yet: its window comes when it is, or it has ended.)
-        let window = self.window.or_else(|| self.ready.as_ref().and_then(|r| r.recv_timeout(WAIT).ok().flatten()));
-        if let Some(window) = window {
+        // (In this order: a stand-in without a window yet looks at `cancelled` once it has one.)
+        self.state.cancelled.store(true, Ordering::SeqCst);
+        let window = self.state.window.load(Ordering::SeqCst);
+        if window != 0 {
             // SAFETY: a post to a window of ours (fails harmlessly if it's gone already).
             unsafe {
                 let _ = PostMessageW(Some(HWND(window as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }
-        let _ = self.thread.join();
     }
 }
 
 /// Puts the stand-in for `target`'s folder in Windows' list of folder windows, if Windows might ask
-/// about a file in it: a folder on disk (not a file, a zip, This PC or a shell place). Returns once
-/// it is in the list (or that failed), so Windows finds it as soon as it looks.
+/// about a file in it: a folder on disk (not a file, a zip, This PC or a shell place). Returns at
+/// once: getting into the list can take a while (Explorer answers for it), and Windows keeps looking
+/// for much longer than that. So a glint.exe that ends waits for the stand-in first (`wait`).
 pub fn start(target: &Target) -> Option<StandIn> {
     start_with(target, |t| {
         if !life::send(&Request::Open(Some(t)), SEND_WAIT) {
@@ -128,32 +137,25 @@ pub fn start(target: &Target) -> Option<StandIn> {
 
 /// `start`, with what to do with the folder and file Windows asked for (tests catch it).
 fn start_with(target: &Target, deliver: impl FnOnce(Target) + Send + 'static) -> Option<StandIn> {
-    if !wanted(target) {
+    if target.select.is_some() || target.folder.is_empty() {
         return None;
     }
-    let dir = target.folder.clone();
-    let (ready_tx, ready_rx) = mpsc::channel::<Option<isize>>();
+    let target = target.clone();
+    let state = Arc::new(State::default());
+    let its = state.clone();
     let thread = std::thread::Builder::new()
         .name("show in folder".into())
-        .spawn(move || run(&dir, &ready_tx, deliver))
+        // (`wanted` looks at the disk, so on this thread too.)
+        .spawn(move || {
+            if wanted(&target) {
+                run(&target.folder, &its, deliver);
+            }
+        })
         .ok()?;
-    match ready_rx.recv_timeout(READY_WAIT) {
-        Ok(Some(window)) => Some(StandIn { thread, window: Some(window), ready: None }),
-        // It couldn't get in the list (no Explorer running, say): it has ended already.
-        Ok(None) => {
-            let _ = thread.join();
-            None
-        }
-        // Slow to get in: it carries on by itself and the folder doesn't wait for it - but this
-        // glint.exe still waits for it before it ends (`wait`), or the stand-in would go with it.
-        Err(_) => {
-            log::line("show in folder: Windows was slow to take the stand-in");
-            Some(StandIn { thread, window: None, ready: Some(ready_rx) })
-        }
-    }
+    Some(StandIn { thread, state })
 }
 
-/// Whether Windows might ask about a file in `target`'s folder.
+/// Whether Windows might ask about a file in `target`'s folder. (Looks at the disk.)
 fn wanted(target: &Target) -> bool {
     if target.select.is_some() || target.folder.is_empty() || crate::archive::is_archive_name(&target.folder) {
         return false;
@@ -162,17 +164,24 @@ fn wanted(target: &Target) -> bool {
 }
 
 /// The stand-in's thread: its own COM apartment and window, in the list until asked or timed out.
-fn run(dir: &str, ready: &mpsc::Sender<Option<isize>>, deliver: impl FnOnce(Target)) {
+fn run(dir: &str, state: &State, deliver: impl FnOnce(Target)) {
     // SAFETY: this thread's own apartment, undone at the end of this function.
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
     let started = Instant::now();
     let window = make_window();
     let asked = Asked::default();
     let listed = window.and_then(|w| List::enter(dir, w, asked.clone()));
-    let _ = ready.send(listed.as_ref().map(|_| window.map_or(0, |w| w.0 as isize)));
+    if started.elapsed() > SLOW {
+        log::line(&format!("show in folder: Windows took {} ms to take the stand-in", started.elapsed().as_millis()));
+    }
     if let (Some(w), Some(list)) = (window, listed) {
-        pump(w);
-        if let Some(names) = asked.lock().ok().and_then(|mut a| selection(std::mem::take(&mut *a))) {
+        // (In this order: whoever cancels it either sees the window or is seen here.)
+        state.window.store(w.0 as isize, Ordering::SeqCst);
+        if !state.cancelled.load(Ordering::SeqCst) {
+            pump(w);
+        }
+        let names = asked.lock().ok().and_then(|mut a| selection(std::mem::take(&mut *a)));
+        if let Some(names) = names.filter(|_| !state.cancelled.load(Ordering::SeqCst)) {
             log::line(&format!("show in folder: Windows asked for {names:?} in {dir:?} after {} ms", started.elapsed().as_millis()));
             deliver(Target { folder: dir.to_string(), select: Some(names) });
         }
@@ -643,6 +652,7 @@ impl IWebBrowserApp_Impl for StandInView_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
     use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFindLastID, ILFree, SHOpenFolderAndSelectItems, SWFO_NEEDDISPATCH};
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
@@ -669,6 +679,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Waits until Windows finds the stand-in for `folder` in its list, looking again and again as
+    /// it does itself. Tests ask Windows to show a folder only then: otherwise it would open the
+    /// folder with whatever opens folders on this PC.
+    fn wait_until_listed(folder: &str) {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            // SAFETY: test-only shell calls on this thread's apartment; the VARIANT is cleared.
+            let found = unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).unwrap();
+                let pidl = Pidl::of(folder).unwrap();
+                let mut at = InitVariantFromBuffer(pidl.0 as *const c_void, ILGetSize(Some(pidl.0))).unwrap();
+                let mut hwnd = 0i32;
+                let found = windows.FindWindowSW(&at, &VARIANT::default(), SWC_BROWSER, &mut hwnd, SWFO_NEEDDISPATCH);
+                let _ = VariantClear(&mut at);
+                found.is_ok() && hwnd != 0
+            };
+            if found {
+                return;
+            }
+            assert!(Instant::now() < until, "Windows doesn't see the stand-in: stopping before it would open another program");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The folder doesn't wait for the stand-in: starting it and sending it away both return at
+    /// once, and one sent away goes from Windows' list by itself, without handing anything over.
+    #[test]
+    fn nothing_waits_for_the_stand_in() {
+        if crate::frame::is_wine() {
+            return;
+        }
+        let dir = temp_dir("quick");
+        let target = Target { folder: dir.to_string_lossy().into_owned(), select: None };
+        // Sent away on its way into the list, and once in it.
+        for listed in [false, true] {
+            let begun = Instant::now();
+            let stand_in = start_with(&target, |t| panic!("nobody asked, but {t:?} was handed over")).unwrap();
+            assert!(begun.elapsed() < Duration::from_millis(200), "starting took {:?}", begun.elapsed());
+            if listed {
+                wait_until_listed(&target.folder);
+                // (Windows sees it a moment before its thread has said which window it is.)
+                while stand_in.state.window.load(Ordering::SeqCst) == 0 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            let StandIn { thread, state } = stand_in;
+            let (done_tx, done) = mpsc::channel();
+            let waits = std::thread::spawn(move || {
+                let went = thread.join().is_ok();
+                let _ = done_tx.send(went);
+            });
+            let begun = Instant::now();
+            StandIn { thread: std::thread::spawn(|| {}), state }.cancel();
+            assert!(begun.elapsed() < Duration::from_millis(200), "sending it away took {:?}", begun.elapsed());
+            assert_eq!(done.recv_timeout(WAIT - Duration::from_secs(1)), Ok(true), "it goes well before its time is up");
+            waits.join().unwrap();
+        }
+        // A folder that isn't there: its thread ends by itself, so `wait` doesn't sit there.
+        let begun = Instant::now();
+        let gone = Target { folder: dir.join("gone").to_string_lossy().into_owned(), select: None };
+        start_with(&gone, |_| {}).unwrap().wait();
+        assert!(begun.elapsed() < WAIT / 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// What a browser's "Show in folder" does (SHOpenFolderAndSelectItems, as Chrome and Firefox call
     /// it): Windows finds the stand-in, asks it for the file, and the file reaches Glint. Windows
     /// doesn't sit and wait for 20 seconds either. Real Windows only (Wine has no folder windows).
@@ -686,21 +762,12 @@ mod tests {
             let folder = dir.to_string_lossy().into_owned();
             let (tx, rx) = mpsc::channel();
             let stand_in = start_with(&Target { folder: folder.clone(), select: None }, move |t| tx.send(t).unwrap())
-                .expect("the stand-in gets into Windows' list of folder windows");
-            // Windows must find it before it is asked to show the folder: otherwise it would open the
-            // folder with whatever opens folders on this PC.
+                .expect("the stand-in");
+            wait_until_listed(&folder);
             let file = wide(&dir.join(name).to_string_lossy());
             let dir_w = wide(&folder);
             // SAFETY: test-only shell calls on this thread's apartment; every list made is freed.
             unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-                let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).unwrap();
-                let pidl = Pidl::of(&folder).unwrap();
-                let mut at = InitVariantFromBuffer(pidl.0 as *const c_void, ILGetSize(Some(pidl.0))).unwrap();
-                let mut hwnd = 0i32;
-                let found = windows.FindWindowSW(&at, &VARIANT::default(), SWC_BROWSER, &mut hwnd, SWFO_NEEDDISPATCH);
-                let _ = VariantClear(&mut at);
-                assert!(found.is_ok() && hwnd != 0, "Windows doesn't see the stand-in: stopping before it would open another program");
                 let folder_pidl = ILCreateFromPathW(PCWSTR(dir_w.as_ptr()));
                 let file_pidl = ILCreateFromPathW(PCWSTR(file.as_ptr()));
                 assert!(!folder_pidl.is_null() && !file_pidl.is_null());
@@ -721,6 +788,7 @@ mod tests {
         let folder = dir.to_string_lossy().into_owned();
         let (tx, rx) = mpsc::channel();
         let stand_in = start_with(&Target { folder: folder.clone(), select: None }, move |t| tx.send(t).unwrap()).expect("the stand-in");
+        wait_until_listed(&folder);
         // SAFETY: as above.
         unsafe {
             let dir_w = wide(&folder);
