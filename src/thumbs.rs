@@ -30,6 +30,8 @@
 //!   neither works, GetImage again for the icon (then Windows' big system icon). Handlers can be
 //!   slow (a long video, a sleeping network drive), so none of this happens on the UI thread. One
 //!   more thread starts when all are busy; each ends after a few idle seconds.
+//! - They run gently, so games and other apps stay smooth - but for a moment after a folder is
+//!   opened (HURRY), when someone is waiting for the pictures on screen, as ordinary threads.
 //! - Newest request first, at most MAX_WAITING waiting.
 //! - Generations: every frame the window paints is one ([`begin_frame`]). A request nobody asked for
 //!   again during the last two frames (scrolled away, the selection moved on) is dropped before the
@@ -85,6 +87,8 @@ const MAX_WAITING: usize = 64;
 const MAX_THREADS: usize = 4;
 /// A thread ends after waiting this long with nothing to do.
 const IDLE_END: Duration = Duration::from_secs(3);
+/// For this long after a folder is opened, its thumbnails are made at normal priority.
+const HURRY: Duration = Duration::from_secs(2);
 /// While pictures stream in, the window is repainted at most this often.
 const REPAINT_EVERY: Duration = Duration::from_millis(30);
 /// The biggest thumbnail made. Bigger requests get this size (the Space preview decodes pictures
@@ -312,6 +316,12 @@ pub fn begin_frame() {
     });
 }
 
+/// A folder was just opened: the pictures it asks for in the next moment are made at normal
+/// priority (HURRY), then gently again.
+pub fn folder_opened() {
+    SERVICE.with(|s| s.borrow().hurry());
+}
+
 /// Forgets every picture and every request (Glint going to the background gives memory back).
 pub fn clear() {
     SERVICE.with(|s| s.borrow_mut().clear());
@@ -380,6 +390,15 @@ struct Queue {
     /// Threads there are, and how many of them wait for a job.
     threads: usize,
     idle: usize,
+    /// Until then the threads don't have to be gentle (`folder_opened`).
+    hurry_until: Option<Instant>,
+}
+
+impl Queue {
+    /// Whether a job taken at `now` is worked on gently.
+    fn gentle(&self, now: Instant) -> bool {
+        self.hurry_until.is_none_or(|until| now >= until)
+    }
 }
 
 struct Job {
@@ -404,7 +423,7 @@ impl Service {
     fn new() -> Service {
         let (tx, rx) = channel();
         let shared = Arc::new(Shared {
-            queue: Mutex::new(Queue { jobs: VecDeque::new(), threads: 0, idle: 0 }),
+            queue: Mutex::new(Queue { jobs: VecDeque::new(), threads: 0, idle: 0, hurry_until: None }),
             ready: Condvar::new(),
             frame: AtomicU64::new(1),
             hwnd: AtomicIsize::new(0),
@@ -494,7 +513,11 @@ impl Service {
 
     fn start_thread(&self) -> bool {
         let (shared, tx) = (self.shared.clone(), self.tx.clone());
-        shell::quiet_background("thumbnails", move || work(&shared, &tx))
+        shell::background("thumbnails", move || work(&shared, &tx))
+    }
+
+    fn hurry(&self) {
+        self.shared.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).hurry_until = Some(Instant::now() + HURRY);
     }
 
     /// Takes in what the thread finished.
@@ -570,7 +593,11 @@ impl Service {
     }
 
     fn clear(&mut self) {
-        self.shared.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).jobs.clear();
+        {
+            let mut q = self.shared.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            q.jobs.clear();
+            q.hurry_until = None; // (nobody is looking)
+        }
         while self.rx.try_recv().is_ok() {}
         self.known.clear();
         self.bytes = 0;
@@ -583,8 +610,13 @@ fn most_threads() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, MAX_THREADS)
 }
 
-/// A worker: takes the newest job, makes its picture, sends it back and repaints the window.
+/// A worker: takes the newest job, makes its picture, sends it back and repaints the window. Gently,
+/// but for the moment after a folder is opened (`Queue::gentle`).
 fn work(shared: &Shared, tx: &Sender<Done>) {
+    let mut gentle = shared.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).gentle(Instant::now());
+    if gentle {
+        shell::quiet_thread();
+    }
     let _com = ComGuard::init();
     let wic = wic_factory();
     let verbose = std::env::var_os("GLINT_THUMB_LOG").is_some();
@@ -592,11 +624,11 @@ fn work(shared: &Shared, tx: &Sender<Done>) {
     // A picture went back without a repaint (it waited for the next one).
     let mut owed = false;
     loop {
-        let (job, more) = {
+        let (job, more, gently) = {
             let mut q = shared.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             loop {
                 if let Some(j) = q.jobs.pop_front() {
-                    break (j, !q.jobs.is_empty());
+                    break (j, !q.jobs.is_empty(), q.gentle(Instant::now()));
                 }
                 // Nothing left (the rest were dropped, say): what went back is drawn now.
                 if std::mem::take(&mut owed) {
@@ -620,6 +652,14 @@ fn work(shared: &Shared, tx: &Sender<Done>) {
                 return;
             }
             continue;
+        }
+        if gently != gentle {
+            gentle = gently;
+            if gentle {
+                shell::quiet_thread();
+            } else {
+                shell::ordinary_thread();
+            }
         }
         let started = Instant::now();
         let (picture, how) = make(&job.path, job.px, wic.as_ref());
@@ -1420,6 +1460,20 @@ pub(crate) fn tiff_for_tests(w: u16, h: u16, orientation: u16, rgb: &[[u8; 3]]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pictures are made at normal priority only for a moment after a folder is opened, and not once
+    /// Glint has gone to the background.
+    #[test]
+    fn thumbnails_hurry_only_just_after_a_folder_is_opened() {
+        let mut s = Service::new();
+        let gentle = |s: &Service, after: Duration| s.shared.queue.lock().unwrap().gentle(Instant::now() + after);
+        assert!(gentle(&s, Duration::ZERO), "gentle to begin with");
+        s.hurry();
+        assert!(!gentle(&s, Duration::ZERO) && !gentle(&s, HURRY / 2));
+        assert!(gentle(&s, HURRY + Duration::from_millis(1)));
+        s.clear();
+        assert!(gentle(&s, Duration::ZERO));
+    }
 
     #[test]
     fn a_blurred_wallpaper_is_read_smaller_and_blurred_as_much() {

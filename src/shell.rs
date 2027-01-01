@@ -45,7 +45,7 @@ pub fn background(name: &str, job: impl FnOnce() + Send + 'static) -> bool {
 }
 
 /// Like [`background`], for work nobody is waiting on second by second (folder sizes, searches,
-/// thumbnails, the search index): the thread runs gently, as Windows' efficiency mode does, so
+/// the search index): the thread runs gently, as Windows' efficiency mode does, so
 /// games and other apps stay smooth. Results are the same, just a little slower under load.
 pub fn quiet_background(name: &str, job: impl FnOnce() + Send + 'static) -> bool {
     std::thread::Builder::new()
@@ -61,19 +61,29 @@ pub fn quiet_background(name: &str, job: impl FnOnce() + Send + 'static) -> bool
 /// cores at a lower clock) and a priority a step below normal. Windows 10 before 1709 doesn't know
 /// EcoQoS; the priority still applies. Needs no admin.
 pub fn quiet_thread() {
+    set_thread(true);
+}
+
+/// Makes the calling thread an ordinary one again after [`quiet_thread`]: normal priority, and
+/// Windows decides on the rest as for any thread (so while Glint is hidden, or its copy queue works,
+/// this thread is as gentle as the whole of Glint: see [`efficiency_mode`]).
+pub fn ordinary_thread() {
+    set_thread(false);
+}
+
+fn set_thread(quiet: bool) {
     use windows::Win32::System::Threading::{
         GetCurrentThread, SetThreadInformation, SetThreadPriority, ThreadPowerThrottling, THREAD_POWER_THROTTLING_CURRENT_VERSION,
         THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_BELOW_NORMAL,
+        THREAD_PRIORITY_NORMAL,
     };
-    let state = THREAD_POWER_THROTTLING_STATE {
-        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
-        ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
-        StateMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
-    };
+    // (Both 0: Windows decides.)
+    let slowed = if quiet { THREAD_POWER_THROTTLING_EXECUTION_SPEED } else { 0 };
+    let state = THREAD_POWER_THROTTLING_STATE { Version: THREAD_POWER_THROTTLING_CURRENT_VERSION, ControlMask: slowed, StateMask: slowed };
     // SAFETY: the pseudo-handle of this thread; `state` lives through the call.
     unsafe {
         let _ = SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &state as *const _ as *const core::ffi::c_void, std::mem::size_of::<THREAD_POWER_THROTTLING_STATE>() as u32);
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        let _ = SetThreadPriority(GetCurrentThread(), if quiet { THREAD_PRIORITY_BELOW_NORMAL } else { THREAD_PRIORITY_NORMAL });
     }
 }
 
@@ -540,6 +550,25 @@ mod tests {
         let after = unsafe { GetPriorityClass(GetCurrentProcess()) };
         assert_eq!(working, BELOW_NORMAL_PRIORITY_CLASS.0);
         assert_eq!(after, NORMAL_PRIORITY_CLASS.0);
+    }
+
+    /// A quiet thread runs below others and can be made an ordinary one again - never more than that.
+    #[test]
+    fn a_quiet_thread_can_be_ordinary_again() {
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL};
+        // SAFETY: a plain query on the calling thread's pseudo-handle.
+        let priority = || unsafe { GetThreadPriority(GetCurrentThread()) };
+        // (On a thread of its own: the test's own thread stays as it is.)
+        std::thread::spawn(move || {
+            super::quiet_thread();
+            assert_eq!(priority(), THREAD_PRIORITY_BELOW_NORMAL.0);
+            super::ordinary_thread();
+            assert_eq!(priority(), THREAD_PRIORITY_NORMAL.0);
+            super::quiet_thread();
+            assert_eq!(priority(), THREAD_PRIORITY_BELOW_NORMAL.0);
+        })
+        .join()
+        .unwrap();
     }
 
     use super::quote_arg;

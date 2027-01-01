@@ -3150,6 +3150,7 @@ pub(crate) fn apply_listing(t: &mut Tab, folder: Folder) {
     let keep: Vec<String> = if keep_old { t.selected_entries().iter().map(|&i| t.folder.entries[i].key()).collect() } else { Vec::new() };
     let focus_name = t.focus.filter(|_| keep_old).and_then(|i| t.folder.entries.get(i)).map(|e| e.key());
     if folder.path != t.folder.path {
+        crate::thumbs::folder_opened(); // (someone is waiting for its pictures)
         t.tree.clear(); // another folder: nothing in it is open in the tree yet
         t.column_now = false; // a column picked for now was for the folder it left
         // Another folder: the view the rules give it, or the tab's own.
