@@ -1,5 +1,21 @@
 # Changelog
 
+## 27.1.1 · 01/01/2027 17:59
+
+- Added Convert for pictures, right-click > Convert
+- Added Git status, Settings > File list > Git status
+- Added Draw with, Settings > Tools > Draw with
+- Added File buttons, Settings > Appearance > File buttons
+- Added "Leave workspace" to the workspace list in the sidebar
+- Changed the main window to a cleaner look
+- Changed Settings to seven pages
+- Changed all menus to the same look
+- Changed the skin editor, Settings > Appearance > Edit skins
+- Fixed unreadable text in dark skins with an old Windows look
+- Fixed the file list jumping when a preview opens
+- Improved speed when opening large folders, searching and checking folder sizes
+- Improved speed when copying, moving, deleting and extracting many files
+
 ## 26.12.12 · 30/12/2026 14:36
 
 - Added Workspaces in the sidebar
