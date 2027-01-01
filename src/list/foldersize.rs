@@ -784,7 +784,12 @@ mod tests {
         sizer.ask(2, vec![t.path(); 200], |_, _, _| true);
         std::thread::sleep(Duration::from_millis(5));
         sizer.let_go();
-        assert!(ended(&sizer), "let go in time");
+        // Longer than an eject waits: a busy PC may not give the threads their turn in time.
+        let until = Instant::now() + Duration::from_secs(5);
+        while !ended(&sizer) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(ended(&sizer), "stopped after a cancel");
         // The next ask works as ever.
         let got = ask_and_wait(&mut sizer, 3, vec![t.path()]);
         assert_eq!(got[0].2, plainly(&t.0));

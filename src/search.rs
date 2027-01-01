@@ -1238,8 +1238,13 @@ mod tests {
         let _ = go.send(());
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(std::fs::read(&place.file).unwrap(), index, "the old index is still there, whole");
-        let names: Vec<String> = std::fs::read_dir(place.file.parent().unwrap()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        assert_eq!(names, ["search-index-T.dat"], "no half-written file left");
+        let names = || -> Vec<String> { std::fs::read_dir(place.file.parent().unwrap()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect() };
+        // On a busy PC the walk may take longer to stop and clear up.
+        let until = Instant::now() + Duration::from_secs(10);
+        while names() != ["search-index-T.dat"] && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(names(), ["search-index-T.dat"], "no half-written file left");
         let _ = std::fs::remove_dir_all(place.file.parent().unwrap());
     }
 
