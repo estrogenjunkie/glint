@@ -13,9 +13,9 @@
 //!   never files that are only in the cloud (reading would download them), capitals don't matter.
 //!   With quotes this works without Subfolders too, in the folder on screen only.
 //!
-//! The search runs on threads of its own: a few list folders at the same time (a disk answers
-//! several at once faster than one by one, so a whole drive goes quicker), and one gathers what
-//! they find. Results go to the window in batches a few times a second (app.rs takes them in, the
+//! The search runs on threads of its own: a few list folders at the same time (up to 8 on a
+//! solid-state drive, which answers several at once faster than one by one, and 2 on any other),
+//! and one gathers what they find. Results go to the window in batches a few times a second (app.rs takes them in, the
 //! list shows them with a Folder column), so the window never waits and isn't flooded either. Each search has a cancel flag: typing more, switching Subfolders off,
 //! leaving the folder or closing the tab stops it at once (dropping the [`Search`] does it).
 //!
@@ -48,10 +48,11 @@ pub const LIMIT: usize = 20_000;
 /// Folders waiting to be searched, at most (about 150 bytes each), before the search goes deep
 /// first instead of near first.
 const MAX_WAITING_FOLDERS: usize = 50_000;
-/// Threads one search lists folders with at most (more mostly just queue up at the disk).
-const MAX_THREADS: usize = 4;
-/// Threads that go through the folders of a solid-state drive together, at most.
+/// Threads that go through the folders of a solid-state drive together, at most (more mostly just
+/// queue up at the disk).
 const MAX_QUICK_THREADS: usize = 8;
+/// Threads one search lists the folders of any other drive with.
+const SLOW_THREADS: usize = 2;
 /// Results go to the window at most this often while a search runs.
 const BATCH_EVERY: Duration = Duration::from_millis(100);
 /// A search started by typing waits this long first, so each key doesn't start a new walk through
@@ -253,7 +254,7 @@ pub fn start(ask: Ask, listing: Folder, mut send: impl FnMut(Batch) -> bool + Se
         let found = Some(crate::dupes::Summary::default());
         return Ok(Search { root, query, generation, cancel, fresh: false, done: false, capped: false, started: Instant::now(), listing, dupes: found, deep, refresh: None });
     }
-    let started = shell::quiet_background("search subfolders", move || {
+    let started = shell::steady_background("search subfolders", move || {
         if pause && !wait(&flag, TYPING_PAUSE) {
             return;
         }
@@ -284,7 +285,7 @@ pub fn start(ask: Ask, listing: Folder, mut send: impl FnMut(Batch) -> bool + Se
         let mut held: Vec<Entry> = Vec::new();
         let (mut found, mut changed) = (Vec::new(), Vec::new());
         let mut last_sent = Instant::now();
-        let outcome = walk(roots, &filter, show_hidden, show_system, deep, recorder.as_ref().map(|r| r.tap()), &flag, &mut |e| {
+        let outcome = walk(groups_of(roots), &filter, show_hidden, show_system, deep, recorder.as_ref().map(|r| r.tap()), &flag, &mut |e| {
             if let Some(e) = e {
                 if e.target().is_some_and(|t| earlier.remove(t)) {
                     changed.push(e);
@@ -352,11 +353,42 @@ fn wait(cancel: &AtomicBool, time: Duration) -> bool {
     !cancel.load(Ordering::SeqCst)
 }
 
-/// The folders still to be searched, shared by the threads of one search.
+/// Folders to search, and how many threads go through them (and what is in them) together.
+type Group = (Vec<String>, usize);
+
+/// A search's roots in the groups that are gone through side by side: all the solid-state drives
+/// together, and each other drive on its own, so a slow one never keeps the quick ones waiting.
+fn groups_of(roots: Vec<String>) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
+    let (mut quick, mut threads) = (Vec::new(), 0);
+    for root in roots {
+        match threads_for(&root, 0) {
+            0 => groups.push((vec![root], SLOW_THREADS)),
+            n => {
+                quick.push(root);
+                threads = n;
+            }
+        }
+    }
+    if !quick.is_empty() {
+        groups.push((quick, threads));
+    }
+    groups
+}
+
+/// The folders of one [`Group`] still to be searched, shared by its threads.
 struct Work {
     waiting: Mutex<Waiting>,
+    /// Folders that may wait here at most.
+    most: usize,
     /// Rung when folders are added, or when the last busy thread runs out of work.
     ring: Condvar,
+    all: Arc<Tally>,
+}
+
+/// What all the threads of one search share.
+#[derive(Default)]
+struct Tally {
     /// Results handed out so far (never more than LIMIT).
     count: AtomicUsize,
     /// Set to stop every thread: LIMIT reached, or the results aren't wanted any more.
@@ -375,7 +407,7 @@ impl Work {
     fn take(&self, cancel: &AtomicBool) -> Option<String> {
         let mut w = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if cancel.load(Ordering::SeqCst) || self.halt.load(Ordering::SeqCst) {
+            if cancel.load(Ordering::SeqCst) || self.all.halt.load(Ordering::SeqCst) {
                 return None;
             }
             if let Some(dir) = w.folders.pop_front() {
@@ -399,7 +431,7 @@ impl Work {
             return;
         }
         let mut w = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
-        let room = MAX_WAITING_FOLDERS.saturating_sub(w.folders.len());
+        let room = self.most.saturating_sub(w.folders.len());
         let moved = own.len().min(room);
         let from = own.len() - moved;
         w.folders.extend(own.drain(from..));
@@ -418,13 +450,13 @@ impl Work {
     }
 }
 
-/// Goes through `roots` and their subfolders with a few threads at once (listing folders is mostly
-/// waiting for the disk, and a disk answers several questions at a time faster than one by one),
-/// nearest first more or less. Each match goes to `found` on this thread; `found` is also called
+/// Goes through the folders of `groups` and their subfolders, each group with a few threads at once
+/// (listing folders is mostly waiting for the disk, and a disk answers several questions at a time
+/// faster than one by one), nearest first more or less. Each match goes to `found` on this thread; `found` is also called
 /// with None every BATCH_EVERY while nothing new turns up, and returns false to stop. Returns
 /// None when stopped (cancelled, or `found` said so), otherwise whether LIMIT was reached.
 fn walk(
-    roots: Vec<String>,
+    groups: Vec<Group>,
     filter: &NameFilter,
     show_hidden: bool,
     show_system: bool,
@@ -433,30 +465,28 @@ fn walk(
     cancel: &Arc<AtomicBool>,
     found: &mut dyn FnMut(Option<Entry>) -> bool,
 ) -> Option<bool> {
-    let work = Arc::new(Work {
-        waiting: Mutex::new(Waiting { folders: roots.into(), busy: 0 }),
-        ring: Condvar::new(),
-        count: AtomicUsize::new(0),
-        halt: AtomicBool::new(false),
-    });
-    let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, MAX_THREADS);
+    let all = Arc::new(Tally::default());
+    let most = MAX_WAITING_FOLDERS / groups.len().max(1);
     let (tx, rx) = channel::<Entry>();
-    let mut running = 0;
-    for _ in 0..threads {
-        let (work, cancel, tx, filter, tap) = (work.clone(), cancel.clone(), tx.clone(), filter.clone(), tap.cloned());
-        if shell::quiet_background("search subfolders", move || search_folders(&work, &filter, show_hidden, show_system, deep, tap.as_ref(), &cancel, &tx)) {
-            running += 1;
+    let mut left = Vec::new();
+    for (roots, threads) in groups {
+        let work = Arc::new(Work { waiting: Mutex::new(Waiting { folders: roots.into(), busy: 0 }), most, ring: Condvar::new(), all: all.clone() });
+        let mut running = 0;
+        for _ in 0..threads {
+            let (work, cancel, tx, filter, tap) = (work.clone(), cancel.clone(), tx.clone(), filter.clone(), tap.cloned());
+            if shell::steady_background("search subfolders", move || search_folders(&work, &filter, show_hidden, show_system, deep, tap.as_ref(), &cancel, &tx)) {
+                running += 1;
+            }
+        }
+        if running == 0 {
+            left.push(work);
         }
     }
-    if running == 0 {
+    for work in left {
         // No thread could be had: this one goes through the folders itself.
         search_folders(&work, filter, show_hidden, show_system, deep, tap, cancel, &tx);
     }
     drop(tx);
-    let stop = |work: &Work| {
-        work.halt.store(true, Ordering::SeqCst);
-        None
-    };
     loop {
         let next = match rx.recv_timeout(BATCH_EVERY) {
             Ok(e) => Some(e),
@@ -464,14 +494,15 @@ fn walk(
             Err(RecvTimeoutError::Disconnected) => break,
         };
         if cancel.load(Ordering::SeqCst) || !found(next) {
-            return stop(&work);
+            all.halt.store(true, Ordering::SeqCst);
+            return None;
         }
     }
     if cancel.load(Ordering::SeqCst) {
         return None;
     }
     // The count only goes past LIMIT when one more match turned up: exactly LIMIT isn't capped.
-    Some(work.count.load(Ordering::SeqCst) > LIMIT)
+    Some(all.count.load(Ordering::SeqCst) > LIMIT)
 }
 
 /// One of a search's threads: takes folders from `work` until there are none left, sending each
@@ -490,7 +521,7 @@ fn search_folders(work: &Work, filter: &NameFilter, show_hidden: bool, show_syst
             let record = tap.filter(|t| t.wants(&dir));
             let mut items = Vec::new();
             let go_on = list(&dir, cancel, &mut |data: &WIN32_FIND_DATAW| {
-                if work.halt.load(Ordering::Relaxed) {
+                if work.all.halt.load(Ordering::Relaxed) {
                     return false;
                 }
                 let attrs = data.dwFileAttributes;
@@ -530,18 +561,18 @@ fn search_folders(work: &Work, filter: &NameFilter, show_hidden: bool, show_syst
                 }
                 e.set_target(folder::join(&dir, &name));
                 // Several threads find things at once; the count makes sure no more than LIMIT go out.
-                if work.count.fetch_add(1, Ordering::SeqCst) >= LIMIT {
-                    work.halt.store(true, Ordering::SeqCst);
+                if work.all.count.fetch_add(1, Ordering::SeqCst) >= LIMIT {
+                    work.all.halt.store(true, Ordering::SeqCst);
                     return false;
                 }
                 if tx.send(e).is_err() {
-                    work.halt.store(true, Ordering::SeqCst);
+                    work.all.halt.store(true, Ordering::SeqCst);
                     return false;
                 }
                 true
             });
-            if !go_on || work.halt.load(Ordering::SeqCst) {
-                work.halt.store(true, Ordering::SeqCst);
+            if !go_on || work.all.halt.load(Ordering::SeqCst) {
+                work.all.halt.store(true, Ordering::SeqCst);
                 work.idle();
                 return;
             }
@@ -1193,6 +1224,58 @@ mod tests {
         let mut want: Vec<String> = files.iter().filter(|f| f.ends_with(".log")).map(|f| format!("{root}\\{}", f.replace('/', "\\"))).collect();
         want.sort();
         assert_eq!(found, want);
+    }
+
+    /// Any number of threads, on one drive or several, finds each item once: exactly those that going
+    /// through the folders one by one finds.
+    #[test]
+    fn any_number_of_threads_finds_the_same() {
+        let mut files: Vec<String> = (0..400).map(|i| format!("a/{}/{}/{}/hit {i}.log", i % 3, i % 11, i % 37)).collect();
+        files.extend((0..40).map(|i| format!("b/{}hit {i}.txt", "deeper/".repeat(i % 20))));
+        files.extend((0..40).map(|i| format!("c/miss {i}.txt")));
+        let t = Tree::new("threads", &files.iter().map(String::as_str).collect::<Vec<_>>());
+        fn plainly(dir: &std::path::Path, found: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                if e.file_name().to_string_lossy().contains("hit") {
+                    found.push(e.path().to_string_lossy().into_owned());
+                }
+                if e.file_type().unwrap().is_dir() {
+                    plainly(&e.path(), found);
+                }
+            }
+        }
+        let mut want = Vec::new();
+        plainly(&t.0, &mut want);
+        want.sort();
+        assert_eq!(want.len(), 440);
+        let root = t.path();
+        let apart = |n: usize| ["a", "b", "c"].iter().map(|d| (vec![format!("{root}\\{d}")], n)).collect::<Vec<Group>>();
+        for groups in [vec![(vec![root.clone()], 1)], vec![(vec![root.clone()], 2)], vec![(vec![root.clone()], 8)], vec![(vec![root.clone()], 8)], apart(1), apart(2), apart(8)] {
+            let said = format!("{groups:?}");
+            let mut got = Vec::new();
+            let end = walk(groups, &NameFilter::new("hit"), false, false, true, None, &Arc::default(), &mut |e| {
+                got.extend(e.and_then(|e| e.target));
+                true
+            });
+            got.sort();
+            assert_eq!(end, Some(false), "{said}");
+            assert!(got == want, "{said}: {} found, not {}", got.len(), want.len());
+        }
+        // Not wanted any more: it stops, whichever group is at work.
+        assert_eq!(walk(apart(4), &NameFilter::new("hit"), false, false, true, None, &Arc::default(), &mut |_| false), None);
+        assert_eq!(walk(apart(4), &NameFilter::new("hit"), false, false, true, None, &Arc::new(AtomicBool::new(true)), &mut |_| true), None);
+    }
+
+    /// Network paths and letters without a drive count as slow, whatever was known about a letter.
+    #[test]
+    fn a_drive_nobody_knows_gets_few_threads() {
+        assert_eq!(threads_for("\\\\server\\share\\x", 1), 1);
+        assert_eq!(threads_for("", 2), 2);
+        assert_eq!(groups_of(vec!["\\\\a\\b".into(), "\\\\c\\d".into()]), [(vec!["\\\\a\\b".to_string()], SLOW_THREADS), (vec!["\\\\c\\d".to_string()], SLOW_THREADS)]);
+        QUICK.lock().unwrap()[25] = Some(true);
+        assert!((2..=MAX_QUICK_THREADS).contains(&threads_for("z:\\x", 1)));
+        forget_drives(&['z', '?']);
+        assert_eq!(QUICK.lock().unwrap()[25], None);
     }
 
     /// How long a search of a big tree takes (not run by default): GLINT_SEARCH_BENCH=folder.

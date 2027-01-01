@@ -92,7 +92,7 @@ All code is in `src/`.
 | `app/workspaces.rs` | Workspaces: opening, leaving, saving, renaming and removing them, and undoing that. |
 | `folder.rs` | The disk: reading folders, drives, sorting, the filter's rules, formatting sizes and dates, path helpers. |
 | `lastseen.rs` | What a network folder held the last time it was read, for when the server is off or slow. |
-| `search.rs` | Searching subfolders for the filter text on a thread of its own. |
+| `search.rs` | Searching subfolders for the filter text on a few threads of its own. |
 | `searchindex.rs` | The search index: what a search of a whole drive saw, kept in a file so the next one is quicker. |
 | `sortrecipe.rs` | The custom sort order language: groups, `_first` / `_last`, `in <folder> (` … `)` (or the older `in <folder>:`), views per folder (`-large_icons`), typo hints. |
 | `complete.rs` | Suggestions while typing a sort order. |

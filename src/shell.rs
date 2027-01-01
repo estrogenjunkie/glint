@@ -44,8 +44,8 @@ pub fn background(name: &str, job: impl FnOnce() + Send + 'static) -> bool {
     std::thread::Builder::new().name(name.to_string()).spawn(job).is_ok()
 }
 
-/// Like [`background`], for work nobody is waiting on second by second (folder sizes, searches,
-/// the search index): the thread runs gently, as Windows' efficiency mode does, so
+/// Like [`background`], for work nobody is waiting on second by second (folder sizes, looking for
+/// duplicates, the search index): the thread runs gently, as Windows' efficiency mode does, so
 /// games and other apps stay smooth. Results are the same, just a little slower under load.
 pub fn quiet_background(name: &str, job: impl FnOnce() + Send + 'static) -> bool {
     std::thread::Builder::new()
@@ -57,33 +57,58 @@ pub fn quiet_background(name: &str, job: impl FnOnce() + Send + 'static) -> bool
         .is_ok()
 }
 
+/// Like [`background`], for work someone started and is waiting on (searching subfolders): the
+/// thread runs at the processor's normal power, but still a step below normal priority, so the
+/// window and other apps come first.
+pub fn steady_background(name: &str, job: impl FnOnce() + Send + 'static) -> bool {
+    std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            set_thread(Pace::Steady);
+            job()
+        })
+        .is_ok()
+}
+
 /// Makes the calling thread gentle: Windows' "EcoQoS" (it may run on the slower, frugal processor
 /// cores at a lower clock) and a priority a step below normal. Windows 10 before 1709 doesn't know
 /// EcoQoS; the priority still applies. Needs no admin.
 pub fn quiet_thread() {
-    set_thread(true);
+    set_thread(Pace::Quiet);
 }
 
 /// Makes the calling thread an ordinary one again after [`quiet_thread`]: normal priority, and
 /// Windows decides on the rest as for any thread (so while Glint is hidden, or its copy queue works,
 /// this thread is as gentle as the whole of Glint: see [`efficiency_mode`]).
 pub fn ordinary_thread() {
-    set_thread(false);
+    set_thread(Pace::Ordinary);
 }
 
-fn set_thread(quiet: bool) {
+/// How a thread runs: with EcoQoS and a step below normal, a step below normal but never with
+/// EcoQoS, or as any thread.
+#[derive(Clone, Copy, PartialEq)]
+enum Pace {
+    Quiet,
+    Steady,
+    Ordinary,
+}
+
+fn set_thread(pace: Pace) {
     use windows::Win32::System::Threading::{
         GetCurrentThread, SetThreadInformation, SetThreadPriority, ThreadPowerThrottling, THREAD_POWER_THROTTLING_CURRENT_VERSION,
         THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_BELOW_NORMAL,
         THREAD_PRIORITY_NORMAL,
     };
     // (Both 0: Windows decides.)
-    let slowed = if quiet { THREAD_POWER_THROTTLING_EXECUTION_SPEED } else { 0 };
-    let state = THREAD_POWER_THROTTLING_STATE { Version: THREAD_POWER_THROTTLING_CURRENT_VERSION, ControlMask: slowed, StateMask: slowed };
+    let state = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: if pace == Pace::Ordinary { 0 } else { THREAD_POWER_THROTTLING_EXECUTION_SPEED },
+        StateMask: if pace == Pace::Quiet { THREAD_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+    };
     // SAFETY: the pseudo-handle of this thread; `state` lives through the call.
     unsafe {
         let _ = SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &state as *const _ as *const core::ffi::c_void, std::mem::size_of::<THREAD_POWER_THROTTLING_STATE>() as u32);
-        let _ = SetThreadPriority(GetCurrentThread(), if quiet { THREAD_PRIORITY_BELOW_NORMAL } else { THREAD_PRIORITY_NORMAL });
+        let _ = SetThreadPriority(GetCurrentThread(), if pace == Pace::Ordinary { THREAD_PRIORITY_NORMAL } else { THREAD_PRIORITY_BELOW_NORMAL });
     }
 }
 
