@@ -2472,13 +2472,32 @@ impl ListView {
         }
     }
 
-    /// The skin's wallpaper (filling the list unless the skin says otherwise, see
-    /// [`wallpaper_layout`]), faint enough for the names to read over it. It's read in the
-    /// background (thumbs.rs): none until it's there.
-    fn paint_wallpaper(&self, r: &mut Renderer, theme: &Theme) {
+    /// The list's background and the skin's wallpaper on it (filling the list unless the skin says
+    /// otherwise, see [`wallpaper_layout`]), faint enough for the names to read over it. It's read
+    /// in the background (thumbs.rs): none until it's there.
+    fn paint_ground(&self, r: &mut Renderer, theme: &Theme) {
+        // (In split view a shaded background also lies across both halves, as one.)
+        let back = self.wall_area.unwrap_or(self.rect);
         // Laid out over the list's room, or the window (the list shows its part), or the list:
         // in split view across both halves, as one, and so is its fade.
-        paint_wallpaper_in(r, theme, self.pic_area.or(self.wall_area).unwrap_or(self.rect), self.scale);
+        let area = self.pic_area.or(self.wall_area).unwrap_or(self.rect);
+        let wall = Wallpaper::of(theme, area, self.scale);
+        let rect = self.rect;
+        let draw = |r: &mut Renderer| {
+            r.push_clip(rect);
+            r.fill_paint(back, 0.0, &theme.panel_paint);
+            let whole = wall.as_ref().is_none_or(|w| w.paint(r, theme, area));
+            r.pop_clip();
+            whole
+        };
+        // Kept (software.rs) only with a picture to save work on, and when nothing under the
+        // background shows through it.
+        match &wall {
+            Some(w) if theme.panel_paint.is_opaque() && r.fade() >= 1.0 => r.backdrop(rect, || format!("list {back:?} {:?} {}", theme.panel_paint, w.key(theme, area)), draw),
+            _ => {
+                draw(r);
+            }
+        }
     }
 
     /// Split view: the background (and with `middle-shrinks` the wallpaper) lies across `area`
@@ -3000,13 +3019,11 @@ impl Component for ListView {
         let tab = app.tab();
         self.take_size(app);
         self.place_columns(app);
-        // (In split view a shaded background also lies across both halves, as one.)
-        r.push_clip(self.rect);
         // (wallpaper-area: window - the window drew both behind everything.)
         if !theme.wallpaper_behind() {
-            r.fill_paint(self.wall_area.unwrap_or(self.rect), 0.0, &theme.panel_paint);
-            self.paint_wallpaper(r, theme);
+            self.paint_ground(r, theme);
         }
+        r.push_clip(self.rect);
         if crate::diskpage::diskspace::is_disk(&tab.path) {
             self.disk.paint(r, theme, app, self.rect);
             r.pop_clip();
@@ -3722,19 +3739,38 @@ impl Component for ListView {
     }
 }
 
-/// The skin's wallpaper laid out over `area` (seen where the clip lets it), faint enough for what
-/// lies over it to read. It's read in the background (thumbs.rs): none until it's there.
-pub(crate) fn paint_wallpaper_in(r: &mut Renderer, theme: &Theme, area: Rect, scale: f32) {
-    if theme.wallpaper.is_empty() || theme.wallpaper_opacity <= 0.0 {
-        // (The last skin's picture, if there was one, needn't stay in memory.)
-        thumbs::forget_wallpaper();
-        return;
+/// The skin's wallpaper, ready to draw over an area.
+pub(crate) struct Wallpaper {
+    pic: std::sync::Arc<thumbs::Picture>,
+    how: WallDraw,
+}
+
+impl Wallpaper {
+    /// The skin's wallpaper laid out over `area`. It's read in the background (thumbs.rs): none
+    /// until it's there, or when the skin has none.
+    pub(crate) fn of(theme: &Theme, area: Rect, scale: f32) -> Option<Wallpaper> {
+        if theme.wallpaper.is_empty() || theme.wallpaper_opacity <= 0.0 {
+            // (The last skin's picture, if there was one, needn't stay in memory.)
+            thumbs::forget_wallpaper();
+            return None;
+        }
+        // It's read no bigger than it's drawn.
+        let fit = wallpaper_fit(theme, (area.w * scale, area.h * scale));
+        let pic = thumbs::wallpaper(&theme.wallpaper, theme.wallpaper_blur, theme.wallpaper_fit == WallpaperFit::Tile, fit)?;
+        let how = wallpaper_layout(area, (pic.width() as f32, pic.height() as f32), theme, 1.0 / scale.max(0.1))?;
+        Some(Wallpaper { pic, how })
     }
-    // It's read no bigger than it's drawn.
-    let fit = wallpaper_fit(theme, (area.w * scale, area.h * scale));
-    let Some(pic) = thumbs::wallpaper(&theme.wallpaper, theme.wallpaper_blur, theme.wallpaper_fit == WallpaperFit::Tile, fit) else { return };
-    let Some(how) = wallpaper_layout(area, (pic.width() as f32, pic.height() as f32), theme, 1.0 / scale.max(0.1)) else { return };
-    r.wallpaper(&pic, how, area, theme.wallpaper_opacity, theme.wallpaper_fade);
+
+    /// Draws it (seen where the clip lets it), faint enough for what lies over it to read. False
+    /// when it couldn't be drawn.
+    pub(crate) fn paint(&self, r: &mut Renderer, theme: &Theme, area: Rect) -> bool {
+        r.wallpaper(&self.pic, self.how, area, theme.wallpaper_opacity, theme.wallpaper_fade)
+    }
+
+    /// Everything that decides how it looks over `area` (for a kept copy, `Renderer::backdrop`).
+    pub(crate) fn key(&self, theme: &Theme, area: Rect) -> String {
+        format!("{} {:?} {area:?} {} {}", self.pic.id(), self.how, theme.wallpaper_opacity, theme.wallpaper_fade)
+    }
 }
 
 /// How big the skin's wallpaper is drawn at most, for reading it no bigger (thumbs.rs

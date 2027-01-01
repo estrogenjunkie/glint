@@ -248,6 +248,14 @@ impl Paint {
         }
     }
 
+    /// Nothing under it shows through.
+    pub fn is_opaque(&self) -> bool {
+        match self {
+            Paint::Flat(c) => c.a >= 1.0,
+            Paint::Gradient(g) => g.stops().iter().all(|s| s.color.a >= 1.0),
+        }
+    }
+
     /// Whether filling with it shows nothing (every colour fully see-through).
     pub fn is_clear(&self) -> bool {
         match self {

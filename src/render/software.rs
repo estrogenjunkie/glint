@@ -1,0 +1,346 @@
+//! What the processor draws a cheaper way (the card does all this for nearly nothing):
+//!
+//! - The wallpaper and the ground under it (`Renderer::backdrop`): scaled, faded and blended once,
+//!   then copied back as they are, until something about them changes. The copy is taken from
+//!   what was just drawn, so it shows exactly the same.
+//! - Round panel corners (`push_round_clip`): instead of drawing the panel into a layer of its own,
+//!   the few pixels at its corners are saved first and put back outside the round shape after.
+
+use windows::core::Interface;
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_FILL_MODE_ALTERNATE, D2D_POINT_2U, D2D_RECT_F, D2D_RECT_U, D2D_SIZE_U};
+use windows::Win32::Graphics::Direct2D::{
+    ID2D1Bitmap, ID2D1Geometry, ID2D1GeometryGroup, D2D1_ANTIALIAS_MODE, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_BITMAP_PROPERTIES, D2D1_EXTEND_MODE_CLAMP, D2D1_ROUNDED_RECT,
+    D2D1_TEXT_ANTIALIAS_MODE, D2D1_TEXT_ANTIALIAS_MODE_ALIASED, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+};
+
+use super::drawpolicy::Device;
+use super::Renderer;
+use crate::ui::Rect;
+
+/// A rectangle in whole screen pixels: left, top, right, bottom.
+type Pixels = [u32; 4];
+
+/// A kept copy of what lies behind a part.
+pub(super) struct Backdrop {
+    /// Everything that decides how it looks.
+    key: String,
+    at: Pixels,
+    /// None after the first frame that looked like this: it is kept once it shows again, so what
+    /// changes every frame (a window being resized, a GIF with nothing else moving) costs no copy.
+    copy: Option<ID2D1Bitmap>,
+    /// Asked for in this frame.
+    used: bool,
+}
+
+/// What `push_round_clip` saved, for `pop_round_clip` to put back.
+pub(super) struct Corners {
+    /// Everything outside the round shape.
+    outside: ID2D1GeometryGroup,
+    saved: Vec<(ID2D1Bitmap, Pixels)>,
+    /// The clips in force before.
+    depth: usize,
+    text: D2D1_TEXT_ANTIALIAS_MODE,
+}
+
+/// The four squares at the corners of `r` (DIPs, `scale` pixels each) that a round corner of
+/// `radius` can touch, in pixels, within a target `size` big. None when the box is too small for
+/// four squares apart.
+fn corner_squares(r: Rect, radius: f32, scale: f32, size: (u32, u32)) -> Option<[Pixels; 4]> {
+    let (l, t) = ((r.x * scale).floor().max(0.0) as u32, (r.y * scale).floor().max(0.0) as u32);
+    let (right, bottom) = (((r.right() * scale).ceil().max(0.0) as u32).min(size.0), ((r.bottom() * scale).ceil().max(0.0) as u32).min(size.1));
+    let side = (radius * scale).ceil().max(0.0) as u32 + 1;
+    if right < l.saturating_add(2 * side) || bottom < t.saturating_add(2 * side) {
+        return None;
+    }
+    let square = |x: u32, y: u32| [x, y, x + side, y + side];
+    Some([square(l, t), square(right - side, t), square(l, bottom - side), square(right - side, bottom - side)])
+}
+
+fn overlap(a: Pixels, b: Pixels) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+impl Renderer {
+    /// Whether the processor draws this frame.
+    fn by_processor(&self) -> bool {
+        self.in_frame && self.target.as_ref().is_some_and(|t| t.on == Device::Processor)
+    }
+
+    /// Pixels `at` as a box in DIPs.
+    fn dips(&self, at: Pixels) -> D2D_RECT_F {
+        let s = self.scale();
+        D2D_RECT_F { left: at[0] as f32 / s, top: at[1] as f32 / s, right: at[2] as f32 / s, bottom: at[3] as f32 / s }
+    }
+
+    /// Paints what lies behind a part, with `draw`: it must cover `area` with nothing see-through
+    /// showing what was there before, and return false when not all of it could be drawn. `key`
+    /// says everything else that decides how it looks. With the processor drawing, a copy is
+    /// kept and put back instead of drawing it all again.
+    pub fn backdrop(&mut self, area: Rect, key: impl FnOnce() -> String, draw: impl FnOnce(&mut Renderer) -> bool) {
+        let Some(at) = self.by_processor().then(|| self.pixels_of(area)).flatten() else {
+            draw(self);
+            return;
+        };
+        let key = format!("{} {}", key(), self.dpi);
+        let found = self.backdrops.iter().position(|b| b.at == at && b.key == key);
+        if let Some(i) = found {
+            self.backdrops[i].used = true;
+            if let (Some(bmp), Some(t)) = (&self.backdrops[i].copy, &self.target) {
+                let dest = self.dips(at);
+                // SAFETY: the bitmap belongs to this target; the rectangle lives across the call.
+                unsafe { t.rt.DrawBitmap(bmp, Some(&dest), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None) };
+                return;
+            }
+        } else {
+            // (The old copy of this place goes before a new one is made: never two.)
+            self.backdrops.retain(|b| !overlap(b.at, at));
+        }
+        let whole = draw(self);
+        match found {
+            Some(i) if whole => self.backdrops[i].copy = self.copy_of(at),
+            Some(_) => {}
+            None => self.backdrops.push(Backdrop { key, at, copy: None, used: true }),
+        }
+    }
+
+    /// Lets go of the kept copies (the window is hidden or minimised).
+    pub fn drop_backdrops(&mut self) {
+        self.backdrops = Vec::new();
+    }
+
+    /// The end of a frame: copies nothing asked for in it go.
+    pub(super) fn end_backdrops(&mut self) {
+        self.backdrops.retain_mut(|b| std::mem::take(&mut b.used));
+    }
+
+    /// The pixels `area` (snapped, and inside the clips in force) covers. None when there are none.
+    fn pixels_of(&self, area: Rect) -> Option<Pixels> {
+        let t = self.target.as_ref()?;
+        // SAFETY: a plain query on a live target.
+        let size = unsafe { t.rt.GetPixelSize() };
+        let s = self.scale();
+        let mut r = self.snapped(area);
+        for (c, _) in &self.clips {
+            r = D2D_RECT_F { left: r.left.max(c.left), top: r.top.max(c.top), right: r.right.min(c.right), bottom: r.bottom.min(c.bottom) };
+        }
+        let px = |v: f32, most: u32| ((v * s).round().max(0.0) as u32).min(most);
+        let at = [px(r.left, size.width), px(r.top, size.height), px(r.right, size.width), px(r.bottom, size.height)];
+        (at[2] > at[0] && at[3] > at[1]).then_some(at)
+    }
+
+    /// A copy of the pixels `at` as drawn so far. The clips are taken off while it's made
+    /// (Direct2D refuses otherwise) and put back.
+    fn copy_of(&mut self, at: Pixels) -> Option<ID2D1Bitmap> {
+        let t = self.target.as_ref()?;
+        if self.round_clips.iter().any(|c| matches!(c, super::RoundClip::Layer(..))) {
+            return None;
+        }
+        let size = D2D_SIZE_U { width: at[2] - at[0], height: at[3] - at[1] };
+        let from = D2D_RECT_U { left: at[0], top: at[1], right: at[2], bottom: at[3] };
+        // SAFETY: the clips popped are pushed again, in their order; the structs live across the
+        // calls; the bitmap is made for this target, as big as the part copied.
+        unsafe {
+            for _ in &self.clips {
+                t.rt.PopAxisAlignedClip();
+            }
+            let props = D2D1_BITMAP_PROPERTIES { pixelFormat: t.rt.GetPixelFormat(), dpiX: self.dpi, dpiY: self.dpi };
+            // (What's drawn so far goes to the pixels first; should that fail, the copy says so.)
+            let _ = t.rt.Flush(None, None);
+            let copy = t.rt.CreateBitmap(size, None, 0, &props).and_then(|bmp| {
+                let to = D2D_POINT_2U { x: 0, y: 0 };
+                bmp.CopyFromRenderTarget(Some(&to), &t.rt, Some(&from))?;
+                Ok(bmp)
+            });
+            for (rect, mode) in &self.clips {
+                t.rt.PushAxisAlignedClip(rect, *mode);
+            }
+            copy.ok()
+        }
+    }
+
+    /// The processor's `push_round_clip`: saves the corners and clips to the box. False when it
+    /// can't be done this way (the card draws, or the box is too small): a layer then.
+    pub(super) fn push_corners(&mut self, r: Rect, radius: f32) -> bool {
+        if !self.by_processor() || radius <= 0.0 {
+            return false;
+        }
+        let Some(t) = &self.target else { return false };
+        // SAFETY: a plain query on a live target.
+        let size = unsafe { t.rt.GetPixelSize() };
+        let Some(squares) = corner_squares(r, radius, self.scale(), (size.width, size.height)) else { return false };
+        let shape = D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
+        let around = D2D_RECT_F { left: r.x - 2.0, top: r.y - 2.0, right: r.right() + 2.0, bottom: r.bottom() + 2.0 };
+        // SAFETY: plain creation calls on our own factory, the structs living across them.
+        let outside = unsafe {
+            let all = self.d2d.CreateRectangleGeometry(&around).and_then(|g| g.cast::<ID2D1Geometry>());
+            let round = self.d2d.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: shape, radiusX: radius, radiusY: radius }).and_then(|g| g.cast::<ID2D1Geometry>());
+            all.and_then(|all| Ok([Some(all), Some(round?)])).and_then(|both| self.d2d.CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &both))
+        };
+        let Ok(outside) = outside else { return false };
+        let mut saved = Vec::with_capacity(4);
+        for at in squares {
+            let Some(copy) = self.copy_of(at) else { return false };
+            saved.push((copy, at));
+        }
+        let depth = self.clips.len();
+        self.clip_to(shape, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        let Some(t) = &self.target else { return false };
+        // SAFETY: plain getter and setter. (Text in a layer is smoothed without ClearType's
+        // colours: the same here.)
+        let text = unsafe {
+            let text = t.rt.GetTextAntialiasMode();
+            if text != D2D1_TEXT_ANTIALIAS_MODE_ALIASED {
+                t.rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            }
+            text
+        };
+        self.round_clips.push(super::RoundClip::Corners(Corners { outside, saved, depth, text }));
+        true
+    }
+
+    /// Puts the corners back outside the round shape.
+    pub(super) fn pop_corners(&mut self, c: Corners) {
+        while self.clips.len() > c.depth {
+            self.pop_clip();
+        }
+        for (bmp, at) in &c.saved {
+            let square = self.dips(*at);
+            let Some(t) = &self.target else { return };
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR };
+            // SAFETY: a brush of a bitmap of this target; the structs live across the calls, and
+            // the clip pushed is popped.
+            unsafe {
+                let Ok(brush) = t.rt.CreateBitmapBrush(bmp, Some(&props), None) else { continue };
+                brush.SetTransform(&windows_numerics::Matrix3x2::translation(square.left, square.top));
+                t.rt.PushAxisAlignedClip(&square, D2D1_ANTIALIAS_MODE_ALIASED);
+                t.rt.FillGeometry(&c.outside, &brush, None);
+                t.rt.PopAxisAlignedClip();
+            }
+        }
+        if let Some(t) = &self.target {
+            // SAFETY: a plain setter.
+            unsafe { t.rt.SetTextAntialiasMode(c.text) };
+        }
+    }
+
+    /// Pushes a clip and notes it, so `copy_of` can take it off and put it back.
+    pub(super) fn clip_to(&mut self, rect: D2D_RECT_F, mode: D2D1_ANTIALIAS_MODE) {
+        if let Some(t) = self.target.as_ref().filter(|_| self.in_frame) {
+            // SAFETY: balanced by pop_clip (and `end` pops any left over).
+            unsafe { t.rt.PushAxisAlignedClip(&rect, mode) };
+            self.clips.push((rect, mode));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_round_corner_is_saved_square_by_square() {
+        let r = Rect::new(10.0, 20.0, 100.0, 50.0);
+        assert_eq!(corner_squares(r, 8.0, 1.0, (500, 500)), Some([[10, 20, 19, 29], [101, 20, 110, 29], [10, 61, 19, 70], [101, 61, 110, 70]]));
+        // at 125 %, outwards to whole pixels, and never past the target
+        let got = corner_squares(r, 8.0, 1.25, (137, 500)).unwrap();
+        assert_eq!((got[0], got[3]), ([12, 25, 23, 36], [126, 77, 137, 88]));
+        assert_eq!(corner_squares(Rect::new(0.0, 0.0, 17.0, 90.0), 8.0, 1.0, (500, 500)), None, "too narrow");
+        assert_eq!(corner_squares(Rect::new(600.0, 0.0, 50.0, 50.0), 8.0, 1.0, (500, 500)), None, "off the target");
+    }
+
+    #[test]
+    fn copies_of_places_that_overlap_are_told_apart() {
+        assert!(overlap([0, 0, 10, 10], [9, 9, 20, 20]));
+        assert!(!overlap([0, 0, 10, 10], [10, 0, 20, 10]));
+    }
+
+    /// The window of a test, off screen; None where no window can be made.
+    fn window() -> Option<windows::Win32::Foundation::HWND> {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
+        // SAFETY: a plain window of a standard class.
+        unsafe { CreateWindowExW(Default::default(), windows::core::w!("STATIC"), windows::core::w!("test"), WS_POPUP, 0, 0, 320, 240, None, None, None, None) }.ok()
+    }
+
+    /// The whole target's pixels as drawn so far.
+    fn shot(r: &mut Renderer) -> Vec<u8> {
+        let t = r.target.as_ref().unwrap();
+        // SAFETY: a plain query on a live target.
+        let size = unsafe { t.rt.GetPixelSize() };
+        let copy = r.copy_of([0, 0, size.width, size.height]).expect("a copy of the frame");
+        let dc = r.target.as_ref().unwrap().pictures.dc.clone().expect("a device context");
+        super::super::read_back(&dc, &copy).expect("its pixels")
+    }
+
+    /// The most any colour byte differs.
+    fn apart(a: &[u8], b: &[u8]) -> u8 {
+        assert_eq!(a.len(), b.len());
+        a.iter().zip(b).enumerate().filter(|(i, _)| i % 4 != 3).map(|(_, (a, b))| a.abs_diff(*b)).max().unwrap_or(0)
+    }
+
+    /// Windows only: Wine can't copy from a render target (nothing is kept there, so everything
+    /// is drawn as before), which leaves nothing to compare.
+    #[test]
+    fn the_processor_s_cheaper_ways_look_the_same() {
+        use crate::preview::thumbs::Picture;
+        use crate::render::{drawwith, WallDraw};
+        use crate::theme::Color;
+        if crate::frame::is_wine() {
+            return;
+        }
+        let Some(hwnd) = window() else { return };
+        drawwith::set_choice(crate::settings::DrawWith::Cpu);
+        let mut r = Renderer::new(hwnd, 96).unwrap();
+        let px: Vec<u8> = (0..64u32 * 48).flat_map(|i| [(i % 251) as u8, (i / 7 % 251) as u8, (i / 64 * 5) as u8, 255]).collect();
+        let pic = Picture::new(64, 48, px, false).unwrap();
+        let area = Rect::new(20.0, 16.0, 280.0, 200.0);
+        let how = WallDraw::Once { dest: area, src: Rect::new(0.0, 0.0, 64.0, 48.0) };
+        let ground = |r: &mut Renderer| {
+            r.push_clip(area);
+            r.fill_rect(area, Color::hex(0x203040));
+            let whole = r.wallpaper(&pic, how, area, 0.6, 0.2);
+            r.pop_clip();
+            whole
+        };
+        let mut frames = Vec::new();
+        for _ in 0..3 {
+            assert!(r.begin());
+            r.clear(Color::hex(0x804020));
+            r.backdrop(area, || "test".into(), ground);
+            frames.push(shot(&mut r));
+            r.end();
+        }
+        assert!(r.backdrops.len() == 1 && r.backdrops[0].copy.is_some(), "the second frame's copy is kept");
+        assert!(apart(&frames[0], &frames[2]) <= 1, "the copy differs by {}", apart(&frames[0], &frames[2]));
+        // Another look: drawn afresh, the old copy gone.
+        assert!(r.begin());
+        r.clear(Color::hex(0x804020));
+        r.backdrop(area, || "other".into(), ground);
+        r.end();
+        assert!(r.backdrops.len() == 1 && r.backdrops[0].copy.is_none());
+        // A frame that doesn't ask lets it go.
+        assert!(r.begin());
+        r.end();
+        assert!(r.backdrops.is_empty());
+
+        // Round corners: what was there outside the shape, the panel inside it.
+        assert!(r.begin());
+        r.clear(Color::hex(0x804020));
+        r.push_round_clip(area, 24.0);
+        assert!(matches!(r.round_clips[..], [crate::render::RoundClip::Corners(_)]), "saved corners, no layer");
+        r.fill_rect(area, Color::hex(0x10c010));
+        r.pop_round_clip();
+        let got = shot(&mut r);
+        assert!(r.clips.is_empty() && r.round_clips.is_empty());
+        r.end();
+        let at = |x: usize, y: usize| [got[(y * 320 + x) * 4], got[(y * 320 + x) * 4 + 1], got[(y * 320 + x) * 4 + 2]];
+        let (behind, panel) = ([0x20, 0x40, 0x80], [0x10, 0xc0, 0x10]);
+        for (x, y) in [(20, 16), (299, 16), (20, 215), (299, 215), (10, 100)] {
+            assert_eq!(at(x, y), behind, "outside at {x},{y}");
+        }
+        for (x, y) in [(50, 18), (22, 40), (32, 28), (160, 100), (290, 100), (160, 215)] {
+            assert_eq!(at(x, y), panel, "inside at {x},{y}");
+        }
+        drawwith::set_choice(crate::settings::DrawWith::Gpu);
+    }
+}

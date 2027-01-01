@@ -281,6 +281,8 @@ pub struct Window {
     bench: bool,
     /// GLINT_FRAME_LOG=1: write every frame's drawing time to the log (for measuring).
     frame_log: bool,
+    /// The processor time used up to the last frame logged (`processor_time`).
+    cpu_at_frame: Option<f64>,
     /// Frames in a row that couldn't be drawn (no render target, device lost).
     failed_frames: u32,
     /// A right-click menu waiting for Windows' items (see the module comment).
@@ -456,6 +458,7 @@ pub fn create(app: AppState, options: Options) -> Result<HWND> {
             first_frame: true,
             bench: options.bench,
             frame_log: std::env::var_os("GLINT_FRAME_LOG").is_some(),
+            cpu_at_frame: None,
             failed_frames: 0,
             pending_menu: None,
             focus_on_return: None,
@@ -585,6 +588,15 @@ fn fit_rect([x, y, w, h]: [i32; 4], saved_dpi: u32, dpi: u32, work: RECT) -> Opt
     let left = x.max(work.left).min(work.right - w);
     let top = y.max(work.top).min(work.bottom - h);
     Some(RECT { left, top, right: left + w, bottom: top + h })
+}
+
+/// Milliseconds of processor time all of this process's threads have used.
+fn processor_time() -> Option<f64> {
+    let (mut created, mut ended, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: valid out-pointers; GetCurrentProcess is a pseudo-handle.
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut ended, &mut kernel, &mut user) }.ok()?;
+    let t = |f: FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
+    Some((t(kernel) + t(user)) as f64 / 10_000.0)
 }
 
 /// Milliseconds since this process was created (includes Windows/Wine loading the exe).
@@ -2034,6 +2046,7 @@ impl Window {
         // Files' own icons (.exe, .lnk, ...) go too; they're looked up again when shown.
         self.app.icons.forget_own_icons();
         self.renderer.drop_icon_copies();
+        self.renderer.drop_backdrops();
         self.app.go_to_background();
         self.deferred.push(Deferred::Hide);
         log::line("closed to the background: still running (Ctrl+Q or the tray icon's Quit ends it)");
@@ -2435,7 +2448,7 @@ impl Window {
     fn paint(&mut self) {
         let frame_start = Instant::now();
         // The first frame takes much longer than the others: where its time goes, for the timing log.
-        let mut marks = log::Marks::new(self.first_frame && log::timing_on());
+        let mut marks = log::Marks::new(self.frame_log || (self.first_frame && log::timing_on()));
         let ctx = self.ctx();
         // Take in finished folder reads first, so a frame never shows stale data needlessly.
         if self.app.receive() {
@@ -2466,17 +2479,34 @@ impl Window {
             let Window { renderer, app, titlebar, toolbar, sidebar, files: file_buttons, list, list2, split_strips, split_area, status, side, ask, form, queue, palette, ring, hwnd, size: client, maximized, .. } = self;
             // (7's panes are parted by thin pale lines: all that shows of the window there.)
             let seven = app.theme.era == crate::theme::Era::Win7;
-            renderer.clear(if seven { crate::theme::Color::hex(0xd5dfe5) } else { app.theme.window });
-            if app.theme.window_paint.gradient().is_some() && !seven {
-                // A shaded background (in the gaps between the panels).
-                renderer.fill_paint(Rect::new(0.0, 0.0, client.0, client.1), 0.0, &app.theme.window_paint);
-            }
-            if app.theme.wallpaper_behind() {
+            let all = Rect::new(0.0, 0.0, client.0, client.1);
+            let theme = &app.theme;
+            let under = if seven { crate::theme::Color::hex(0xd5dfe5) } else { theme.window };
+            let plain = |renderer: &mut Renderer| {
+                renderer.clear(under);
+                if theme.window_paint.gradient().is_some() && !seven {
+                    // A shaded background (in the gaps between the panels).
+                    renderer.fill_paint(all, 0.0, &theme.window_paint);
+                }
+            };
+            if theme.wallpaper_behind() {
                 // wallpaper-area: window - the list's background and the picture over it lie
                 // behind everything; the bars and panels are see-through over them (Theme::through).
-                let all = Rect::new(0.0, 0.0, client.0, client.1);
-                renderer.fill_paint(all, 0.0, &app.theme.panel_paint);
-                crate::list::paint_wallpaper_in(renderer, &app.theme, all, ctx.scale);
+                let wall = crate::list::Wallpaper::of(theme, all, ctx.scale);
+                let draw = |renderer: &mut Renderer| {
+                    plain(renderer);
+                    renderer.fill_paint(all, 0.0, &theme.panel_paint);
+                    wall.as_ref().is_none_or(|w| w.paint(renderer, theme, all))
+                };
+                // (The processor keeps a copy of all of it, software.rs.)
+                match &wall {
+                    Some(w) => renderer.backdrop(all, || format!("window {seven} {under:?} {:?} {:?} {}", theme.window_paint, theme.panel_paint, w.key(theme, all)), draw),
+                    None => {
+                        draw(renderer);
+                    }
+                }
+            } else {
+                plain(renderer);
             }
             // The skin's waves (waves.rs), over the background and the wallpaper.
             if app.theme.waves.mode != crate::theme::WaveMode::None {
@@ -2581,6 +2611,7 @@ impl Window {
             if round > 0.0 && pane.w > 0.0 {
                 renderer.pop_round_clip();
             }
+            marks.mark("details panel");
             // The skin's panel-border: a thin edge round the files and the panel on the right.
             if app.theme.panel_border.a > 0.0 {
                 let mut boxes = vec![panel, pane];
@@ -2671,7 +2702,18 @@ impl Window {
             }
         }
         if self.frame_log {
-            log::line(&format!("frame: {:.1} ms (drawing and handing it to the screen)", frame_start.elapsed().as_secs_f64() * 1000.0));
+            // Processor time of all of Glint's threads (Direct2D's own draw too) since the frame
+            // before: add up the lines of a scroll. Windows counts it in steps of about 16 ms, so
+            // only sums say much.
+            let used = processor_time();
+            let since = used.zip(self.cpu_at_frame).map_or(0.0, |(now, then)| (now - then).max(0.0));
+            self.cpu_at_frame = used;
+            log::line(&format!(
+                "frame: {:.1} ms (drawing and handing it to the screen); {}; waited for the screen {:.1}; processor time since the frame before {since:.1} ms",
+                frame_start.elapsed().as_secs_f64() * 1000.0,
+                marks.summary(),
+                self.renderer.waited().as_secs_f64() * 1000.0,
+            ));
         }
         ANIMATING.with(|a| a.set(more));
         if let Some(left) = self.app.note_time_left() {
@@ -3264,6 +3306,7 @@ impl Window {
             // surface to nothing and back again is wasted work, and confuses Wine).
             WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => {
                 self.app.git_minimized(true);
+                self.renderer.drop_backdrops();
                 Some(LRESULT(0))
             }
             WM_SIZE => {

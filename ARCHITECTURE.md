@@ -42,6 +42,7 @@ is the file jobs, and `fileops/` holds what only belongs to them.
 | `render.rs` | The renderer: Direct2D target, brushes, shapes, icons, pictures, and DirectWrite text with a layout cache. |
 | `render/drawwith.rs` | "Draw with": whether the graphics card or the processor draws, and Automatic's thread that reads how busy both are. |
 | `render/drawpolicy.rs` | Automatic's rules: when to leave the graphics card for the processor and when to go back. |
+| `render/software.rs` | What the processor draws a cheaper way: a kept copy of the wallpaper, and round corners without layers. |
 | `theme.rs` | `Theme`: the skin in use as plain values (colours by role, shapes, sizes, font) plus fixed sizes in DIPs. |
 | `skin.rs` | Skins as text files: the format, the built-in skins (`skins/*.glint`), the person's own skins (list, save, rename, delete, export) and the skins folder's watch. |
 | `skin/parts.rs` | The skin's settings for the main window's parts (sizes, the selected row...), one list for reading skins and for the Skins window. |

@@ -15,6 +15,7 @@
 
 pub mod drawpolicy;
 pub mod drawwith;
+mod software;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -29,7 +30,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1PathGeometry, ID2D1SolidColorBrush,
-    ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_CAP_STYLE_ROUND,
+    ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_CAP_STYLE_ROUND,
     D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_FEATURE_LEVEL_DEFAULT, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE,
@@ -319,10 +320,15 @@ pub struct Renderer {
     dpi: f32,
     /// Reused buffer for converting text to UTF-16, so drawing text doesn't allocate.
     wide: Vec<u16>,
-    clip_depth: u32,
-    /// Round clips pushed (`push_round_clip`): their layers, popped newest first.
-    round_clips: Vec<(windows::Win32::Graphics::Direct2D::ID2D1Layer, windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS)>,
+    /// The clips pushed and not popped yet, outermost first.
+    clips: Vec<(D2D_RECT_F, D2D1_ANTIALIAS_MODE)>,
+    /// What the processor keeps of what lies behind the parts (software.rs `backdrop`).
+    backdrops: Vec<software::Backdrop>,
+    /// Round clips pushed (`push_round_clip`), popped newest first.
+    round_clips: Vec<RoundClip>,
     in_frame: bool,
+    /// How long the last frame waited for the screen (the processor's frames), for the timing log.
+    waited: Duration,
     /// When the frame being drawn started (Automatic only, and not for a new target's first).
     frame_start: Option<Instant>,
     /// While set (`set_tint`), every colour drawn goes this far toward this colour, and a
@@ -350,6 +356,13 @@ pub struct Renderer {
     font_layouts: HashMap<(String, String, i32, i32, u16), IDWriteTextLayout>,
     /// 7's see-through glass at the window's top (`ask_glass`).
     glass: Glass,
+}
+
+/// One `push_round_clip`: the card draws into a layer, the processor saves the corners
+/// (software.rs).
+enum RoundClip {
+    Layer(windows::Win32::Graphics::Direct2D::ID2D1Layer, windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS),
+    Corners(software::Corners),
 }
 
 /// How far down the window's top is see-through: as asked for while drawing this frame (DIPs), as
@@ -411,9 +424,11 @@ impl Renderer {
             middles: HashMap::new(),
             dpi: dpi as f32,
             wide: Vec::with_capacity(256),
-            clip_depth: 0,
+            clips: Vec::new(),
+            backdrops: Vec::new(),
             round_clips: Vec::new(),
             in_frame: false,
+            waited: Duration::ZERO,
             frame_start: None,
             tint: None,
             fade: 1.0,
@@ -601,6 +616,10 @@ impl Renderer {
             self.retire_target();
         }
         let fresh = self.target.is_none();
+        if fresh {
+            // (Copies belong to the target they were taken from.)
+            self.drop_backdrops();
+        }
         if fresh && self.create_target().is_err() {
             return false;
         }
@@ -631,7 +650,7 @@ impl Renderer {
         // Pictures nobody has any more (thumbs.rs dropped them) let go of their copies.
         self.drop_unused_pictures();
         self.in_frame = true;
-        self.clip_depth = 0;
+        self.clips.clear();
         // (None are left: `end` popped them.)
         true
     }
@@ -639,6 +658,7 @@ impl Renderer {
     /// Lets go of a target that still works, to make another kind: the pictures' pixels are read
     /// back from it first. (What is on screen stays until the next frame is shown.)
     fn retire_target(&mut self) {
+        self.drop_backdrops();
         if let Some(mut t) = self.target.take() {
             keep_pictures(&mut t.pictures);
         }
@@ -657,6 +677,11 @@ impl Renderer {
         }
     }
 
+    /// How long `end` waited for the screen after the last frame.
+    pub fn waited(&self) -> Duration {
+        self.waited
+    }
+
     /// Lets go of the Direct2D copies of icons (made again the first time each is drawn).
     pub fn drop_icon_copies(&mut self) {
         if let Some(t) = self.target.as_mut() {
@@ -673,9 +698,10 @@ impl Renderer {
             self.pop_round_clip();
         }
         self.in_frame = false;
-        while self.clip_depth > 0 {
+        while !self.clips.is_empty() {
             self.pop_clip();
         }
+        self.end_backdrops();
         let start = self.frame_start.take();
         let Some(t) = &mut self.target else { return FrameResult::DeviceLost };
         let mut shot = Duration::ZERO;
@@ -691,8 +717,11 @@ impl Renderer {
                 if let Some(start) = start {
                     drawwith::frame(start.elapsed().saturating_sub(shot));
                 }
+                self.waited = Duration::ZERO;
                 if t.on == Device::Processor {
+                    let before = Instant::now();
                     drawwith::wait_for_screen(&mut t.shown);
+                    self.waited = before.elapsed();
                 }
                 if std::mem::take(&mut t.pictures.newly_lost) {
                     // SAFETY: our own window.
@@ -1333,6 +1362,9 @@ impl Renderer {
     /// a plain clip; every push needs its pop either way.
     pub fn push_round_clip(&mut self, r: Rect, radius: f32) {
         use windows::Win32::Graphics::Direct2D::{ID2D1Geometry, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS};
+        if self.push_corners(r, radius) {
+            return;
+        }
         let Some(t) = self.target.as_ref().filter(|_| self.in_frame) else { return };
         let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }, radiusX: radius.max(0.0), radiusY: radius.max(0.0) };
         // SAFETY: plain creation calls on our own factory and target; the layer is popped by
@@ -1353,11 +1385,15 @@ impl Renderer {
         // SAFETY: the layer belongs to this target; the mask is kept (in round_clips) until the
         // layer is popped.
         unsafe { t.rt.PushLayer(&params, &layer) };
-        self.round_clips.push((layer, params));
+        self.round_clips.push(RoundClip::Layer(layer, params));
     }
 
     pub fn pop_round_clip(&mut self) {
-        let Some((_layer, mut params)) = self.round_clips.pop() else { return };
+        let (_layer, mut params) = match self.round_clips.pop() {
+            Some(RoundClip::Layer(layer, params)) => (layer, params),
+            Some(RoundClip::Corners(c)) => return self.pop_corners(c),
+            None => return,
+        };
         if let Some(t) = &self.target {
             // SAFETY: there is a matching PushLayer (round_clips held its layer).
             unsafe { t.rt.PopLayer() };
@@ -1369,22 +1405,17 @@ impl Renderer {
     /// Only draw inside `r` until the matching [`Renderer::pop_clip`].
     pub fn push_clip(&mut self, r: Rect) {
         let rect = self.snapped(r);
-        if let Some(t) = self.target.as_ref().filter(|_| self.in_frame) {
-            // SAFETY: balanced by pop_clip (and `end` pops any left over).
-            unsafe { t.rt.PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_ALIASED) };
-            self.clip_depth += 1;
-        }
+        self.clip_to(rect, D2D1_ANTIALIAS_MODE_ALIASED);
     }
 
     pub fn pop_clip(&mut self) {
-        if self.clip_depth == 0 {
+        if self.clips.pop().is_none() {
             return;
         }
         if let Some(t) = &self.target {
-            // SAFETY: there is a matching PushAxisAlignedClip (clip_depth > 0).
+            // SAFETY: there is a matching PushAxisAlignedClip (it was noted in `clips`).
             unsafe { t.rt.PopAxisAlignedClip() };
         }
-        self.clip_depth -= 1;
     }
 }
 
