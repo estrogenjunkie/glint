@@ -1,0 +1,8 @@
+# The JPEG XL encoder of Rusty Files (https://github.com/gelenmedya/rf-gpui, crates/rf-jxl), MIT.
+# The sources in src/ are unchanged; only this manifest differs.
+[package]
+name = "rf-jxl"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false

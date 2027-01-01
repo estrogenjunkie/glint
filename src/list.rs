@@ -3206,10 +3206,18 @@ impl Component for ListView {
             }
         }
         // Middle-click on a folder: it opens in a new tab, behind this one (as in a web browser).
+        // On a picture: the ring of formats to convert it to - the whole selection, when it's
+        // part of it.
         if e.button == MouseButton::Middle {
-            return match self.row_at(tab, e.pos).and_then(|row| tab.entry_at(row)) {
-                Some(entry) if entry.is_container() => Effect::Command(Command::NewTabBehind(entry.path_in(&tab.folder.path))),
-                _ => Effect::None,
+            let row = self.row_at(tab, e.pos);
+            if let Some(entry) = row.and_then(|row| tab.entry_at(row)).filter(|entry| entry.is_container()) {
+                return Effect::Command(Command::NewTabBehind(entry.path_in(&tab.folder.path)));
+            }
+            let Some(index) = row.and_then(|row| tab.index_at(row)) else { return Effect::None };
+            let items = if tab.is_selected(index) { tab.selected_entries() } else { vec![index] };
+            return match app.convert_sources(&items) {
+                Some((paths, _)) => Effect::Command(Command::ConvertRing(e.pos, paths)),
+                None => Effect::None,
             };
         }
         let tab_id = tab.id;

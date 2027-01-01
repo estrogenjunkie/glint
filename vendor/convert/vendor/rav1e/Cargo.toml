@@ -1,0 +1,108 @@
+# rav1e 0.8.1 (https://github.com/xiph/rav1e), BSD 2-Clause, the AV1 encoder behind AVIF.
+#
+# src/ is unchanged. Left out: its programs, its other processors' routines and its x86 assembly
+# (src/x86), which is here already assembled, in prebuilt/: see make-objects.sh. So building it
+# never needs NASM. build.rs links those objects, and this manifest keeps only what the library
+# needs.
+
+[package]
+edition = "2021"
+rust-version = "1.83.0"
+name = "rav1e"
+version = "0.8.1"
+build = "build.rs"
+license = "BSD-2-Clause"
+publish = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[features]
+default = []
+threading = ["rayon/threads"]
+
+[lib]
+name = "rav1e"
+path = "src/lib.rs"
+bench = false
+test = false
+doctest = false
+
+[dependencies.aligned-vec]
+version = "0.6.0"
+
+[dependencies.arg_enum_proc_macro]
+version = "0.3.4"
+
+[dependencies.arrayvec]
+version = "0.7"
+
+[dependencies.av-scenechange]
+version = "0.14.1"
+default-features = false
+
+[dependencies.av1-grain]
+version = "0.2.3"
+
+[dependencies.bitstream-io]
+version = "4.1.0"
+
+[dependencies.cfg-if]
+version = "1.0"
+
+[dependencies.itertools]
+version = "0.14"
+
+[dependencies.libc]
+version = "0.2"
+
+[dependencies.log]
+version = "0.4"
+
+[dependencies.new_debug_unreachable]
+version = "1.0.4"
+
+[dependencies.noop_proc_macro]
+version = "0.3.0"
+
+[dependencies.num-derive]
+version = "0.4"
+
+[dependencies.num-traits]
+version = "0.2"
+
+[dependencies.paste]
+version = "1.0"
+
+[dependencies.profiling]
+version = "1"
+
+[dependencies.rayon]
+version = "0.1"
+default-features = false
+package = "maybe-rayon"
+
+[dependencies.simd_helpers]
+version = "0.1"
+
+[dependencies.thiserror]
+version = "2.0"
+
+[dependencies.v_frame]
+version = "0.3.7"
+
+[build-dependencies.built]
+version = "0.8.0"
+features = []
+
+[build-dependencies.cc]
+version = "1.0"
+
+# (someone else's code, built as it comes)
+[lints.rust]
+warnings = "allow"
+
+[lints.clippy]
+all = "allow"

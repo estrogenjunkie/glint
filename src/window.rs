@@ -36,7 +36,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, GetKeyboardLayout, VkKeyScanExW, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
-    VK_BACK, VK_OEM_5, VK_CONTROL, VK_MENU, VK_SHIFT,
+    VK_BACK, VK_ESCAPE, VK_OEM_5, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
@@ -263,6 +263,10 @@ pub struct Window {
     queue: crate::fileops::copyqueue::QueueBox,
     /// The command box (Ctrl+U, commandbox.rs); while it's open it gets the mouse and the keys.
     palette: crate::menu::commandbox::CommandBox,
+    /// The ring of formats a middle-click on a picture opens (convertring.rs).
+    ring: crate::convertring::ConvertRing,
+    /// The button whose press the ring took: its coming up is nobody's click.
+    ring_took: Option<MouseButton>,
     dpi: u32,
     /// Client size in DIPs.
     size: (f32, f32),
@@ -438,6 +442,8 @@ pub fn create(app: AppState, options: Options) -> Result<HWND> {
             form: Default::default(),
             queue: Default::default(),
             palette: Default::default(),
+            ring: Default::default(),
+            ring_took: None,
             dpi,
             size: (0.0, 0.0),
             hover: None,
@@ -1620,6 +1626,27 @@ impl Window {
         }
     }
 
+    /// Middle-click on a picture: the ring of formats round the pointer, whole below the toolbar
+    /// (the path and search boxes are Windows' own and would lie over it).
+    fn open_ring(&mut self, at: Point, paths: Vec<String>) {
+        let targets = crate::fileops::pictures::targets(paths.iter().map(|p| crate::folder::file_name(p)));
+        if targets.is_empty() {
+            return;
+        }
+        let b = frame::classic_border(&self.app.theme, self.maximized);
+        let top = b + self.app.theme.title_h() + self.app.theme.toolbar_h();
+        let area = Rect::new(b, top, (self.size.0 - 2.0 * b).max(0.0), (self.size.1 - top - b).max(0.0));
+        let place = (self.app.tab().id, self.app.tab().path.clone());
+        self.ring.show(at, area, paths, targets, place);
+        // The button that opened it is the ring's from here on.
+        if self.capture.take().is_some() {
+            // SAFETY: releasing our own capture.
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+
     /// While a form is open: whether it has been drawn yet (see `question_shown`).
     fn form_shown(&self) -> bool {
         self.app.form.as_ref().is_some_and(|f| self.form.shown(f.id))
@@ -1792,6 +1819,7 @@ impl Window {
         }
         match cmd {
             Command::Minimize => self.deferred.push(Deferred::Show(SW_MINIMIZE)),
+            Command::ConvertRing(at, paths) => self.open_ring(at, paths),
             Command::ToggleMaximize => self.deferred.push(Deferred::Show(if ctx.maximized { SW_RESTORE } else { SW_MAXIMIZE })),
             Command::Close => self.close_asked(true),
             // Closing the last tab (Ctrl+W, its ×, middle-click, its menu) closes the window, as in
@@ -2427,11 +2455,15 @@ impl Window {
         if self.palette.is_open() && (self.app.question.is_some() || self.app.form.is_some()) {
             self.palette.close(self.hwnd);
         }
+        if self.app.question.is_some() || self.app.form.is_some() || self.palette.is_open() || self.app.on_settings() {
+            self.ring.close();
+        }
+        self.ring.keep_to(self.app.tab().id, &self.app.tab().path);
         marks.mark("theme and ticks");
         let shown = self.renderer.begin() && {
             marks.mark("begin (render target)");
             let (dragging_edge, edge_hover) = (self.sidebar_drag.is_some(), self.edge_hover);
-            let Window { renderer, app, titlebar, toolbar, sidebar, files: file_buttons, list, list2, split_strips, split_area, status, side, ask, form, queue, palette, hwnd, size: client, maximized, .. } = self;
+            let Window { renderer, app, titlebar, toolbar, sidebar, files: file_buttons, list, list2, split_strips, split_area, status, side, ask, form, queue, palette, ring, hwnd, size: client, maximized, .. } = self;
             // (7's panes are parted by thin pale lines: all that shows of the window there.)
             let seven = app.theme.era == crate::theme::Era::Win7;
             renderer.clear(if seven { crate::theme::Color::hex(0xd5dfe5) } else { app.theme.window });
@@ -2609,6 +2641,7 @@ impl Window {
             } else {
                 // The command box: at the top of the files (both halves in split view).
                 palette.paint(renderer, &app.theme, ctx.scale, *split_area);
+                ring.paint(renderer, &app.theme);
             }
             if b > 0.0 {
                 frame::paint_classic_border(renderer, &app.theme, Rect::new(0.0, 0.0, client.0, client.1));
@@ -2756,6 +2789,12 @@ impl Window {
 
     fn mouse_move(&mut self, p: Point) {
         self.last_mouse = p;
+        if self.ring.is_open() && self.capture.is_none() {
+            if self.ring.point_at(Some(p)) {
+                self.invalidate();
+            }
+            return;
+        }
         if self.split_drag {
             let a = self.split_area;
             if a.w > 0.0 {
@@ -2827,6 +2866,9 @@ impl Window {
     }
 
     fn mouse_leave(&mut self) {
+        if self.ring.point_at(None) {
+            self.invalidate();
+        }
         if self.capture.is_some() {
             return;
         }
@@ -2841,7 +2883,19 @@ impl Window {
     }
 
     fn mouse_down(&mut self, p: Point, button: MouseButton, double: bool) {
+        // (A press the ring took whose coming up was outside the window: it's over.)
+        self.ring_took = None;
         self.last_mouse = p;
+        if self.ring.is_open() {
+            // Left or middle on a slice converts; any other click only puts the ring away.
+            let picked = if button == MouseButton::Right { None } else { self.ring.click(p) };
+            self.ring.close();
+            self.ring_took = Some(button);
+            if let Some((paths, to)) = picked {
+                self.run_command(Command::ConvertFiles(paths, to));
+            }
+            return self.invalidate();
+        }
         if self.app.question.is_some() {
             // The question box takes every click; one beside it answers "no".
             let a = if button == MouseButton::Left && self.question_shown() { self.ask.mouse_down(p) } else { Answer::Nothing };
@@ -2942,6 +2996,9 @@ impl Window {
 
     fn mouse_up(&mut self, p: Point, button: MouseButton) {
         self.last_mouse = p;
+        if self.ring_took.take() == Some(button) {
+            return;
+        }
         if self.split_drag || self.sidebar_drag.is_some() {
             self.split_drag = false;
             if self.sidebar_drag.take().is_some() {
@@ -2970,7 +3027,7 @@ impl Window {
             }
             return;
         }
-        if self.palette.is_open() && self.capture.is_none() {
+        if (self.palette.is_open() || self.ring.is_open()) && self.capture.is_none() {
             return;
         }
         let target = self.capture.take().or_else(|| self.part_at(p));
@@ -2992,6 +3049,10 @@ impl Window {
     }
 
     fn wheel(&mut self, p: Point, notches: f32) {
+        // Nothing scrolls under the ring.
+        if self.ring.is_open() {
+            return;
+        }
         // The command box's guide scrolls; nothing else does while the box is open.
         if self.palette.is_open() {
             let c = self.palette.wheel(p, notches);
@@ -3019,7 +3080,7 @@ impl Window {
         if self.sidebar_drag.is_some() || self.over_sidebar_edge(p) {
             return CursorKind::SizeWE;
         }
-        if self.capture.is_none() && self.palette.contains(p) {
+        if self.capture.is_none() && (self.palette.contains(p) || self.ring.is_open()) {
             return CursorKind::Arrow;
         }
         let part = self.capture.or_else(|| self.part_at(p));
@@ -3040,6 +3101,15 @@ impl Window {
     /// Window-wide shortcuts first; everything else goes to the file list. `repeat`: the key is
     /// held down and this is Windows repeating it.
     fn key_down(&mut self, vk: u16, m: Mods, repeat: bool) -> bool {
+        // Esc puts the ring away and does nothing else; another key puts it away and works as
+        // usual. (Shift, Ctrl or Alt alone leaves it.)
+        let modifier = [VK_SHIFT, VK_CONTROL, VK_MENU].iter().any(|k| vk == k.0);
+        if !modifier && self.ring.close() {
+            self.invalidate();
+            if vk == VK_ESCAPE.0 {
+                return true;
+            }
+        }
         if self.app.question.is_some() {
             if m.alt {
                 return false; // Alt+F4 and friends still reach Windows
@@ -3193,6 +3263,7 @@ impl Window {
             // surface to nothing and back again is wasted work, and confuses Wine).
             WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => Some(LRESULT(0)),
             WM_SIZE => {
+                self.ring.close();
                 // (Minimised keeps `maximized` as it was: that's how the window comes back.)
                 self.maximized = wparam.0 == SIZE_MAXIMIZED as usize;
                 self.remember_normal_rect();
@@ -3214,6 +3285,7 @@ impl Window {
                 Some(LRESULT(0))
             }
             WM_DPICHANGED => {
+                self.ring.close();
                 self.dpi = lo_word(wparam.0).max(96);
                 self.renderer.set_dpi(self.dpi);
                 // Lay out for the new scale now: the same pixels are fewer DIPs. When the window
@@ -3236,7 +3308,8 @@ impl Window {
                     return Some(LRESULT(edge as isize));
                 }
                 let p = self.client_point(lparam, true);
-                if !self.titlebar.rect().contains(p) {
+                // (While the ring is open, a click on the title bar puts it away too.)
+                if self.ring.is_open() || !self.titlebar.rect().contains(p) {
                     return Some(LRESULT(HTCLIENT as isize));
                 }
                 let code = match self.titlebar.hit_test(p, &self.app) {
@@ -3343,6 +3416,7 @@ impl Window {
                 Some(LRESULT(0))
             }
             WM_XBUTTONUP => {
+                self.ring.close();
                 // (Not while a question or form is open: like every other click, the box takes it,
                 // and the folder it asks about stays on screen.)
                 if self.app.question.is_none() && self.app.form.is_none() {
@@ -3386,6 +3460,9 @@ impl Window {
             }
             WM_ACTIVATE => {
                 self.active = lo_word(wparam.0) != WA_INACTIVE;
+                if !self.active {
+                    self.ring.close();
+                }
                 if self.active {
                     // Colour tags another Glint window changed meanwhile (tags.rs).
                     self.app.tags_refresh();
@@ -3412,6 +3489,7 @@ impl Window {
                 None
             }
             WM_MOVE => {
+                self.ring.close();
                 self.remember_normal_rect();
                 // Settings stays in the middle of the main window; the sort editor beside it.
                 if let Some(s) = self.settings_win.as_mut() {

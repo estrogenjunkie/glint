@@ -30,6 +30,7 @@ use crate::app::{can_pin, AppState, SortKey};
 use crate::folder::EntryKind;
 use menuicons::MenuIcon;
 use crate::fileops::recycle;
+use crate::fileops::pictures::Target;
 use crate::settings::ViewMode;
 use shellmenu::{ShellItem, PICTURE_UNKNOWN};
 use crate::tags::Tag;
@@ -113,6 +114,8 @@ const PICK_EXTRACT_SELECTED: u32 = 120;
 const PICK_EXTRACT_ALL: u32 = 121;
 // Compress › More… (zip or 7z, a password, parts: picked in its box).
 const PICK_PACK_ASK: u32 = 122;
+// Convert › (from PICK_CONVERT, in `convert_choice`'s numbering).
+const PICK_CONVERT: u32 = 130;
 // Colour tags (tags.rs): Tag › (from PICK_TAG, in `Tag::ALL`'s order), and Remove tag.
 const PICK_TAG: u32 = 92;
 const PICK_UNTAG: u32 = 98;
@@ -217,6 +220,11 @@ pub fn for_items(app: &AppState, at: Point, how: How) -> Effect {
             kinds.push(MenuItem::new(PICK_RAR, "To rar"));
         }
         items.push(MenuItem::submenu("Compress", kinds).icon(MenuIcon::Compress));
+        // Convert ›: only when every selected item is a picture (app/files.rs).
+        if let Some((_, targets)) = app.convert_sources(&chosen) {
+            let formats = targets.iter().map(|&to| MenuItem::new(PICK_CONVERT + to.number(), to.menu_name())).collect();
+            items.push(MenuItem::submenu("Convert", formats).icon(MenuIcon::Convert));
+        }
     }
     if files && inside {
         items.push(MenuItem::separator());
@@ -526,6 +534,8 @@ fn icon_of(id: u32) -> Option<MenuIcon> {
         PICK_EXTRACT_HERE | PICK_EXTRACT_TO | PICK_EXTRACT_SELECTED | PICK_EXTRACT_ALL => MenuIcon::Extract,
         PICK_ZIP | PICK_7Z | PICK_RAR => MenuIcon::Archive,
         PICK_PACK_ASK => MenuIcon::Compress,
+        n if Target::numbered(n.wrapping_sub(PICK_CONVERT)).is_some_and(|t| t.format == convert::Format::Pdf) => MenuIcon::Pdf,
+        n if Target::numbered(n.wrapping_sub(PICK_CONVERT)).is_some() => MenuIcon::Picture,
         MORE_OPTIONS => MenuIcon::More,
         PICK_RENAME | PICK_RENAME_ALL => MenuIcon::Rename,
         PICK_DELETE | PICK_EMPTY_BIN => MenuIcon::Delete,
@@ -597,6 +607,10 @@ pub fn pick(id: u32, app: &mut AppState) -> Effect {
             }
             return Effect::Redraw;
         }
+        n if Target::numbered(n.wrapping_sub(PICK_CONVERT)).is_some() => match Target::numbered(n - PICK_CONVERT) {
+            Some(to) => Command::Convert(to),
+            None => return Effect::None,
+        },
         n if (PICK_VIEW..PICK_VIEW + ViewMode::ALL.len() as u32).contains(&n) => Command::SetView(ViewMode::ALL[(n - PICK_VIEW) as usize].0),
         n if (PICK_TAG..PICK_TAG + Tag::ALL.len() as u32).contains(&n) => Command::TagSelected(Tag::ALL[(n - PICK_TAG) as usize]),
         PICK_UNTAG => Command::UntagSelected,
@@ -963,11 +977,40 @@ mod tests {
     }
 
     #[test]
+    fn convert_sits_under_compress_and_only_for_pictures() {
+        let list = |names: &[&str]| {
+            let items = items_of("C:\\x", names, true);
+            let at = items.iter().position(|i| i.label == "Compress").expect("Compress");
+            (items[at + 1].label == "Convert").then(|| items[at + 1].submenu.iter().map(|i| (i.id, i.label.clone())).collect::<Vec<_>>())
+        };
+        let words = |l: Vec<(u32, String)>| l.into_iter().map(|i| i.1).collect::<Vec<_>>();
+        // one picture: its own format goes last
+        assert_eq!(words(list(&["a.PNG"]).unwrap()), ["JPEG", "WebP", "AVIF", "JPEG XL", "TIFF", "BMP", "GIF", "ICO", "QOI", "PDF", "PNG"]);
+        // several: one PDF of them, or one each
+        let two = list(&["a.png", "b.jpg"]).unwrap();
+        assert_eq!(words(two.clone()), ["JPEG", "PNG", "WebP", "AVIF", "JPEG XL", "TIFF", "BMP", "GIF", "ICO", "QOI", "PDF, one file", "PDF, one each"]);
+        // every one is a pick of Glint's own, and says what to make
+        let mut app = AppState::for_tests(crate::settings::Settings::default());
+        for (id, label) in two {
+            assert!(id < shellmenu::SHELL_FIRST);
+            let Effect::Command(Command::Convert(to)) = pick(id, &mut app) else { panic!("{label}") };
+            assert_eq!(to.menu_name(), label);
+        }
+        assert!(list(&["a.png", "b.txt"]).is_none(), "not all pictures");
+        assert!(list(&["a.txt"]).is_none());
+        let none = |folder: &str| items_of(folder, &["a.png"], true).iter().all(|i| i.label != "Convert");
+        assert!(none(crate::fileops::recycle::LOCATION));
+        assert!(none(crate::home::recent::LOCATION));
+        assert!(none(""));
+    }
+
+    #[test]
     fn every_word_in_the_menus_has_an_icon_but_ticked_and_dotted_choices() {
         let menus = [
             items_of("C:\\x", &["a.txt"], true),
             items_of("C:\\x", &["a.zip"], true),
             items_of("C:\\x", &["a.txt", "b.txt"], true),
+            items_of("C:\\x", &["a.png", "b.jpg"], true),
             items_of("C:\\x", &["a.txt"], false),
             items_of(crate::fileops::recycle::LOCATION, &["a.txt"], true),
             items_of(crate::fileops::recycle::LOCATION, &["a.txt"], false),

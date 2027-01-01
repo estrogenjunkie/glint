@@ -28,6 +28,7 @@ pub mod dragdrop;
 pub mod fastbin;
 pub mod fastcopy;
 pub mod inuse;
+pub mod pictures;
 pub mod recycle;
 pub mod share;
 pub mod undo;
@@ -92,6 +93,8 @@ pub enum Job {
     /// Pack these items (all of one folder) into a new .zip or .7z next to them (Compress to zip),
     /// locked with a password when there is one, and cut into parts or not (Compress…).
     Compress { paths: Vec<String>, format: crate::archive::Format, password: Option<Secret>, split: Split },
+    /// Turn these pictures into new files next to them (right-click > Convert), in the copy queue.
+    Convert { paths: Vec<String>, to: pictures::Target },
     /// Change what's inside the .zip or .7z `archive` (archive.rs), in the copy queue. `recycle`:
     /// items moved into it, sent to the Recycle Bin once they're in.
     ArchiveChange { archive: String, change: crate::archive::Change, recycle: Vec<String> },
@@ -141,6 +144,7 @@ impl Job {
                 | Job::Extract { .. }
                 | Job::ExtractInto { .. }
                 | Job::Compress { .. }
+                | Job::Convert { .. }
                 | Job::ArchiveChange { .. }
                 | Job::PasteIntoArchive { .. }
                 | Job::TakeOut { .. }
@@ -284,6 +288,7 @@ fn run_job(job: Job) -> Outcome {
         Job::Extract { archive, own_folder } => extract(&archive, own_folder),
         Job::ExtractInto { archive, at, items, dest } => extract_into(&archive, &at, &items, &dest),
         Job::Compress { paths, format, password, split } => compress(&paths, format, password.as_ref().map(|p| p.0.as_str()), split),
+        Job::Convert { paths, to } => pictures::run(&paths, to),
         Job::ArchiveChange { archive, change, recycle } => archive_change(&archive, &change, &recycle),
         Job::PasteIntoArchive { archive, into } => paste_into_archive(&archive, &into),
         Job::TakeOut { archive, items, dest } => take_out(&archive, &items, &dest),

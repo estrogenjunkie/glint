@@ -36,6 +36,10 @@ pub enum MenuIcon {
     Compress,
     /// One kind of archive in Compress's list.
     Archive,
+    Convert,
+    /// One picture format in Convert's list, and its PDF.
+    Picture,
+    Pdf,
     Rename,
     Delete,
     DeleteForever,
@@ -76,6 +80,9 @@ fn lines(icon: MenuIcon) -> lucide::Icon {
         MenuIcon::Extract => lucide::FOLDER_OUTPUT,
         MenuIcon::Compress => lucide::ARCHIVE,
         MenuIcon::Archive => lucide::FILE_ARCHIVE,
+        MenuIcon::Convert => lucide::ARROW_LEFT_RIGHT,
+        MenuIcon::Picture => lucide::IMAGE,
+        MenuIcon::Pdf => lucide::FILE_TEXT,
         MenuIcon::Rename => lucide::TEXT_CURSOR_INPUT,
         MenuIcon::Delete => lucide::TRASH,
         MenuIcon::DeleteForever => lucide::TRASH_OFF,
@@ -201,12 +208,12 @@ pub unsafe fn draw(dc: HDC, icon: MenuIcon, x: i32, y: i32, side: usize, ink: Co
 mod tests {
     use super::*;
 
-    const ALL: [MenuIcon; 36] = [
+    const ALL: [MenuIcon; 39] = [
         MenuIcon::Open, MenuIcon::NewTab, MenuIcon::NewWindow, MenuIcon::OtherSide, MenuIcon::CopyAcross, MenuIcon::MoveAcross, MenuIcon::OpenWith,
         MenuIcon::Folder, MenuIcon::NewFolder, MenuIcon::Star, MenuIcon::Tag, MenuIcon::NoTag, MenuIcon::Cut, MenuIcon::Copy, MenuIcon::Paste,
         MenuIcon::CopyPath, MenuIcon::Extract, MenuIcon::Compress, MenuIcon::Archive, MenuIcon::Rename, MenuIcon::Delete, MenuIcon::DeleteForever, MenuIcon::Pin,
         MenuIcon::Terminal, MenuIcon::Properties, MenuIcon::More, MenuIcon::View, MenuIcon::Sort, MenuIcon::Group, MenuIcon::Refresh, MenuIcon::Undo,
-        MenuIcon::Redo, MenuIcon::NewText, MenuIcon::Twins, MenuIcon::Eye, MenuIcon::SelectAll,
+        MenuIcon::Redo, MenuIcon::NewText, MenuIcon::Twins, MenuIcon::Eye, MenuIcon::SelectAll, MenuIcon::Convert, MenuIcon::Picture, MenuIcon::Pdf,
     ];
 
     #[test]

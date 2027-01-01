@@ -17,6 +17,7 @@ use windows::Win32::Foundation::HWND;
 
 use super::{wake, AppState, Loaded, Tab};
 use crate::fileops::dragdrop::{self, Dest, Plan, Signal};
+use crate::fileops::pictures::Target;
 use crate::fileops::{self, is_full_item_path, same_path, DropHow, Job, check_name, dotted_extension, items_text, NameCheck, Outcome};
 use crate::folder::{parent, file_name, join, EntryKind};
 use crate::sidebar::extraplaces::is_tag_page;
@@ -323,6 +324,38 @@ impl AppState {
         }
         let after = AfterJob::new(self.tab().id);
         self.start_job(Job::Compress { paths, format, password: None, split: crate::fileops::Split::Files(1) }, after);
+    }
+
+    /// What Convert can make of these items of the list (entries of the tab's listing): their
+    /// paths and the kinds to offer. None unless every one is a picture, in a place where Compress
+    /// is offered too (not the Recycle Bin, Home, This PC or inside an archive).
+    pub fn convert_sources(&self, items: &[usize]) -> Option<(Vec<String>, Vec<Target>)> {
+        let t = self.tab();
+        let at = &t.folder.path;
+        let elsewhere = (at.is_empty() && !t.is_searching()) || crate::fileops::recycle::is_bin(at) || crate::home::recent::is_recent(at);
+        if elsewhere || crate::archive::split(at).is_some() || t.waiting_long() {
+            return None;
+        }
+        let entries = items.iter().map(|&i| &t.folder.entries[i]);
+        if entries.clone().any(|e| e.kind == EntryKind::Drive || e.is_container()) {
+            return None;
+        }
+        let targets = crate::fileops::pictures::targets(entries.clone().map(|e| e.name.as_ref()));
+        (!targets.is_empty()).then(|| (entries.map(|e| e.path_in(at)).collect(), targets))
+    }
+
+    /// Right-click > Convert, or a slice of the ring: each picture becomes a new file next to it
+    /// (or all of them one PDF), in the copy queue. What's made is selected, and Ctrl+Z sends it
+    /// to the Recycle Bin.
+    pub(super) fn convert(&mut self, paths: Vec<String>, to: Target) {
+        if !self.files_here() {
+            return;
+        }
+        if paths.is_empty() {
+            return self.say("Select what to convert first.");
+        }
+        let after = AfterJob::new(self.tab().id);
+        self.start_job(Job::Convert { paths, to }, after);
     }
 
     /// Ctrl+C / Ctrl+X: the selected items go on the clipboard as files, to be pasted here, in

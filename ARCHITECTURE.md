@@ -68,6 +68,7 @@ is the file jobs, and `fileops/` holds what only belongs to them.
 | `menu/commandbox.rs` | The command box (Ctrl+U): actions with their shortcuts, Go to a path, search here, and select by pattern. |
 | `menu/menuicons.rs` | The line icons beside the words in those menus. |
 | `menu/popup.rs` | Showing those menus, with Windows' items merged in. |
+| `convertring.rs` | The ring of formats round the pointer that a middle-click on a picture opens. |
 | `menu/shellmenu.rs` | Windows' own right-click menu (IContextMenu) on a thread of its own. |
 | `sidebar.rs` | Quick access, Pinned, This PC (drives with usage bars, Network), Cloud and Linux, Tags, and the Recycle Bin and Settings at the bottom; folding, menus and drop targets. |
 | `sidebar/eject.rs` | The sidebar's eject button: which drives can be taken out, and asking Windows to let go of one. |
@@ -114,6 +115,7 @@ is the file jobs, and `fileops/` holds what only belongs to them.
 | `fileops/inuse.rs` | Which programs have a file open, to name them when a delete, move or rename fails. |
 | `fileops/share.rs` | Windows' own Share window for the selected files. |
 | `fileops/undo.rs` | Undo and redo for file jobs (Ctrl+Z and Ctrl+Y). |
+| `fileops/pictures.rs` | Right-click > Convert: what's offered for the chosen pictures, and the job in the copy queue. |
 | `fileops/copyqueue.rs` | The copy queue: big copies and moves run one at a time, with Pause and Cancel; and its list at the bottom right of the window. |
 | `fileops/dragdrop.rs` | OLE drag and drop: the drop target, the drop menu, dragging items out. |
 | `archive.rs` | Zip, 7z and rar files: looking inside them like folders (the list of the one on screen is kept), extracting them (several files at once on solid-state drives), and making new zip and 7z files. |
@@ -152,6 +154,10 @@ Outside `src/`:
 - `res/` holds the icon, the manifest, the licenses of parts from other projects, the logo (`res/logo/README.md` says how to rebuild it) and the
   README's screenshots.
 - `skins/` holds the built-in skins, baked into the exe.
+- `vendor/convert` turns pictures into other formats and into PDF (reading them with Windows' own
+  codecs), in a second process of Glint. It has tests of its own: `cargo test` in that folder. Its AV1
+  encoder, `vendor/convert/vendor/rav1e`, brings its x86 routines already assembled; `make-objects.sh`
+  there makes them again.
 - To build on Linux for Windows, install mingw-w64, then run `rustup target add x86_64-pc-windows-gnu`
   and `cargo build --release --target x86_64-pc-windows-gnu`.
 

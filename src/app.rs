@@ -1460,6 +1460,11 @@ impl AppState {
             Command::ExtractInside { all } => self.extract_inside(all),
             Command::Compress(format) => self.compress(format),
             Command::CompressAsk => self.ask_pack(),
+            Command::Convert(to) => {
+                let paths = self.chosen();
+                self.convert(paths, to)
+            }
+            Command::ConvertFiles(paths, to) => self.convert(paths, to),
             Command::TagSelected(tag) => self.tag_selected(Some(tag)),
             Command::UntagSelected => self.tag_selected(None),
             _ => return false,

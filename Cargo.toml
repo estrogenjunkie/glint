@@ -44,6 +44,10 @@ rars = { version = "=0.13.1", default-features = false, features = ["encryption"
 # `regex:` in the search bar (folder.rs): a small regular expression engine that never takes long,
 # whatever the pattern.
 regex-lite = "=0.1.9"
+# Turning pictures into other formats and into PDF (right-click > Convert, and the ring on a
+# middle-click): vendor/convert. Its AV1 encoder (for AVIF) comes with its x86 routines already
+# assembled, so building Glint never needs NASM.
+convert = { path = "vendor/convert" }
 
 [dependencies.windows]
 version = "=0.62.2"

@@ -435,6 +435,12 @@ pub enum Command {
     Compress(crate::archive::Format),
     /// Right-click > Compress > More…: asks zip or 7z, a password and how many parts first.
     CompressAsk,
+    /// Right-click > Convert: the selected pictures as new files of this kind, next to them.
+    Convert(crate::fileops::pictures::Target),
+    /// The same for these pictures (a slice of the ring).
+    ConvertFiles(Vec<String>, crate::fileops::pictures::Target),
+    /// Middle-click on a picture: the ring of formats, round this point, for these pictures.
+    ConvertRing(Point, Vec<String>),
     /// Put this colour tag on the selected items, or take it off when they all have it already
     /// (right-click > Tag; tags.rs, app/files.rs).
     TagSelected(crate::tags::Tag),

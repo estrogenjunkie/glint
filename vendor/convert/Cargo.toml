@@ -1,0 +1,88 @@
+[package]
+name = "convert"
+version = "0.1.0"
+edition = "2021"
+description = "Turns pictures into other formats and into PDF, as new files next to the originals"
+publish = false
+
+[features]
+# Off by default, so that building Glint never needs NASM.
+default = []
+
+[dependencies]
+# AVIF: the encoder (with its x86 routines already assembled, so NASM is not needed) and the
+# file around its pictures
+rav1e = { path = "vendor/rav1e", features = ["threading"] }
+avif-serialize = "=0.8.9"
+# JPEG XL
+rf-jxl = { path = "vendor/rf-jxl" }
+# WebP: lossy, and lossless at quality 100
+webp-lossy = { version = "=0.2.0", features = ["vp8l"] }
+image-webp = "=0.2.5"
+# QOI
+qoi = "=0.4.1"
+# PNG, TIFF, GIF
+png = "=0.18.1"
+tiff = { version = "=0.11.3", default-features = false, features = ["deflate"] }
+gif = "=0.14.2"
+# the palette of a GIF (what gif itself uses)
+color_quant = "=1.1.0"
+# the sums of the PNG chunks added after the writer (notes.rs)
+crc32fast = "1"
+# deflate for exact pictures in PDF
+flate2 = { version = "=1.1.10", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "=0.62.2"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Imaging",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_UI_ColorSystem",
+]
+
+# Elsewhere (the tests on Linux) this stands in for Windows' JPEG writer. Not built on Windows.
+[target.'cfg(not(windows))'.dependencies]
+jpeg-encoder = "0.7"
+# Stands in for Windows' colour engine the same way.
+moxcms = "0.8"
+
+# Readers for the tests only.
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "qoi"] }
+jxl-oxide = "0.12"
+lopdf = "0.38"
+# Makes the colour profiles the tests use, and writes PNGs and TIFFs that carry them.
+tiff = "=0.11.3"
+png = "=0.18.1"
+moxcms = "0.8"
+# Checks the assembled AVIF routines against their recorded checksums.
+sha2 = "0.11"
+
+[target.'cfg(not(windows))'.dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["avif-native"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# the encoders are far too slow to test without this
+[profile.dev.package."*"]
+opt-level = 3
+
+# its own main: it is the helper process of its own tests
+[[test]]
+name = "helper"
+harness = false

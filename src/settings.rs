@@ -651,7 +651,7 @@ fn clear_files(dir: &Path) {
 
 /// Glint's own license and those of the parts made by others. They're in glint.exe, so they come
 /// with every copy of it.
-const LICENSES: &str = concat!(include_str!("../LICENSE"), "\n\n", include_str!("../res/licenses/other-projects.txt"), "\n\n", include_str!("../res/licenses/lucide-icons.txt"));
+const LICENSES: &str = concat!(include_str!("../LICENSE"), "\n\n", include_str!("../res/licenses/other-projects.txt"), "\n\n", include_str!("../res/licenses/picture-converter.txt"), "\n\n", include_str!("../res/licenses/lucide-icons.txt"));
 
 /// Writes the licenses to a text file in the cache folder `cache` (Settings > About > Licenses) and
 /// says where. None when it can't be written. Touches the disk: call it on a background thread.
@@ -3190,7 +3190,7 @@ mod tests {
     fn the_licenses_file_has_them_all() {
         let dir = std::env::temp_dir().join(format!("glint-licenses-test-{}", std::process::id()));
         let text = std::fs::read_to_string(write_licenses(&dir).unwrap()).unwrap();
-        for part in ["Glint License 1.0", "Apache License", "bzip2", "Lucide", "zstd-sys", "Microsoft Corporation"] {
+        for part in ["Glint License 1.0", "Apache License", "bzip2", "Lucide", "zstd-sys", "Microsoft Corporation", "rav1e", "Rusty Files"] {
             assert!(text.contains(part), "{part}");
         }
         std::fs::remove_dir_all(&dir).unwrap();

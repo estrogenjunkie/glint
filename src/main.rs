@@ -18,6 +18,8 @@
 //!   --new-window folder   an extra window (Ctrl+N)
 //!   --set-default [--with-win-e], --restore-explorer
 //!                         folders and drives (and Win+E) open in Glint / in File Explorer again
+//! Converting pictures (vendor/convert):
+//!   --convert-helper      used by Glint itself: one conversion in a process of its own; no window
 //! Updates (update.rs):
 //!   --version             print the version ("Glint 0.8.0") and end; no window
 //!   --after-update        started by the Glint that just updated itself: open last time's tabs
@@ -45,6 +47,7 @@
 
 mod app;
 mod archive;
+mod convertring;
 mod details;
 mod diskpage;
 mod fileops;
@@ -93,6 +96,11 @@ use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 const MIN_FRAME: Duration = Duration::from_millis(7);
 
 fn main() {
+    // A helper process converting a picture (vendor/convert): it does that one job and ends,
+    // before anything of Glint's own starts.
+    if let Some(code) = convert::take_over() {
+        std::process::exit(code);
+    }
     let started = Instant::now();
     // `glint.exe --version`: the version, and nothing else (the updater asks a new Glint.exe this
     // before it puts it in place).

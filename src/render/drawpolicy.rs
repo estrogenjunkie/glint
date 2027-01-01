@@ -120,7 +120,8 @@ impl Policy {
     }
 
     /// Whether samples are wanted.
-    pub fn watching(&self) -> bool {
+    #[cfg(test)]
+    fn watching(&self) -> bool {
         self.watch == Watch::On
     }
 
