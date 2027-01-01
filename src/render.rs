@@ -47,7 +47,7 @@ use windows_numerics::Vector2;
 
 use crate::icons::{IconId, Icons};
 // Pictures (thumbs.rs): thumbnails and the Space preview's full-size pictures.
-use crate::thumbs::Picture;
+use crate::preview::thumbs::Picture;
 use std::sync::{Arc, Weak};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1BitmapBrush, ID2D1DeviceContext, D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_EXTEND_MODE_WRAP, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
@@ -199,7 +199,7 @@ struct Target {
     pictures: Pictures,
     /// Direct2D copies of the logo's pictures (logo.rs), dark ones then light ones, made the first
     /// time each is drawn (`Renderer::wordmark`).
-    wordmarks: [Option<ID2D1Bitmap>; 4 * crate::logo::COUNT],
+    wordmarks: [Option<ID2D1Bitmap>; 4 * crate::skin::logo::COUNT],
     /// Gradients' brushes, by their colours (`Renderer::fill_paint`), made the first time each is
     /// drawn and moved into place for each shape after that.
     gradients: HashMap<GradientKey, GradientBrushes>,
@@ -599,7 +599,7 @@ impl Renderer {
             self.pop_clip();
         }
         let Some(t) = &self.target else { return FrameResult::DeviceLost };
-        if crate::testhide::take(self.hwnd) {
+        if crate::frame::testhide::take(self.hwnd) {
             let _ = save_test_shot(&t.rt);
         }
         // SAFETY: matches the BeginDraw in `begin`.
@@ -1868,13 +1868,13 @@ impl Renderer {
     /// The Direct2D copy is made the first time and kept with the render target. After a lost
     /// graphics device it is made again from the pixels logo.rs decoded once, never decoded again.
     pub fn wordmark(&mut self, dark: bool, caps: bool, index: usize, dest: Rect, exact: bool) {
-        if !self.in_frame || dest.is_empty() || index >= crate::logo::COUNT {
+        if !self.in_frame || dest.is_empty() || index >= crate::skin::logo::COUNT {
             return;
         }
         let Some(t) = self.target.as_mut() else { return };
-        let slot = (2 * usize::from(caps) + usize::from(!dark)) * crate::logo::COUNT + index;
+        let slot = (2 * usize::from(caps) + usize::from(!dark)) * crate::skin::logo::COUNT + index;
         if t.wordmarks[slot].is_none() {
-            let Some(px) = crate::logo::pixels(dark, caps, index) else { return };
+            let Some(px) = crate::skin::logo::pixels(dark, caps, index) else { return };
             let size = D2D_SIZE_U { width: px.width, height: px.height };
             // SAFETY: `pixels` holds exactly height rows of width * 4 bytes (logo.rs decodes them so)
             // and lives across the call, which copies them.
@@ -2320,7 +2320,7 @@ pub fn middle_cut(text: &str, w: f32, mut measure: impl FnMut(&str) -> f32) -> S
 /// test driver (PrintWindow can't see a hidden window's drawing).
 fn save_test_shot(rt: &ID2D1HwndRenderTarget) -> Result<()> {
     use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_BITMAP_PROPERTIES1, D2D1_MAP_OPTIONS_READ};
-    let Some(path) = crate::testhide::shot_path() else { return Ok(()) };
+    let Some(path) = crate::frame::testhide::shot_path() else { return Ok(()) };
     // SAFETY: the bitmap is made, filled, read and let go here; the mapped bits are read only
     // between Map and Unmap, within the pitch and size Direct2D gives.
     unsafe {

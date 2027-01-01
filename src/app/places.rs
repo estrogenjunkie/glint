@@ -169,7 +169,7 @@ impl AppState {
         } else {
             self.say(format!("Removed {what} from Favourites."));
         }
-        if crate::recent::is_recent(&self.tab().path) {
+        if crate::home::recent::is_recent(&self.tab().path) {
             self.refresh();
         }
     }
@@ -178,7 +178,7 @@ impl AppState {
 /// Whether a path can be pinned: a folder, a drive or a computer on the network - not This PC, not the
 /// Recycle Bin.
 pub fn can_pin(path: &str) -> bool {
-    !path.trim().is_empty() && (!crate::folder::is_place(path) || crate::extraplaces::is_server(path))
+    !path.trim().is_empty() && (!crate::folder::is_place(path) || crate::sidebar::extraplaces::is_server(path))
 }
 
 #[cfg(test)]
@@ -200,7 +200,7 @@ mod tests {
         assert!(a.is_favorite("c:\\a.txt"));
         assert!(!a.favorite(&s(&["D:\\work"])), "in already: taken out");
         assert_eq!(a.settings.favorites, vec!["C:\\a.txt"]);
-        assert!(a.favorite(&s(&[crate::recycle::LOCATION])) && a.settings.favorites.len() == 1, "places aren't favorites");
+        assert!(a.favorite(&s(&[crate::fileops::recycle::LOCATION])) && a.settings.favorites.len() == 1, "places aren't favorites");
         // Kept in settings.json under "Favorites".
         let text = serde_json::to_string(&a.settings).unwrap();
         assert!(text.contains("\"Favorites\":[\"C:\\\\a.txt\"]"), "{text}");
@@ -249,7 +249,7 @@ mod tests {
         assert!(a.pin_folder("E:\\Photos"));
         assert!(!a.pin_folder("c:\\work\\"), "pinned already (case and the last \\ don't matter)");
         assert!(!a.pin_folder(""), "This PC can't be pinned");
-        assert!(!a.pin_folder(crate::recycle::LOCATION), "nor the Recycle Bin");
+        assert!(!a.pin_folder(crate::fileops::recycle::LOCATION), "nor the Recycle Bin");
         assert_eq!(a.settings.pinned, vec!["C:\\Work", "D:\\Music", "E:\\Photos"]);
         a.move_pin("E:\\Photos", true);
         a.move_pin("C:\\Work", true); // already first: stays

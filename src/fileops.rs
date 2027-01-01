@@ -23,6 +23,14 @@
 //! The clipboard: files go on it the way Explorer puts them there (CF_HDROP, plus "Preferred
 //! DropEffect" saying copy or cut), so Explorer pastes what Glint copied and the other way round.
 
+pub mod copyqueue;
+pub mod dragdrop;
+pub mod fastbin;
+pub mod fastcopy;
+pub mod inuse;
+pub mod recycle;
+pub mod undo;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -62,7 +70,7 @@ pub enum Job {
     /// "New Text Document.txt" (or "... (2).txt") in `dir`.
     NewTextFile { dir: String },
     /// Restore, delete for good or empty in the Recycle Bin (recycle.rs).
-    Bin(crate::recycle::BinJob),
+    Bin(recycle::BinJob),
     /// Items dragged and dropped into `dest` (dragdrop.rs): copied, moved, or shortcuts made to them.
     Drop { sources: Vec<String>, dest: String, how: DropHow },
     /// Move each item to exactly this path, as (from, to) - Ctrl+Z after a move (undo.rs). Never
@@ -162,7 +170,7 @@ pub struct Outcome {
     pub note: Option<String>,
     /// What was done, so Ctrl+Z can undo it (undo.rs). None when nothing was done, or it can't be
     /// undone (deleted for good).
-    pub undo: Option<crate::undo::Step>,
+    pub undo: Option<undo::Step>,
     /// It stopped because an archive needs a password (or the one typed was wrong): the window
     /// asks for it, then runs the job again.
     pub ask: Option<(crate::archive::Ask, Box<Job>)>,
@@ -226,7 +234,7 @@ pub struct FinishOnExit;
 
 impl Drop for FinishOnExit {
     fn drop(&mut self) {
-        crate::copyqueue::resume_all();
+        copyqueue::resume_all();
         let deadline = Instant::now() + QUIET_WAIT;
         let Ok(mut r) = RUNNING.lock() else { return };
         let mut said = false;
@@ -266,12 +274,12 @@ fn run_job(job: Job) -> Outcome {
         Job::Rename { path, new_name } => rename(&path, &new_name),
         Job::NewFolder { dir } => new_item(&dir, true),
         Job::NewTextFile { dir } => new_item(&dir, false),
-        Job::Bin(job) => crate::recycle::run(job),
+        Job::Bin(job) => recycle::run(job),
         Job::Drop { sources, dest, how } => dropped(&sources, &dest, how),
         Job::MoveEach { pairs } if pairs.iter().all(|(a, b)| parent(a).zip(parent(b)).is_some_and(|(x, y)| same_path(&x, &y))) => rename_many(&pairs),
         Job::MoveEach { pairs } => move_each(&pairs),
         Job::RenameMany { pairs } => rename_many(&pairs),
-        Job::Restore { paths } => crate::recycle::restore_paths(&paths),
+        Job::Restore { paths } => recycle::restore_paths(&paths),
         Job::Extract { archive, own_folder } => extract(&archive, own_folder),
         Job::ExtractInto { archive, at, items, dest } => extract_into(&archive, &at, &items, &dest),
         Job::Compress { paths, format, password, split } => compress(&paths, format, password.as_ref().map(|p| p.0.as_str()), split),
@@ -392,14 +400,14 @@ fn transfer_with(sources: &[String], dest: &str, moving: bool, same_folder: bool
     // in Glint's own list - instead of Windows' progress window (its questions still come).
     let _ticket = if queue && (!moving || sources.iter().any(|s| !same_drive(s, dest))) {
         let doing = if moving { "Moving" } else { "Copying" };
-        let ticket = crate::copyqueue::Ticket::join(format!("{doing} {} to \u{201c}{}\u{201d}", items_text(sources), file_name(dest)));
+        let ticket = copyqueue::Ticket::join(format!("{doing} {} to \u{201c}{}\u{201d}", items_text(sources), file_name(dest)));
         // (CANCEL stops the count too: size_of then gives None, and wait_turn says cancelled.)
         if sources.iter().any(|s| is_folder(s)) {
             ticket.counting();
         }
         let bytes = sources
             .iter()
-            .map(|s| if is_folder(s) { crate::foldersize::size_of(s, ticket.cancel_flag()).unwrap_or(0) } else { std::fs::metadata(s).map(|m| m.len()).unwrap_or(0) })
+            .map(|s| if is_folder(s) { crate::list::foldersize::size_of(s, ticket.cancel_flag()).unwrap_or(0) } else { std::fs::metadata(s).map(|m| m.len()).unwrap_or(0) })
             .sum();
         ticket.set_total(bytes);
         if !ticket.wait_turn() {
@@ -430,8 +438,8 @@ fn transfer_with(sources: &[String], dest: &str, moving: bool, same_folder: bool
     // Many files on this PC's own drives: several at once (fastcopy.rs). What it couldn't do is
     // Windows' engine's; when nothing goes the fast way, that does the copy as always.
     let fast = match queue && !same_folder && there.is_empty() {
-        true if moving => crate::fastcopy::move_over(&sources, dest),
-        true => crate::fastcopy::copy(&sources, dest),
+        true if moving => fastcopy::move_over(&sources, dest),
+        true => fastcopy::copy(&sources, dest),
         false => None,
     };
     let (done, made) = match fast.map(Err).unwrap_or_else(|| Ok(Engine::new(flags))) {
@@ -529,29 +537,29 @@ fn transfer_with(sources: &[String], dest: &str, moving: bool, same_folder: bool
                 (!exists(s) && exists(&to) && (!was_there(&to) || (sure && !is_folder(&to)))).then(|| (s.clone(), to))
             })
             .collect();
-        (!pairs.is_empty()).then_some(crate::undo::Step::Moved { pairs })
+        (!pairs.is_empty()).then_some(undo::Step::Moved { pairs })
     } else {
         // Only what the copy really made (not the items' own names: those may be what was skipped).
         let made: Vec<String> = made.iter().map(|n| join(dest, n)).filter(|p| !was_there(p) && exists(p)).collect();
-        (!made.is_empty()).then_some(crate::undo::Step::Made { paths: made, what: "copy" })
+        (!made.is_empty()).then_some(undo::Step::Made { paths: made, what: "copy" })
     };
     let mut out = Outcome { ok: done.ok() && gone.is_empty(), changed, created: Some((dest.to_string(), names)), moved_folders, undo, ..Default::default() };
     out.note = done.problem(&format!("Failed to {verb} everything")).or(gone_note);
     out
 }
 
-/// What the fast way ([`crate::fastcopy`]) did, with Windows' engine for what it left: each of those
+/// What the fast way ([`crate::fileops::fastcopy`]) did, with Windows' engine for what it left: each of those
 /// goes into its own folder, with Windows' questions and messages. One result for both.
-fn after_fast(fast: &crate::fastcopy::Copied, moving: bool, flags: FILEOPERATION_FLAGS) -> Done {
+fn after_fast(fast: &fastcopy::Copied, moving: bool, flags: FILEOPERATION_FLAGS) -> Done {
     let mut done = Done { aborted: fast.cancelled, made: fast.made.clone(), ..Default::default() };
     if !fast.left.is_empty() {
-        crate::copyqueue::rest_follows();
+        copyqueue::rest_follows();
         let rest = into_folders(&fast.left, moving, flags);
         done.made.extend(rest.made);
         done = Done { made: done.made, aborted: done.aborted || rest.aborted, ..rest };
     }
     if moving {
-        crate::fastcopy::finish_move(fast);
+        fastcopy::finish_move(fast);
     }
     done
 }
@@ -606,7 +614,7 @@ fn extract(archive: &str, own_folder: bool) -> Outcome {
     if !exists(archive) || is_folder(archive) {
         return Outcome::note(format!("\u{201c}{name}\u{201d} isn't there any more."));
     }
-    let ticket = crate::copyqueue::Ticket::join(format!("Extracting \u{201c}{name}\u{201d}"));
+    let ticket = copyqueue::Ticket::join(format!("Extracting \u{201c}{name}\u{201d}"));
     // (The speed shown is then how fast the archive is gone through.)
     ticket.set_total(std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0));
     if !ticket.wait_turn() {
@@ -635,7 +643,7 @@ fn extract(archive: &str, own_folder: bool) -> Outcome {
     // After a problem, folders left empty go again (the one Extract to made, for a damaged archive).
     made.retain(|p| exists(p) && !(result.is_err() && is_folder(p) && std::fs::remove_dir(p).is_ok()));
     let names: Vec<String> = made.iter().map(|p| file_name(p).to_string()).collect();
-    let undo = (!made.is_empty()).then(|| crate::undo::Step::Made { paths: made.clone(), what: "extract" });
+    let undo = (!made.is_empty()).then(|| undo::Step::Made { paths: made.clone(), what: "extract" });
     let note = match &result {
         Ok(()) if made.is_empty() => format!("\u{201c}{name}\u{201d} is empty."),
         Ok(()) => format!("Extracted \u{201c}{name}\u{201d}"),
@@ -660,7 +668,7 @@ fn extract_into(archive: &str, at: &str, items: &[String], dest: &str) -> Outcom
     if !is_folder(dest) {
         return Outcome::note(format!("Failed to extract: \u{201c}{to}\u{201d} isn't there any more."));
     }
-    let ticket = crate::copyqueue::Ticket::join(format!("Extracting {what}"));
+    let ticket = copyqueue::Ticket::join(format!("Extracting {what}"));
     // (Its speed is the archive read through, as Extract here's: when all of it is extracted.
     // Some items only read part of it, and an archive inside it is another file, so no speed is
     // shown for those.)
@@ -681,7 +689,7 @@ fn extract_into(archive: &str, at: &str, items: &[String], dest: &str) -> Outcom
     // After a problem, folders left empty go again.
     made.retain(|p| exists(p) && !(result.is_err() && is_folder(p) && std::fs::remove_dir(p).is_ok()));
     let names: Vec<String> = made.iter().map(|p| file_name(p).to_string()).collect();
-    let undo = (!made.is_empty()).then(|| crate::undo::Step::Made { paths: made.clone(), what: "extract" });
+    let undo = (!made.is_empty()).then(|| undo::Step::Made { paths: made.clone(), what: "extract" });
     let note = match &result {
         Ok(()) if made.is_empty() => format!("{what} is empty."),
         Ok(()) => format!("Extracted {what} to \u{201c}{to}\u{201d}."),
@@ -704,7 +712,7 @@ fn compress(paths: &[String], format: crate::archive::Format, password: Option<&
     let Some(dir) = paths.first().and_then(|p| parent(p)).filter(|d| !d.is_empty()) else { return Outcome::note("Select what to compress first.") };
     let what = items_text(paths);
     let cancelled_note = format!("Cancelled: {what} {} compressed.", if paths.len() == 1 { "wasn't" } else { "weren't" });
-    let ticket = crate::copyqueue::Ticket::join(format!("Compressing {what}"));
+    let ticket = copyqueue::Ticket::join(format!("Compressing {what}"));
     // (Looking through the folders stops at CANCEL too.)
     let plan = match crate::archive::plan_pack(paths, ticket.cancel_flag()) {
         Ok(Some(plan)) => plan,
@@ -764,7 +772,7 @@ fn compress(paths: &[String], format: crate::archive::Format, password: Option<&
             Outcome {
                 ok: true,
                 changed,
-                undo: Some(crate::undo::Step::Made { paths: made.iter().map(|n| join(&dir, n)).collect(), what: "new archive" }),
+                undo: Some(undo::Step::Made { paths: made.iter().map(|n| join(&dir, n)).collect(), what: "new archive" }),
                 created: Some((dir, made)),
                 note: Some(note),
                 ..Default::default()
@@ -803,7 +811,7 @@ fn archive_change(archive: &str, change: &crate::archive::Change, recycle: &[Str
     let (verb, doing, did, what, to) = change_words(change);
     let changed = vec![parent(archive).unwrap_or_default(), archive.to_string()];
     let cancelled_note = format!("Cancelled: \u{201c}{name}\u{201d} wasn't changed.");
-    let ticket = crate::copyqueue::Ticket::join(format!("{doing} {what} {to} \u{201c}{name}\u{201d}"));
+    let ticket = copyqueue::Ticket::join(format!("{doing} {what} {to} \u{201c}{name}\u{201d}"));
     ticket.set_total(std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0));
     if !ticket.wait_turn() {
         return Outcome::note(cancelled_note);
@@ -841,7 +849,7 @@ fn archive_change(archive: &str, change: &crate::archive::Change, recycle: &[Str
     if !recycle.is_empty() {
         let gone = delete(recycle, true);
         out.changed.extend(gone.changed);
-        if let Some(crate::undo::Step::Recycled { paths }) = gone.undo {
+        if let Some(undo::Step::Recycled { paths }) = gone.undo {
             recycled = paths;
         }
         out.note = Some(format!("Moved {what} into \u{201c}{name}\u{201d}."));
@@ -851,7 +859,7 @@ fn archive_change(archive: &str, change: &crate::archive::Change, recycle: &[Str
         }
     }
     let stamps = (archive_stamp(archive), archive_stamp(&done.backup));
-    out.undo = Some(crate::undo::Step::ArchiveChanged { archive: archive.to_string(), other: done.backup, recycled, made: Vec::new(), what: format!("{} {what}", doing.to_lowercase()), stamps });
+    out.undo = Some(undo::Step::ArchiveChanged { archive: archive.to_string(), other: done.backup, recycled, made: Vec::new(), what: format!("{} {what}", doing.to_lowercase()), stamps });
     out
 }
 
@@ -902,7 +910,7 @@ fn take_out(archive: &str, items: &[String], dest: &str) -> Outcome {
     };
     let mut out = transfer(&tops, dest, true, false);
     let moved: Vec<(String, String)> = match &out.undo {
-        Some(crate::undo::Step::Moved { pairs }) => pairs.clone(),
+        Some(undo::Step::Moved { pairs }) => pairs.clone(),
         _ => Vec::new(),
     };
     // The archive's items whose copies arrived (one skipped stays in the archive).
@@ -915,7 +923,7 @@ fn take_out(archive: &str, items: &[String], dest: &str) -> Outcome {
     match crate::archive::change(archive, &crate::archive::Change::Remove(arrived.clone()), &std::sync::atomic::AtomicBool::new(false)) {
         Ok(Some(done)) => {
             let stamps = (archive_stamp(archive), archive_stamp(&done.backup));
-            out.undo = Some(crate::undo::Step::ArchiveChanged { archive: archive.to_string(), other: done.backup, recycled: Vec::new(), made, what: format!("moving {}", items_text(&arrived)), stamps });
+            out.undo = Some(undo::Step::ArchiveChanged { archive: archive.to_string(), other: done.backup, recycled: Vec::new(), made, what: format!("moving {}", items_text(&arrived)), stamps });
             if out.ok {
                 out.note = Some(format!("Moved {} out of \u{201c}{name}\u{201d}.", items_text(&arrived)));
             }
@@ -923,7 +931,7 @@ fn take_out(archive: &str, items: &[String], dest: &str) -> Outcome {
         Ok(None) => {}
         Err(why) => {
             out.ok = false;
-            out.undo = Some(crate::undo::Step::Made { paths: made, what: "copy" });
+            out.undo = Some(undo::Step::Made { paths: made, what: "copy" });
             out.note = Some(format!("Copied {} out, but failed to remove {} from \u{201c}{name}\u{201d}: {why}", items_text(&arrived), if arrived.len() == 1 { "it" } else { "them" }));
         }
     }
@@ -945,7 +953,7 @@ fn archive_swap(archive: &str, other: &str, restore: &[String], recycle: &[Strin
     // In the copy queue too: a change to this archive still being written goes first, so Ctrl+Z
     // never swaps in the middle of it.
     let name = file_name(archive).to_string();
-    let ticket = crate::copyqueue::Ticket::join(format!("Changing \u{201c}{name}\u{201d} back"));
+    let ticket = copyqueue::Ticket::join(format!("Changing \u{201c}{name}\u{201d} back"));
     if !ticket.wait_turn() {
         return Outcome::note(format!("Cancelled: \u{201c}{name}\u{201d} wasn't changed."));
     }
@@ -963,13 +971,13 @@ fn archive_swap(archive: &str, other: &str, restore: &[String], recycle: &[Strin
     if let Err(why) = crate::archive::swap(archive, other) {
         // (What went to the bin comes back: nothing changed.)
         if !recycle.is_empty() {
-            crate::recycle::restore_paths(recycle);
+            recycle::restore_paths(recycle);
         }
         return Outcome { changed, ..Outcome::note(why) };
     }
     let mut out = Outcome { ok: true, changed, ..Default::default() };
     if !restore.is_empty() {
-        let back = crate::recycle::restore_paths(restore);
+        let back = recycle::restore_paths(restore);
         out.changed.extend(back.changed);
         if !back.ok {
             out.ok = false;
@@ -1110,7 +1118,7 @@ fn rename_many_by(pairs: &[(String, String)], mut rename: impl FnMut(&str, &str)
     } else {
         let left: Vec<String> = todo.iter().map(|(a, _, _)| a.clone()).chain(aside.iter().map(|(a, _)| a.clone())).collect();
         // One of them open in a program: that one is named, with the program.
-        let mut note = match left.iter().take(20).find_map(|p| crate::inuse::open_in(p)) {
+        let mut note = match left.iter().take(20).find_map(|p| inuse::open_in(p)) {
             Some(said) => format!("Failed to rename {}. {}", items_text(&left), said.trim_end_matches('.')),
             None => format!("Failed to rename {}: the name is taken, or it's in use", items_text(&left)),
         };
@@ -1128,7 +1136,7 @@ fn rename_many_by(pairs: &[(String, String)], mut rename: impl FnMut(&str, &str)
         if done.is_empty() && todo.is_empty() && aside.is_empty() { format!("{gone}.") } else if note.ends_with('.') { format!("{note} {gone}") } else { format!("{note}. {gone}") }
     };
     let ok = todo.is_empty() && aside.is_empty() && done.len() == pairs.len();
-    let undo = (!done.is_empty()).then(|| crate::undo::Step::Moved { pairs: done.clone() });
+    let undo = (!done.is_empty()).then(|| undo::Step::Moved { pairs: done.clone() });
     Outcome { ok, changed, created, note: Some(note), undo, ..Default::default() }
 }
 
@@ -1239,7 +1247,7 @@ fn move_each(pairs: &[(String, String)]) -> Outcome {
     let note = done.problem("Failed to move everything").or_else(|| {
         (!left.is_empty()).then(|| format!("{} stayed where it was: its place is taken, or it's gone", items_text(&left)))
     });
-    let undo = (!moved.is_empty()).then_some(crate::undo::Step::Moved { pairs: moved });
+    let undo = (!moved.is_empty()).then_some(undo::Step::Moved { pairs: moved });
     Outcome { ok, changed, created, moved_folders, note, undo, ..Default::default() }
 }
 
@@ -1318,7 +1326,7 @@ fn shortcuts(sources: &[String], dest: &str) -> Outcome {
         None => format!("Created {} shortcuts in \u{201c}{}\u{201d}.", format_count(n), file_name(dest)),
     };
     let paths: Vec<String> = made.iter().map(|n| join(dest, n)).collect();
-    let undo = (!paths.is_empty()).then_some(crate::undo::Step::Made { paths, what: "shortcut" });
+    let undo = (!paths.is_empty()).then_some(undo::Step::Made { paths, what: "shortcut" });
     Outcome { ok: error.is_none(), changed: vec![dest.to_string()], created: Some((dest.to_string(), made)), note: Some(note), undo, ..Default::default() }
 }
 
@@ -1345,15 +1353,15 @@ pub(crate) fn make_shortcut(target: &str, lnk: &str) -> Result<(), HRESULT> {
 fn delete(paths: &[String], recycle: bool) -> Outcome {
     // Folders and many items on this PC's own drives go into the bin at once (fastbin.rs); what it
     // leaves goes Windows' way below.
-    let fast = if recycle { crate::fastbin::recycle(paths) } else { None };
+    let fast = if recycle { fastbin::recycle(paths) } else { None };
     let out = match fast {
         Some(fast) => fast_then_windows(paths, fast),
         None if recycle => windows_delete(paths, true),
         None => delete_for_good(paths),
     };
     // When they went: Ctrl+Z brings back these, not something deleted from the same paths later.
-    if let Some(crate::undo::Step::Recycled { paths }) = &out.undo {
-        crate::recycle::sent_now(paths);
+    if let Some(undo::Step::Recycled { paths }) = &out.undo {
+        recycle::sent_now(paths);
     }
     out
 }
@@ -1361,7 +1369,7 @@ fn delete(paths: &[String], recycle: bool) -> Outcome {
 /// Deletes `paths` for good: the fast way (fastbin.rs) where that can, then Windows' way for what is
 /// still there, with its own messages (a file in use, one that needs an administrator).
 fn delete_for_good(paths: &[String]) -> Outcome {
-    let Some(fast) = crate::fastbin::delete(paths) else { return windows_delete(paths, false) };
+    let Some(fast) = fastbin::delete(paths) else { return windows_delete(paths, false) };
     let changed = distinct_parents(paths);
     if fast.cancelled {
         return Outcome { changed, ..Outcome::note("Cancelled before it was finished.") };
@@ -1376,16 +1384,16 @@ fn delete_for_good(paths: &[String]) -> Outcome {
 
 /// After the fast way (fastbin.rs) took `fast.binned`: Windows' way for the rest, then one outcome
 /// for both, as if it were one delete.
-fn fast_then_windows(paths: &[String], fast: crate::fastbin::Done) -> Outcome {
+fn fast_then_windows(paths: &[String], fast: fastbin::Done) -> Outcome {
     let mut changed = distinct_parents(paths);
-    changed.push(crate::recycle::LOCATION.to_string());
+    changed.push(recycle::LOCATION.to_string());
     let rest = (!fast.left.is_empty()).then(|| windows_delete(&fast.left, true));
     let mut gone = fast.binned.clone();
     let mut note = None;
     let mut ok = true;
     if let Some(r) = rest {
         ok = r.ok;
-        if let Some(crate::undo::Step::Recycled { paths }) = r.undo {
+        if let Some(undo::Step::Recycled { paths }) = r.undo {
             gone.extend(paths);
         }
         // (Windows' own words when something went wrong or was deleted for good.)
@@ -1397,7 +1405,7 @@ fn fast_then_windows(paths: &[String], fast: crate::fastbin::Done) -> Outcome {
         }
     }
     let note = fast_note(note, &gone);
-    let undo = (!gone.is_empty()).then_some(crate::undo::Step::Recycled { paths: gone });
+    let undo = (!gone.is_empty()).then_some(undo::Step::Recycled { paths: gone });
     Outcome { ok, changed, undo, note: Some(note), ..Default::default() }
 }
 
@@ -1418,12 +1426,12 @@ fn windows_delete(paths: &[String], recycle: bool) -> Outcome {
     let mut changed = distinct_parents(paths);
     if recycle {
         // Tabs showing the Recycle Bin read it again too.
-        changed.push(crate::recycle::LOCATION.to_string());
+        changed.push(recycle::LOCATION.to_string());
     }
     // Glint has already asked (or was told not to). Windows still warns when something can't go to
     // the Recycle Bin (a network drive, a USB stick without one) and would be gone for good.
     let flags = if recycle { FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING } else { FOF_NOCONFIRMATION };
-    let started = crate::recycle::now_filetime();
+    let started = recycle::now_filetime();
     let mut done = match Engine::new(flags) {
         Some(engine) => {
             let mut queued = 0;
@@ -1444,12 +1452,12 @@ fn windows_delete(paths: &[String], recycle: bool) -> Outcome {
         None => legacy(FO_DELETE, paths, &[], flags),
     };
     if recycle && paths.iter().any(|p| !exists(p)) {
-        crate::recycle::saw_full(true); // (the sidebar's bin icon)
+        recycle::saw_full(true); // (the sidebar's bin icon)
     }
     // After "File In Use" > Try Again, Windows says the item was deleted for good although it went
     // to the bin: ask the bin what it got.
     if recycle && !done.gone_for_good.is_empty() {
-        let in_bin = crate::recycle::sent_since(&done.gone_for_good, started);
+        let in_bin = recycle::sent_since(&done.gone_for_good, started);
         done.gone_for_good.retain(|g| !in_bin.contains(&path_key(g)));
     }
     // Sent to the Recycle Bin: Ctrl+Z brings back what really went. (Deleted for good - Windows
@@ -1464,7 +1472,7 @@ fn windows_delete(paths: &[String], recycle: bool) -> Outcome {
     } else {
         format!("{} moved to the Recycle Bin, {} deleted.", items_text(&gone), items_text(&done.gone_for_good))
     };
-    let undo = (recycle && !gone.is_empty()).then_some(crate::undo::Step::Recycled { paths: gone });
+    let undo = (recycle && !gone.is_empty()).then_some(undo::Step::Recycled { paths: gone });
     let mut out = Outcome { ok: done.ok(), changed, undo, ..Default::default() };
     out.note = done.problem("Failed to delete everything").or(Some(note));
     out
@@ -1510,7 +1518,7 @@ fn rename(path: &str, new_name: &str) -> Outcome {
     };
     match error {
         None => {
-            let undo = Some(crate::undo::Step::Renamed { dir: dir.clone(), from: old.clone(), to: new_name.to_string() });
+            let undo = Some(undo::Step::Renamed { dir: dir.clone(), from: old.clone(), to: new_name.to_string() });
             Outcome { ok: true, changed: vec![dir.clone()], created: Some((dir, vec![new_name.to_string()])), undo, ..Default::default() }
         }
         Some(hr) => {
@@ -1520,7 +1528,7 @@ fn rename(path: &str, new_name: &str) -> Outcome {
             Outcome {
                 changed: vec![dir],
                 retry: taken.then(|| (path.to_string(), new_name.to_string())),
-                ..Outcome::note(match is_in_use(hr).then(|| crate::inuse::open_in(path)).flatten() {
+                ..Outcome::note(match is_in_use(hr).then(|| inuse::open_in(path)).flatten() {
                     Some(said) => format!("Failed to rename: {said}"),
                     None => format!("Failed to rename \u{201c}{old}\u{201d}: {}", explain(hr)),
                 })
@@ -1564,7 +1572,7 @@ fn new_item(dir: &str, folder: bool) -> Outcome {
     match error {
         None => {
             let name = made.into_iter().next().unwrap_or(name);
-            let undo = Some(crate::undo::Step::Made { paths: vec![join(dir, &name)], what: if folder { "new folder" } else { "new text file" } });
+            let undo = Some(undo::Step::Made { paths: vec![join(dir, &name)], what: if folder { "new folder" } else { "new text file" } });
             Outcome { ok: true, changed: vec![dir.to_string()], created: Some((dir.to_string(), vec![name])), rename_new: true, undo, ..Default::default() }
         }
         Some(hr) => Outcome::note(format!("Failed to make a new {what} here: {}", explain(hr))),
@@ -1600,7 +1608,7 @@ impl Done {
     /// A status-bar line when something didn't go through.
     fn problem(&self, lead: &str) -> Option<String> {
         match self.error {
-            Some(hr) => Some(format!("{lead}: {}", self.in_use.as_deref().filter(|_| is_in_use(hr)).and_then(crate::inuse::open_in).unwrap_or_else(|| explain(hr)))),
+            Some(hr) => Some(format!("{lead}: {}", self.in_use.as_deref().filter(|_| is_in_use(hr)).and_then(inuse::open_in).unwrap_or_else(|| explain(hr)))),
             None if self.aborted => Some("Cancelled before it was finished.".to_string()),
             None => self.unopened.as_ref().map(|name| format!("{lead}: {}", cant_open(name))),
         }
@@ -1705,7 +1713,7 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
     }
     fn UpdateProgress(&self, total: u32, so_far: u32) -> WinResult<()> {
         // The copy queue's list shows how far it is; Pause holds it here, Cancel stops it.
-        if crate::copyqueue::progress(total, so_far) { Ok(()) } else { Err(E_ABORT.into()) }
+        if copyqueue::progress(total, so_far) { Ok(()) } else { Err(E_ABORT.into()) }
     }
     fn ResetTimer(&self) -> WinResult<()> {
         Ok(())
@@ -1720,7 +1728,7 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
 
 /// Before each item: on (Pause holds it here), or stopped by the copy queue's Cancel.
 fn go_on() -> WinResult<()> {
-    if crate::copyqueue::between_items() { Ok(()) } else { Err(E_ABORT.into()) }
+    if copyqueue::between_items() { Ok(()) } else { Err(E_ABORT.into()) }
 }
 
 /// Whether every one of `paths` is inside the folder `dir`.
@@ -1759,7 +1767,7 @@ pub fn volume_of(path: &str) -> String {
     if let Some(v) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|k| k.get(&lower)) {
         return v.clone();
     }
-    if let Some(drive) = volume_without_asking(&lower, crate::lastseen::is_network(&lower)) {
+    if let Some(drive) = volume_without_asking(&lower, crate::folder::lastseen::is_network(&lower)) {
         return drive;
     }
     let mut buf = [0u16; 1024];
@@ -2457,7 +2465,7 @@ mod tests {
         let first = compress(&[docs.clone()], Format::Zip, None, Split::Files(1));
         assert!(first.ok, "{:?}", first.note);
         assert_eq!(first.created, Some((dir.clone(), vec!["Docs.zip".to_string()])));
-        assert_eq!(first.undo, Some(crate::undo::Step::Made { paths: vec![join(&dir, "Docs.zip")], what: "new archive" }));
+        assert_eq!(first.undo, Some(undo::Step::Made { paths: vec![join(&dir, "Docs.zip")], what: "new archive" }));
         assert_eq!(compress(&[docs.clone()], Format::Zip, None, Split::Files(1)).created.unwrap().1, ["Docs (2).zip"]);
         // Several items: named after their folder.
         let seven = compress(&[join(&docs, "a.txt"), join(&docs, "inner")], Format::SevenZ, None, Split::Files(1));
@@ -2475,7 +2483,7 @@ mod tests {
         assert_eq!(here.created, Some((dir.clone(), vec!["Docs (3)".to_string()])));
         assert_eq!(std::fs::read(join(&join(&join(&dir, "Docs (3)"), "inner"), "b.txt")).unwrap(), b"beta");
         assert_eq!(std::fs::read(join(&join(&dir, "Docs"), "a.txt")).unwrap(), b"alpha", "the original is untouched");
-        assert_eq!(here.undo, Some(crate::undo::Step::Made { paths: vec![join(&dir, "Docs (3)")], what: "extract" }));
+        assert_eq!(here.undo, Some(undo::Step::Made { paths: vec![join(&dir, "Docs (3)")], what: "extract" }));
         // A 7z made of two items comes out as those two, beside the originals.
         let mut back = extract(&join(&docs, "Docs.7z"), false).created.unwrap().1;
         back.sort();
@@ -2496,7 +2504,7 @@ mod tests {
         let names = vec!["Docs.7z.001".to_string(), "Docs.7z.002".to_string(), "Docs.7z.003".to_string()];
         assert_eq!(made.created, Some((dir.clone(), names.clone())));
         assert_eq!(made.note.as_deref(), Some("Compressed \u{201c}Docs\u{201d} to 3 parts, \u{201c}Docs.7z.001\u{201d} to \u{201c}Docs.7z.003\u{201d}"));
-        assert_eq!(made.undo, Some(crate::undo::Step::Made { paths: names.iter().map(|n| join(&dir, n)).collect(), what: "new archive" }));
+        assert_eq!(made.undo, Some(undo::Step::Made { paths: names.iter().map(|n| join(&dir, n)).collect(), what: "new archive" }));
         assert!(!exists(&join(&dir, "Docs.7z")));
         // Again: the name is taken by the parts, so numbered.
         assert_eq!(compress(&[docs.clone()], Format::SevenZ, None, Split::Files(2)).created.unwrap().1, ["Docs (2).7z.001", "Docs (2).7z.002"]);
@@ -2535,7 +2543,7 @@ mod tests {
         assert!(one.ok, "{:?}", one.note);
         assert_eq!(one.note.as_deref(), Some("Extracted \u{201c}a.txt\u{201d} to \u{201c}Out #1\u{201d}."));
         assert_eq!(one.created, Some((dest.clone(), vec!["a.txt".to_string()])));
-        assert_eq!(one.undo, Some(crate::undo::Step::Made { paths: vec![join(&dest, "a.txt")], what: "extract" }));
+        assert_eq!(one.undo, Some(undo::Step::Made { paths: vec![join(&dest, "a.txt")], what: "extract" }));
         // A file and a folder, the file's name taken by now.
         let two = extract_into(&zip, "Docs", &["Docs\\a.txt".to_string(), "Docs\\inner".to_string()], &dest);
         assert_eq!(two.note.as_deref(), Some("Extracted 2 items to \u{201c}Out #1\u{201d}."));
@@ -2569,13 +2577,13 @@ mod tests {
         assert!(compress(&[docs.clone()], Format::SevenZ, None, Split::Files(1)).ok);
         let dest = join(&dir, "dest");
         std::fs::create_dir(&dest).unwrap();
-        let running = crate::copyqueue::Ticket::join("extract-into-cancel: the job before".into());
+        let running = copyqueue::Ticket::join("extract-into-cancel: the job before".into());
         assert!(running.wait_turn());
         let job = {
             let (archive, dest) = (join(&dir, "Cancel me.7z"), dest.clone());
             std::thread::spawn(move || extract_into(&archive, "Cancel me", &["Cancel me\\wait here.txt".to_string()], &dest))
         };
-        crate::copyqueue::cancel(listed("Extracting \u{201c}wait here.txt\u{201d}"));
+        copyqueue::cancel(listed("Extracting \u{201c}wait here.txt\u{201d}"));
         let out = job.join().unwrap();
         drop(running);
         assert!(!out.ok && out.undo.is_none());
@@ -2641,7 +2649,7 @@ mod tests {
         assert!(run(step.redo_job()).ok);
         assert!(exists(&join(&a, "memo.txt")));
         // Moved to b, then back.
-        let step = crate::undo::Step::Moved { pairs: vec![(join(&a, "memo.txt"), join(&b, "memo.txt"))] };
+        let step = undo::Step::Moved { pairs: vec![(join(&a, "memo.txt"), join(&b, "memo.txt"))] };
         assert!(run(step.redo_job()).ok);
         assert!(exists(&join(&b, "memo.txt")) && !exists(&join(&a, "memo.txt")));
         assert!(run(step.undo_job()).ok);
@@ -2817,7 +2825,7 @@ mod tests {
     fn listed(label: &str) -> u64 {
         let until = Instant::now() + Duration::from_secs(10);
         loop {
-            if let Some(t) = crate::copyqueue::shown().into_iter().find(|t| t.label == label) {
+            if let Some(t) = copyqueue::shown().into_iter().find(|t| t.label == label) {
                 return t.id;
             }
             assert!(Instant::now() < until, "{label} never joined the queue");
@@ -2836,7 +2844,7 @@ mod tests {
 
     #[test]
     fn undoing_a_rename_never_replaces_what_took_the_old_name() {
-        use crate::undo::Step;
+        use undo::Step;
         let _com = ComGuard::init();
         let s = Scratch::new("undo-taken");
         put(&s.0, "a.txt", "mine");
@@ -2884,7 +2892,7 @@ mod tests {
 
     #[test]
     fn moving_back_makes_the_folder_it_came_from_again() {
-        use crate::undo::Step;
+        use undo::Step;
         let _com = ComGuard::init();
         let s = Scratch::new("undo-folder-gone");
         let (from, to) = (s.at("src\\deep"), s.at("dst"));
@@ -2907,7 +2915,7 @@ mod tests {
 
     #[test]
     fn moving_back_with_one_place_taken_moves_the_rest_and_replaces_nothing() {
-        use crate::undo::Step;
+        use undo::Step;
         let _com = ComGuard::init();
         let s = Scratch::new("undo-place-taken");
         let (from, to) = (s.at("src"), s.at("dst"));
@@ -2951,7 +2959,7 @@ mod tests {
 
     #[test]
     fn renaming_many_never_replaces_anything_and_does_the_rest() {
-        use crate::undo::Step;
+        use undo::Step;
         let s = Scratch::new("many-taken");
         for n in ["a.txt", "b.txt", "c.txt", "d.txt"] {
             put(&s.0, n, n);
@@ -3092,7 +3100,7 @@ mod tests {
             let note = out.note.clone().unwrap_or_default();
             assert!(note.starts_with("Failed to rename 2 items. ") && note.contains(locked) && note.contains(" is open in "), "{note}");
             let step = out.undo.clone().unwrap();
-            assert!(matches!(&step, crate::undo::Step::Moved { pairs } if pairs.len() == 2), "{step:?}");
+            assert!(matches!(&step, undo::Step::Moved { pairs } if pairs.len() == 2), "{step:?}");
             for (job, swapped) in [(step.undo_job(), false), (step.redo_job(), true), (step.undo_job(), false)] {
                 let out = run(job);
                 assert!(out.ok, "{:?}", out.note);
@@ -3128,7 +3136,7 @@ mod tests {
         let note = out.note.unwrap();
         assert!(note.contains("\u{201c}a.txt\u{201d} is called \u{201c}a (3).txt\u{201d} now"), "{note}");
         // Ctrl+Z knows where both are.
-        assert_eq!(out.undo, Some(crate::undo::Step::Moved { pairs: vec![(s.at("a.txt"), s.at("a (3).txt")), (s.at("c.txt"), s.at("a.txt"))] }));
+        assert_eq!(out.undo, Some(undo::Step::Moved { pairs: vec![(s.at("a.txt"), s.at("a (3).txt")), (s.at("c.txt"), s.at("a.txt"))] }));
         // A folder keeps its whole name ("v1.2 (2)", not "v1 (2).2").
         std::fs::create_dir(s.at("v1.2")).unwrap();
         std::fs::create_dir(s.at("tmp-folder")).unwrap();
@@ -3188,7 +3196,7 @@ mod tests {
         std::fs::create_dir(&dest).unwrap();
         let file = put(&s.0, "a.txt", "x");
         // Another copy is running: this one waits its turn, and is cancelled meanwhile.
-        let running = crate::copyqueue::Ticket::join("queue-cancel: the copy before".into());
+        let running = copyqueue::Ticket::join("queue-cancel: the copy before".into());
         assert!(running.wait_turn());
         let job = {
             let (file, dest) = (file.clone(), dest.clone());
@@ -3197,7 +3205,7 @@ mod tests {
                 transfer(&[file], &dest, false, false)
             })
         };
-        crate::copyqueue::cancel(listed("Copying \u{201c}a.txt\u{201d} to \u{201c}queue-cancel-dest\u{201d}"));
+        copyqueue::cancel(listed("Copying \u{201c}a.txt\u{201d} to \u{201c}queue-cancel-dest\u{201d}"));
         let out = job.join().unwrap();
         drop(running);
         assert!(!out.ok && out.undo.is_none());
@@ -3208,7 +3216,7 @@ mod tests {
 
     #[test]
     fn two_copies_into_one_folder_take_turns_and_each_undoes_only_its_own() {
-        use crate::undo::Step;
+        use undo::Step;
         let s = Scratch::new("queue-two");
         let dest = s.at("queue-two-dest");
         std::fs::create_dir(&dest).unwrap();
@@ -3220,13 +3228,13 @@ mod tests {
             })
         };
         // Something else is copying: both wait, in the order they came.
-        let running = crate::copyqueue::Ticket::join("queue-two: the copy before".into());
+        let running = copyqueue::Ticket::join("queue-two: the copy before".into());
         assert!(running.wait_turn());
         let first = copy(put(&s.0, "a.txt", "a"));
         let one = listed("Copying \u{201c}a.txt\u{201d} to \u{201c}queue-two-dest\u{201d}");
         let second = copy(put(&s.0, "b.txt", "b"));
         let two = listed("Copying \u{201c}b.txt\u{201d} to \u{201c}queue-two-dest\u{201d}");
-        let order: Vec<u64> = crate::copyqueue::shown().iter().map(|t| t.id).filter(|id| [one, two].contains(id)).collect();
+        let order: Vec<u64> = copyqueue::shown().iter().map(|t| t.id).filter(|id| [one, two].contains(id)).collect();
         assert_eq!(order, [one, two]);
         assert!(names_in(&dest).unwrap().is_empty(), "neither starts while another copy runs");
         drop(running);
@@ -3261,7 +3269,7 @@ mod tests {
         std::fs::create_dir(&dest).unwrap();
         let loose = put(&s.0, "loose.txt", "loose");
         let held: Vec<_> = [join(&from, "3\\33.txt"), loose.clone()].iter().map(|p| std::fs::OpenOptions::new().read(true).share_mode(0).open(p).unwrap()).collect();
-        let fast = crate::fastcopy::anywhere(&[from.clone(), loose.clone()], &dest, false).expect("the rest is copied");
+        let fast = fastcopy::anywhere(&[from.clone(), loose.clone()], &dest, false).expect("the rest is copied");
         assert!(!fast.cancelled);
         assert_eq!(fast.made, [join(&dest, "from")], "the file in the way isn't there yet");
         let mut left = fast.left.clone();
@@ -3287,7 +3295,7 @@ mod tests {
 
     #[test]
     fn a_fast_move_with_a_file_in_the_way_is_one_move_and_goes_all_the_way_back() {
-        use crate::undo::Step;
+        use undo::Step;
         use std::os::windows::fs::OpenOptionsExt;
         let _com = ComGuard::init();
         let s = Scratch::new("fast-move");
@@ -3297,7 +3305,7 @@ mod tests {
         // One that can't even be read, and one that can be but not deleted.
         let hold = |name: &str, share: u32| std::fs::OpenOptions::new().read(true).share_mode(share).open(join(&from, name)).unwrap();
         let held = [hold("2\\12.txt", 0), hold("4\\14.txt", 1)];
-        let fast = crate::fastcopy::anywhere(std::slice::from_ref(&from), &dest, true).expect("the rest goes");
+        let fast = fastcopy::anywhere(std::slice::from_ref(&from), &dest, true).expect("the rest goes");
         assert_eq!(fast.left.len(), 2, "{:?}", fast.left);
         assert_eq!((files_below(&from), files_below(&dest)), (2, 59), "each is in one place");
         drop(held);
@@ -3322,7 +3330,7 @@ mod tests {
         let top = small_files(&s, "top", 200);
         std::fs::create_dir(s.at("elsewhere")).unwrap();
         put(&s.at("elsewhere"), "mine.txt", "mine");
-        crate::fastcopy::tests::junction(&join(&top, "3\\link"), &s.at("elsewhere"));
+        fastcopy::tests::junction(&join(&top, "3\\link"), &s.at("elsewhere"));
         let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(join(&top, "1\\1.txt")).unwrap();
         let out = run(Job::Delete { paths: vec![top.clone()], recycle: false });
         assert!(!out.ok, "{:?}", out.note);
@@ -3347,12 +3355,12 @@ mod tests {
 
     #[test]
     fn a_copy_whose_item_vanished_while_it_waited_says_so() {
-        use crate::undo::Step;
+        use undo::Step;
         let s = Scratch::new("queue-gone");
         let dest = s.at("queue-gone-dest");
         std::fs::create_dir(&dest).unwrap();
         let sources = vec![put(&s.0, "kept.txt", "k"), put(&s.0, "gone.txt", "g")];
-        let running = crate::copyqueue::Ticket::join("queue-gone: the copy before".into());
+        let running = copyqueue::Ticket::join("queue-gone: the copy before".into());
         assert!(running.wait_turn());
         let job = {
             let (sources, dest) = (sources.clone(), dest.clone());

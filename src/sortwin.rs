@@ -33,6 +33,10 @@
 //! state and its messages go through the main window's guard; menus, showing and closing come back
 //! as a [`Job`].
 
+pub mod codebox;
+pub mod complete;
+pub mod sortrecipe;
+
 use std::cell::Cell;
 use std::time::Instant;
 
@@ -63,23 +67,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::app::{AppState, Tab};
-use crate::complete::{self, Completion, Lister, Place};
-use crate::diskspace;
+use complete::{Completion, Lister, Place};
+use crate::diskpage::diskspace;
 use crate::folder::{self, EntryKind};
 use crate::frame;
 use crate::kit::{self, size as ksize, Bar, Look};
-use crate::pathbar::Beside;
+use crate::toolbar::pathbar::Beside;
 use crate::log;
-use crate::recent;
-use crate::recycle;
+use crate::home::recent;
+use crate::fileops::recycle;
 use crate::render::{Align, FrameResult, Renderer, TextStyle};
 use crate::shell;
 use crate::skinwin::{caption_icon, Glyph, TOP_BTN_W};
-use crate::sortrecipe::{self, Message, Recipe, Source, Written};
+use sortrecipe::{Message, Recipe, Source, Written};
 use crate::theme::{size, Color, Theme};
 use crate::ui::{Menu, MenuItem, Point, Rect};
-use crate::codebox::{at_col, at_x_cols, clipboard_text, col_of, cols, key_down, line_end, line_of, next_char, prev_char, swap_lines, whole_lines, x_cols, Track};
-use crate::winutil::{hi_word, lo_word};
+use codebox::{at_col, at_x_cols, clipboard_text, col_of, cols, key_down, line_end, line_of, next_char, prev_char, swap_lines, whole_lines, x_cols, Track};
+use crate::frame::{hi_word, lo_word};
 
 pub const TITLE: &str = "Folder rules";
 
@@ -639,13 +643,13 @@ pub fn run_job(hwnd: HWND, scale: f32, job: Job, show_menu: fn(HWND, &Menu, f32)
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 frame::cloak(hwnd, false);
-                let _ = crate::testhide::front(hwnd);
+                let _ = crate::frame::testhide::front(hwnd);
             }
             Job::Activate => {
                 if IsIconic(hwnd).as_bool() {
                     let _ = ShowWindow(hwnd, SW_RESTORE);
                 }
-                let _ = crate::testhide::front(hwnd);
+                let _ = crate::frame::testhide::front(hwnd);
             }
             Job::Menu(menu) => return JobDone::Picked(show_menu(hwnd, &menu, scale)),
             Job::Place(r) => {
@@ -656,7 +660,7 @@ pub fn run_job(hwnd: HWND, scale: f32, job: Job, show_menu: fn(HWND, &Menu, f32)
             Job::Close => {
                 // The keyboard goes back to the main window first, so it doesn't land elsewhere.
                 if let Ok(owner) = GetWindow(hwnd, GW_OWNER) {
-                    let _ = crate::testhide::front(owner);
+                    let _ = crate::frame::testhide::front(owner);
                 }
                 let _ = DestroyWindow(hwnd);
             }
@@ -669,7 +673,7 @@ pub fn run_job(hwnd: HWND, scale: f32, job: Job, show_menu: fn(HWND, &Menu, f32)
 /// guard (window::sorting::sort_message).
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // The skin's own menus (skinmenu.rs).
-    if let Some(r) = crate::skinmenu::handle(hwnd, msg, wparam, lparam) {
+    if let Some(r) = crate::retro::skinmenu::handle(hwnd, msg, wparam, lparam) {
         return r;
     }
     match msg {
@@ -849,7 +853,7 @@ fn column_name(key: folder::SortKey, bin: bool) -> &'static str {
 /// PC's drives, Home, Network, Disk space's page, and duplicates in their sets.
 fn keeps_its_order(tab: &Tab) -> bool {
     let path = &tab.folder.path;
-    path.is_empty() || recent::is_recent(path) || diskspace::is_disk(path) || crate::extraplaces::is_machines(path) || tab.search.as_ref().is_some_and(|s| s.is_dupes())
+    path.is_empty() || recent::is_recent(path) || diskspace::is_disk(path) || crate::sidebar::extraplaces::is_machines(path) || tab.search.as_ref().is_some_and(|s| s.is_dupes())
 }
 
 /// What the rules do for the folder on screen right now, in one plain sentence: "This folder:
@@ -900,8 +904,8 @@ fn in_effect(app: &AppState, recipe: &Recipe) -> String {
 }
 
 /// A Group by in the "This folder" line's words.
-fn group_name(by: crate::groups::GroupBy, bin: bool) -> &'static str {
-    use crate::groups::GroupBy;
+fn group_name(by: crate::list::groups::GroupBy, bin: bool) -> &'static str {
+    use crate::list::groups::GroupBy;
     match by {
         GroupBy::Date if bin => "date deleted",
         GroupBy::Date => "date modified",
@@ -2247,10 +2251,10 @@ impl SortWindow {
             return Some(Hot::Detach);
         }
         // The buttons, in their exact shapes: the corner left empty by a slant isn't the button.
-        if crate::pathbar::box_contains_beside(l.docs, self.lean, Beside::LEFT, p) {
+        if crate::toolbar::pathbar::box_contains_beside(l.docs, self.lean, Beside::LEFT, p) {
             return Some(Hot::Docs);
         }
-        if crate::pathbar::box_contains_beside(l.guide_button, self.lean, Beside::RIGHT, p) {
+        if crate::toolbar::pathbar::box_contains_beside(l.guide_button, self.lean, Beside::RIGHT, p) {
             return Some(Hot::Guide);
         }
         // Its words too, up to where they end: the corner a slanted button leaves empty isn't them.
@@ -2984,13 +2988,13 @@ mod tests {
         assert_eq!(said("C:\\t", grouping, true, true), "This folder: sorted by the Name column.");
         // Picked by hand where the rules group another way: for now. Not said in List.
         let mut app = showing("C:\\g", grouping, true, true);
-        app.tabs[0].group_by = crate::groups::GroupBy::Date;
+        app.tabs[0].group_by = crate::list::groups::GroupBy::Date;
         assert_eq!(in_effect(&app, &Recipe::parse(grouping)), "This folder: sorted by the Name column, grouped by date modified for now.");
-        app.tabs[0].group_by = crate::groups::GroupBy::None;
+        app.tabs[0].group_by = crate::list::groups::GroupBy::None;
         assert_eq!(in_effect(&app, &Recipe::parse(grouping)), "This folder: sorted by the Name column, not grouped for now.");
         app.tabs[0].view_mode = ViewMode::List;
         assert_eq!(in_effect(&app, &Recipe::parse(grouping)), "This folder: sorted by the Name column.");
-        app.tabs[0].group_by = crate::groups::GroupBy::Date;
+        app.tabs[0].group_by = crate::list::groups::GroupBy::Date;
         assert_eq!(in_effect(&app, &Recipe::parse(grouping)), "This folder: sorted by the Name column.");
         assert_eq!(said("C:\\pics", RULES, false, false), "This folder: sorted by the Name column.");
         // A view for every folder.
@@ -3030,7 +3034,7 @@ mod tests {
         // In the Recycle Bin the date is the date deleted.
         let mut app = showing(recycle::LOCATION, RULES, false, true);
         app.tabs[0].sort = K::Date;
-        app.tabs[0].group_by = crate::groups::GroupBy::Date;
+        app.tabs[0].group_by = crate::list::groups::GroupBy::Date;
         assert_eq!(in_effect(&app, &rules), "This folder: sorted by the Date deleted column, grouped by date deleted.");
     }
 
@@ -3039,7 +3043,7 @@ mod tests {
     #[test]
     fn places_with_their_own_order_say_no_rules_sort_them() {
         let disk = diskspace::location("C:\\");
-        for path in ["", recent::LOCATION, disk.as_str(), crate::extraplaces::NETWORK, "\\\\server"] {
+        for path in ["", recent::LOCATION, disk.as_str(), crate::sidebar::extraplaces::NETWORK, "\\\\server"] {
             for (sort_on, column_now) in [(true, false), (true, true), (false, false)] {
                 let mut app = showing(path, RULES, sort_on, true);
                 app.tabs[0].column_now = column_now;

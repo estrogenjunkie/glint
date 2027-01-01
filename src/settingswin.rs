@@ -47,18 +47,19 @@
 //! F4) or presses a button; Ctrl+F goes to the search box; Ctrl+Tab and Ctrl+PgDn / PgUp change the
 //! page; PgUp, PgDn, Home and End scroll; Esc closes. Arrows never change a setting by themselves.
 
+pub mod bugreport;
+
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use serde_json::{Map, Value};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateSolidBrush, DeleteObject, GetMonitorInfoW, InvalidateRect, MonitorFromRect, MonitorFromWindow, RedrawWindow, ScreenToClient,
-    SetBkColor, SetTextColor, ValidateRect, COLOR_WINDOW, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
-    RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW,
+    SetBkColor, SetTextColor, ValidateRect, COLOR_WINDOW, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, RDW_ALLCHILDREN,
+    RDW_INVALIDATE, RDW_UPDATENOW,
 };
 use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
@@ -66,9 +67,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN,
-    VK_END, VK_ESCAPE, VK_F4, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_COMMA, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
-    VK_SPACE, VK_TAB, VK_UP,
+    GetFocus, GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE,
+    VK_F4, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_COMMA, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::{
     DefSubclassProc, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SetWindowSubclass, FOS_FORCEFILESYSTEM,
@@ -76,34 +76,31 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetParent, GetWindow, GetWindowRect, IsChild, IsIconic, IsZoomed, SetCursor,
-    KillTimer, LoadCursorW,
-    LoadIconW, PostMessageW, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, GW_OWNER, HTCLIENT, HTTRANSPARENT,
+    KillTimer, LoadCursorW, LoadIconW, PostMessageW, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, GW_OWNER, HTCLIENT, HTTRANSPARENT,
     IDC_ARROW, MINMAXINFO, SIZE_MINIMIZED, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SW_RESTORE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLOREDIT, WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONUP, WNDCLASSEXW,
-    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_SYSMENU, WS_THICKFRAME,
+    SW_RESTORE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONUP,
+    WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_SYSMENU, WS_THICKFRAME,
 };
 
+use crate::menu::lucide;
+use crate::render::{Renderer, Align, FrameResult, TextStyle};
+use crate::theme::{Color, size, Theme};
+use crate::ui::{Point, Command, MenuItem, MenuPicture, Rect};
+use serde_json::{Map, Value};
 use crate::app::AppState;
-use crate::droplist;
-use crate::frame;
-use crate::winutil::{hi_word, lo_word, place_visible, visible_rect};
-use crate::kit::{self, size as ksize, Look, Scroller};
-use crate::log;
-// Settings > About > Updates (update.rs).
-use crate::{life, update};
-use crate::render::{Align, FrameResult, Renderer, TextStyle};
+use crate::kit::{self, droplist, size as ksize, Look, Scroller};
+use crate::{frame, log, life, update, shell};
+use crate::frame::{hi_word, lo_word, place_visible, visible_rect};
 use crate::settings::{self, Settings, SettingsOpens, Terminal};
-use crate::shell;
-use crate::textbox::{self, TextBox, TextEvent, TextEventKind, WM_APP_TEXT};
-use crate::theme::{size, Color, Theme};
-use crate::ui::{Command, MenuItem, MenuPicture, Point, Rect};
+use crate::kit::textbox::{self, TextBox, TextEvent, TextEventKind, WM_APP_TEXT};
+
+// Settings > About > Updates (update.rs).
 
 mod flat;
-mod icons;
 mod pages;
-pub use icons::gear;
+
 pub use pages::{findable, title_of, ABOUT, ABOUT_ROW, PAGES};
 use pages::{Act, Ctl, Facts, Item, Row};
 
@@ -960,13 +957,13 @@ pub fn run_job(hwnd: HWND, scale: f32, job: Job) -> JobDone {
                 follow(hwnd, false);
                 let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
                 frame::cloak(hwnd, false);
-                let _ = crate::testhide::front(hwnd);
+                let _ = crate::frame::testhide::front(hwnd);
             }
             Job::Activate => {
                 if IsIconic(hwnd).as_bool() {
                     let _ = ShowWindow(hwnd, SW_RESTORE);
                 }
-                let _ = crate::testhide::front(hwnd);
+                let _ = crate::frame::testhide::front(hwnd);
             }
             Job::Drop(mut list, at) => {
                 let mut corners = [POINT { x: (at.x * scale).round() as i32, y: (at.y * scale).round() as i32 }, POINT { x: (at.right() * scale).round() as i32, y: (at.bottom() * scale).round() as i32 }];
@@ -995,9 +992,9 @@ pub fn run_job(hwnd: HWND, scale: f32, job: Job) -> JobDone {
             Job::Close => {
                 // The main window gets the focus back (not whatever Windows would pick).
                 if as_tab() {
-                    crate::testhide::focus(main_of(hwnd));
+                    crate::frame::testhide::focus(main_of(hwnd));
                 } else if let Ok(owner) = GetWindow(hwnd, GW_OWNER) {
-                    let _ = crate::testhide::front(owner);
+                    let _ = crate::frame::testhide::front(owner);
                 }
                 let _ = DestroyWindow(hwnd);
             }
@@ -1065,7 +1062,7 @@ unsafe extern "system" fn tab_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 /// which the main window keeps, through its guard (window::settings_message).
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // The skin's own menus (skinmenu.rs).
-    if let Some(r) = crate::skinmenu::handle(hwnd, msg, wparam, lparam) {
+    if let Some(r) = crate::retro::skinmenu::handle(hwnd, msg, wparam, lparam) {
         return r;
     }
     match msg {
@@ -1297,7 +1294,7 @@ impl SettingsWindow {
         unsafe {
             // Windows leaves the keyboard on a window that hides: the main window takes it.
             if !show && (GetFocus() == self.hwnd || IsChild(self.hwnd, GetFocus()).as_bool()) {
-                crate::testhide::focus(main_of(self.hwnd));
+                crate::frame::testhide::focus(main_of(self.hwnd));
             }
             let _ = SetWindowPos(self.hwnd, None, x, y, w.max(0), h.max(0), SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW });
         }
@@ -2039,7 +2036,7 @@ impl SettingsWindow {
                     (true, false) => theme.accent,
                     (false, _) => theme.sidebar_text.with_alpha(theme.sidebar_text.a * 0.7),
                 };
-                icons::page(&mut self.renderer, i, Point::new(x, rect.y + rect.h / 2.0), ink);
+                page_icon(&mut self.renderer, i, Point::new(x, rect.y + rect.h / 2.0), ink);
                 continue;
             }
             let draw = match (self.tabs(), flat_on()) {
@@ -2093,7 +2090,7 @@ impl SettingsWindow {
                         kit::separator(r, theme, rect.x, rect.bottom(), rect.w);
                     }
                     r.text(text, Rect::new(rect.x + CARD_PAD, rect.y, (rect.w - 2.0 * CARD_PAD - 16.0).max(0.0), rect.h), &TextStyle::new(theme.text).size(TITLE_FONT));
-                    crate::pathbar::chevron_right(r, Point::new(rect.right() - CARD_PAD - 2.0, rect.y + rect.h / 2.0), 4.0, if hot { theme.text } else { theme.muted });
+                    crate::toolbar::pathbar::chevron_right(r, Point::new(rect.right() - CARD_PAD - 2.0, rect.y + rect.h / 2.0), 4.0, if hot { theme.text } else { theme.muted });
                     if self.cues && self.focus == Spot::Open(n) {
                         if flat_on() {
                             kit::focus_ring_round(r, theme, rect, CARD_RADIUS, 0.0);
@@ -2501,7 +2498,7 @@ impl SettingsWindow {
         // SAFETY: focus and capture on our own window.
         unsafe {
             if GetFocus() != self.hwnd {
-                crate::testhide::focus(self.hwnd);
+                crate::frame::testhide::focus(self.hwnd);
             }
             SetCapture(self.hwnd);
         }
@@ -3136,7 +3133,7 @@ impl SettingsWindow {
             }
             Act::ReportBug => shell::open_link(&format!("https://github.com/{}/issues", settings::UPDATE_REPO)),
             Act::CopyBugInfo => {
-                let text = crate::bugreport::text(&self.values, &self.skins, &crate::bugreport::machine());
+                let text = bugreport::text(&self.values, &self.skins, &bugreport::machine());
                 self.bug_said = Some(if shell::copy_text(self.hwnd, &text) { "Copied.".into() } else { "Failed to copy. Try again in a moment.".into() });
                 self.layout_dirty = true;
                 self.invalidate();
@@ -3924,6 +3921,29 @@ fn skin_groups(choices: &[(pages::Val, String)], items: Vec<MenuItem>) -> Vec<Me
         out.extend(group.into_iter().map(|(_, item)| item));
     }
     out
+}
+
+// ---------------------------------------------------------------- icons
+
+// The one-colour pictures beside the pages' names, and the gear on Settings' own tab (lucide.rs),
+// each centred on a point.
+
+const SIDE: f32 = 16.0;
+
+/// The picture of page `page` (`pages::PAGES`).
+fn page_icon(r: &mut Renderer, page: usize, c: Point, ink: Color) {
+    let icon = match page {
+        0 => lucide::SETTINGS,
+        1 => lucide::PALETTE,
+        2 => lucide::FOLDER,
+        3 => lucide::KEYBOARD,
+        _ => lucide::INFO,
+    };
+    lucide::draw_at(r, icon, c, SIDE, ink);
+}
+
+pub fn gear(r: &mut Renderer, c: Point, ink: Color) {
+    lucide::draw_at(r, lucide::SETTINGS, c, SIDE, ink);
 }
 
 #[cfg(test)]

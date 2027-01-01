@@ -699,7 +699,7 @@ fn tidy_later(file: PathBuf) {
         }
         // Also what an earlier run sent to the Recycle Bin (BINNED only knows this run's): asked
         // only when something looks gone. A bin that can't be read: nothing is dropped.
-        let Some(spared) = spare(binned, crate::recycle::originals()) else { return };
+        let Some(spared) = spare(binned, crate::fileops::recycle::originals()) else { return };
         gone.retain(|k| !up(k).any(|p| spared.contains(p)));
         if gone.is_empty() {
             return;

@@ -11,7 +11,7 @@ use crate::app::{AppState, SortKey};
 use crate::render::Renderer;
 use crate::settings::{ThemeMode, ViewMode};
 use crate::theme::{Color, Theme};
-use crate::textbox::TextEvent;
+use crate::kit::textbox::TextEvent;
 use windows::Win32::Foundation::HWND;
 
 /// A point in DIPs.
@@ -339,7 +339,7 @@ pub enum Command {
     /// Sort by this column in this direction.
     SetSort(SortKey, bool),
     /// Group by (groups.rs): the tab's list grouped by date or type, or not.
-    SetGroup(crate::groups::GroupBy),
+    SetGroup(crate::list::groups::GroupBy),
     /// Turn the custom sort order on or off (SORT > Custom order).
     SetCustomSort(bool),
     /// Folders' own views from the rules on or off (VIEW > Custom views).
@@ -468,7 +468,7 @@ pub struct MenuItem {
     pub picture: Option<MenuPicture>,
     /// A line icon beside the text (the file list's right-click menus), in the menu's own text
     /// colour, where Windows or the skin draws the menu.
-    pub icon: Option<crate::menuicons::MenuIcon>,
+    pub icon: Option<crate::menu::menuicons::MenuIcon>,
     /// In bold (the menu's default item): the skin in use in Settings' skin list.
     pub bold: bool,
     /// A slider instead of a choice (VIEW's Size), in menus Glint draws itself (droplist.rs).
@@ -550,7 +550,7 @@ impl MenuItem {
         self
     }
     /// With a line icon beside the text.
-    pub fn icon(mut self, icon: crate::menuicons::MenuIcon) -> MenuItem {
+    pub fn icon(mut self, icon: crate::menu::menuicons::MenuIcon) -> MenuItem {
         self.icon = Some(icon);
         self
     }

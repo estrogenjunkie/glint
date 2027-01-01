@@ -12,25 +12,28 @@
 //! Under Wine there are no invisible borders (they'd be drawn as grey bars), so there the whole
 //! window is client area and all edges resize through WM_NCHITTEST.
 
+pub mod testhide;
+
 use std::cell::Cell;
 use std::sync::Mutex;
 
-use windows::core::{s, w, BOOL};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, RECT, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_TRANSIENTWINDOW,
-    DWMWA_BORDER_COLOR, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAK,
-    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    DwmGetWindowAttribute, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS, DWMSBT_AUTO, DWMSBT_TRANSIENTWINDOW,
+    DWMWA_BORDER_COLOR, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAK, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, SetWindowPos, DefWindowProcW, GetAncestor, GetClientRect, IsZoomed, SWP_NOACTIVATE, SWP_NOZORDER, GA_ROOT, HTBOTTOM, HTBOTTOMLEFT,
+    HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME,
+    WM_NCCALCSIZE, WM_NCHITTEST,
+};
+use windows::core::{s, w, BOOL};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MonitorFromRect, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, APPBARDATA};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
-use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetAncestor, GetClientRect, GetWindowRect, IsZoomed, GA_ROOT, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
-    HTTOPLEFT, HTTOPRIGHT, NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME, WM_NCCALCSIZE, WM_NCHITTEST,
-};
 
 use crate::render::Renderer;
 use crate::theme::Theme;
@@ -278,7 +281,7 @@ pub fn apply_theme(hwnd: HWND, theme: &Theme) {
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as *const _, 4);
     }
     dark_menus(theme.menus_dark);
-    crate::skinmenu::set_style(theme);
+    crate::retro::skinmenu::set_style(theme);
     crate::render::set_text_aliased(theme.era.classic());
 }
 
@@ -354,7 +357,7 @@ pub fn zoomed(hwnd: HWND) -> bool {
 /// Hides the window from the screen until its first frame is ready (no white flash at start).
 pub fn cloak(hwnd: HWND, on: bool) {
     // (A test copy run hidden keeps every window cloaked: testhide.rs.)
-    let v = BOOL::from(on || crate::testhide::on());
+    let v = BOOL::from(on || testhide::on());
     // SAFETY: as in `init`.
     unsafe {
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &v as *const _ as *const _, 4);
@@ -380,9 +383,48 @@ fn dark_menus(dark: bool) {
             set(if dark { 2 } else { 3 }); // ForceDark / ForceLight
             flush();
             // (The icons beside the menus' words go with them.)
-            crate::popup::set_dark(dark);
+            crate::menu::popup::set_dark(dark);
         }
     }
+}
+
+// ---------------------------------------------------------------- other windows
+
+// Small window helpers the windows share.
+
+/// The part of `hwnd` you can see (screen pixels): Windows 10 / 11 add invisible borders round a
+/// window's rectangle.
+pub fn visible_rect(hwnd: HWND) -> RECT {
+    let mut r = RECT::default();
+    // SAFETY: plain queries on our own windows with valid out-structs.
+    unsafe {
+        if DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_err() || r.right <= r.left {
+            let _ = GetWindowRect(hwnd, &mut r);
+        }
+    }
+    r
+}
+
+/// Places `hwnd` so the part of it you can see is `x, y, w, h`, its invisible borders outside it.
+pub fn place_visible(hwnd: HWND, (x, y, w, h): (i32, i32, i32, i32)) {
+    let mut whole = RECT::default();
+    // SAFETY: a plain query and a move of our own window.
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut whole);
+        let seen = visible_rect(hwnd);
+        let (l, t) = (seen.left - whole.left, seen.top - whole.top);
+        let (r, b) = (whole.right - seen.right, whole.bottom - seen.bottom);
+        let _ = SetWindowPos(hwnd, None, x - l, y - t, w + l + r, h + t + b, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+/// The low and high 16 bits of a message's WPARAM or LPARAM.
+pub fn lo_word(v: usize) -> u32 {
+    (v & 0xffff) as u32
+}
+
+pub fn hi_word(v: usize) -> u32 {
+    ((v >> 16) & 0xffff) as u32
 }
 
 #[cfg(test)]

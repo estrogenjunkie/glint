@@ -70,6 +70,8 @@
 //! instead (`http://127.0.0.1:<port>/<host><path>`, nowhere else) (for testing; none is passed on to
 //! the exe it starts).
 
+pub mod updatewin;
+
 use std::ffi::{c_void, OsStr, OsString};
 use std::io::{Read, Write};
 use std::os::windows::io::AsRawHandle;
@@ -1939,7 +1941,7 @@ pub fn restart_if_installed() {
     let mut cmd = Command::new(&exe);
     cmd.arg(AFTER_UPDATE).env_remove("GLINT_TEST_VERSION").env_remove("GLINT_TEST_FINGERPRINT").env_remove("GLINT_TEST_METERED").env_remove("GLINT_TEST_UPDATE_SERVER");
     if hidden {
-        cmd.arg(crate::registry::BACKGROUND_SWITCH);
+        cmd.arg(crate::life::registry::BACKGROUND_SWITCH);
     }
     if let Some(dir) = exe.parent() {
         cmd.current_dir(dir);

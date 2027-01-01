@@ -14,7 +14,7 @@ use super::files::AfterJob;
 use super::{wake, AppState, Loaded};
 use crate::fileops::Job;
 use crate::folder::format_count;
-use crate::recycle::{self, BinItem, BinJob};
+use crate::fileops::recycle::{self, BinItem, BinJob};
 use crate::shell;
 use crate::ui::Command;
 
@@ -78,7 +78,7 @@ impl AppState {
             Command::Properties => {
                 // The bin's own Properties (how big it may get on each drive); deleted items have none
                 // worth showing.
-                if self.tab().selected_entries().is_empty() && !crate::shellmenu::properties(self.owner().hwnd(), vec![recycle::LOCATION.to_string()]) {
+                if self.tab().selected_entries().is_empty() && !crate::menu::shellmenu::properties(self.owner().hwnd(), vec![recycle::LOCATION.to_string()]) {
                     self.say("Failed to show the properties. Try again.");
                 }
             }
@@ -225,7 +225,7 @@ impl AppState {
         let i = self.active;
         let t = &self.tabs[i];
         if t.loading.is_none() && t.folder.path == t.path {
-            self.reload(i, crate::watch::Armed::none());
+            self.reload(i, crate::folder::watch::Armed::none());
         }
     }
 

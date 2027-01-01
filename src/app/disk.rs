@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{wake, AppState, Loaded};
-use crate::diskspace::{self, Change, Look, Remembered};
+use crate::diskpage::diskspace::{self, Change, Look, Remembered};
 use crate::folder::Drive;
-use crate::{shell, watch};
+use crate::{folder::watch, shell};
 
 /// How often a look under way has the page painted again (to show how far it got).
 const PROGRESS_EVERY_MS: u128 = 250;

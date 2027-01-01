@@ -252,7 +252,7 @@ impl AppState {
     /// A new name that another item in the folder already has (one that isn't being renamed too).
     fn taken_name(&self, paths: &[String], new: &[String]) -> Option<String> {
         let t = self.tab();
-        if t.is_searching() || crate::extraplaces::is_tag_page(&t.folder.path) {
+        if t.is_searching() || crate::sidebar::extraplaces::is_tag_page(&t.folder.path) {
             return None; // (the results' folders aren't listed here; the renames never replace anything)
         }
         let renamed: std::collections::HashSet<String> = paths.iter().map(|p| file_name(p).to_lowercase()).collect();

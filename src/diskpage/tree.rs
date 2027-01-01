@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use super::things::{big_things, box_color, ink_on, kind_color, squares, things_in, Is, Thing};
-use crate::diskspace::{Kind, Look, Node, What};
+use crate::diskpage::diskspace::{Kind, Look, Node, What};
 use crate::folder;
 use crate::kit::Scroller;
 use crate::render::{Renderer, TextStyle};

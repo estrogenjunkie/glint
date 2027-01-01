@@ -20,28 +20,27 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, WM_APP};
 
 pub use crate::folder::SortKey;
-use crate::extraplaces;
+use crate::sidebar::extraplaces;
 use crate::fileops::{self, Outcome};
-use crate::groups::{Group, GroupBy};
+use crate::list::groups::{Group, GroupBy};
 use crate::folder::{self, Drive, Entry, Folder, NameFilter};
 use crate::icons::Icons;
 use crate::keymap::{self, Action};
 use crate::log;
-use crate::recent;
-use crate::recycle;
+use crate::home::recent;
+use crate::fileops::recycle;
 use crate::search::{self, Search};
 use crate::settings::{self, ListSize, NewTab, SavedTab, Settings, ViewMode};
 use crate::shell::{self, ComGuard};
-use crate::shellmenu;
+use crate::menu::shellmenu;
 use crate::skin;
-use crate::sortrecipe::{self, Recipe};
+use crate::sortwin::sortrecipe::{self, Recipe};
 use crate::theme::{size, Theme};
 use crate::ui::Command;
-use crate::watch::{self, Armed, Watcher};
+use crate::folder::watch::{self, Armed, Watcher};
 
 mod bin;
 pub(crate) mod disk;
-mod dropping;
 mod files;
 // The form box's forms: naming a workspace, renaming many items (form.rs draws them).
 mod forms;
@@ -49,7 +48,7 @@ pub use forms::{Form, Preview};
 mod places;
 mod split;
 // Workspaces: the open tabs saved under a name.
-mod workspaces;
+pub mod workspaces;
 pub use files::{Question, RenameRequest, THIS_PC_NOTE};
 pub use places::can_pin;
 // Background mode and folders from outside (life.rs): hiding, coming back, opening a folder sent by
@@ -135,7 +134,7 @@ pub struct Tab {
     pub visible_total: usize,
     /// Which of the Image dimensions and Duration columns something in the view can fill (media::here):
     /// they only show then.
-    pub media_here: crate::media::Columns,
+    pub media_here: crate::list::media::Columns,
     /// Duplicates shown: how many sets and the bytes their extra copies take (status.rs), worked
     /// out with the view instead of on every frame.
     pub dupes_summary: Option<(usize, u64)>,
@@ -286,7 +285,7 @@ impl Tab {
     /// Nor on Disk space's page, which has its own layout too, or for Network's computers and what
     /// they share, which have no dates and are all of one type.
     pub fn can_group(&self) -> bool {
-        !self.path.is_empty() && !recent::is_recent(&self.path) && !crate::diskspace::is_disk(&self.path) && !extraplaces::is_machines(&self.path) && self.groups_can_show()
+        !self.path.is_empty() && !recent::is_recent(&self.path) && !crate::diskpage::diskspace::is_disk(&self.path) && !extraplaces::is_machines(&self.path) && self.groups_can_show()
     }
 
     /// Folds a group shut, or opens it again (a click on its heading).
@@ -476,7 +475,7 @@ impl Tab {
             // comes in).
             None if matches!(self.sort, SortKey::Dimensions | SortKey::Length) => {
                 let names = folder::names_for(entries, &self.view, &mut self.folder.names);
-                crate::media::sort_view(&names, &mut self.view, &self.folder.path, by)
+                crate::list::media::sort_view(&names, &mut self.view, &self.folder.path, by)
             }
             None => folder::sort_view(&folder::names_for(entries, &self.view, &mut self.folder.names), &mut self.view, by),
         }
@@ -490,11 +489,11 @@ impl Tab {
             self.folded_in = self.folder.path.clone();
         }
         self.groups = if self.grouped_here() {
-            crate::groups::group(entries, &mut self.view, self.group_by, &self.folded, &sortrecipe::Clock::now())
+            crate::list::groups::group(entries, &mut self.view, self.group_by, &self.folded, &sortrecipe::Clock::now())
         } else {
             Vec::new()
         };
-        self.media_here = crate::media::here(entries, &self.view, &self.folder.path);
+        self.media_here = crate::list::media::here(entries, &self.view, &self.folder.path);
         self.dupes_summary = self.search.as_ref().is_some_and(|s| s.is_dupes()).then(|| crate::status::dupes_summary(entries, &self.view));
         self.pos = vec![u32::MAX; entries.len()];
         for (row, &i) in self.view.iter().enumerate() {
@@ -644,7 +643,7 @@ enum Loaded {
     /// A drive was asked to eject ("D:\\", its name): whether it's gone (eject.rs).
     Ejected { root: String, name: String, done: bool },
     /// The cloud and Linux folders found (extraplaces.rs).
-    Extras(Vec<crate::extraplaces::Extra>),
+    Extras(Vec<crate::sidebar::extraplaces::Extra>),
     /// A file job (copy, delete, rename...) finished; see app/files.rs.
     FileOp { after: files::AfterJob, outcome: Outcome },
     /// More results of a tab's subfolder search (search.rs).
@@ -662,7 +661,7 @@ enum Loaded {
     /// (app/files.rs).
     DupesGone { tab_id: u64, gone: std::collections::HashSet<String> },
     /// A look at a drive for Disk space finished (app/disk.rs); None when it couldn't be done.
-    Disk { drive: String, result: Option<(crate::diskspace::Look, Option<crate::diskspace::Remembered>)> },
+    Disk { drive: String, result: Option<(crate::diskpage::diskspace::Look, Option<crate::diskpage::diskspace::Remembered>)> },
     /// A look at a drive got further: paint its page again.
     DiskProgress,
 }
@@ -712,7 +711,7 @@ pub struct AppState {
     pub drives: Vec<Drive>,
     /// The cloud and Linux folders (the sidebar's "Cloud and Linux"), looked for in the background
     /// at start and on refresh; `extras_asked`: a look is under way.
-    pub extras: Vec<crate::extraplaces::Extra>,
+    pub extras: Vec<crate::sidebar::extraplaces::Extra>,
     extras_asked: bool,
     pub icons: Icons,
     /// Watches for the folders open in the active tab's tree view (app/tree.rs).
@@ -724,7 +723,7 @@ pub struct AppState {
     note: Option<(String, Instant)>,
     /// The note offers Undo (a delete to the Recycle Bin just happened): the status bar shows an
     /// Undo button after it, and the note stays UNDO_NOTE_SECONDS. It holds the undo list's
-    /// [`crate::undo::History::changes`] when it was said: once another step is recorded (a rename
+    /// [`crate::fileops::undo::History::changes`] when it was said: once another step is recorded (a rename
     /// right after the delete), the button would undo that instead, so it goes.
     note_undo: Option<u64>,
     /// The note is about a workspace just opened, added or removed: what its Undo puts back
@@ -747,7 +746,7 @@ pub struct AppState {
     archive_cut: Option<files::ArchiveCut>,
     /// Items being dragged out of a .zip or .7z, as (the archive, their paths inside it, the
     /// temporary folder they were taken out to): dropped in the same archive, they're moved within
-    /// it (dropping.rs).
+    /// it (files.rs).
     pub drag_from_archive: Option<(String, Vec<String>, String)>,
     /// The "Subfolders" switch next to the search bar (Ctrl+Shift+F): the filter searches the
     /// subfolders too (search.rs). Not remembered.
@@ -807,11 +806,11 @@ pub struct AppState {
     /// Group by picked in each folder (settings.json "FolderGroups"), shared with every tab.
     pub folder_groups: FolderGroups,
     /// What Ctrl+Z and Ctrl+Y undo and redo (undo.rs). Not remembered after Glint closes.
-    pub history: crate::undo::History,
+    pub history: crate::fileops::undo::History,
     /// A form waiting to be filled in (form.rs shows it, app/forms.rs says what it does).
     pub form: Option<Form>,
     /// Works out the sizes of the folders in the open tab (foldersize.rs).
-    sizer: [crate::foldersize::Sizer; 2],
+    sizer: [crate::list::foldersize::Sizer; 2],
     /// The tab whose folders it's sizing, and where each folder is in its listing (lower-case
     /// path -> entry).
     sizing: [Option<(u64, HashMap<String, usize>)>; 2],
@@ -1253,7 +1252,7 @@ impl AppState {
         self.watcher.window_ready();
         // The copy queue's list repaints as its copies go (copyqueue.rs).
         let h = self.hwnd.clone();
-        crate::copyqueue::set_wake(move || wake(&h));
+        crate::fileops::copyqueue::set_wake(move || wake(&h));
         // The skins folder: watched from now on, and listed in the background (app/skins.rs).
         self.skins.window_ready(hwnd);
         self.receive()
@@ -1811,7 +1810,7 @@ impl AppState {
         t.loading = Some(Pending { generation, started: Instant::now() });
         let by = t.sort_ahead();
         let (tab_id, path, tx, hwnd) = (t.id, t.path.clone(), self.tx.clone(), self.hwnd.clone());
-        if let Some(drive) = crate::diskspace::drive_of_location(&path) {
+        if let Some(drive) = crate::diskpage::diskspace::drive_of_location(&path) {
             // Disk space: its page shows the drive's look, started here if there isn't one yet.
             self.look_at_disk(&drive, false);
         }
@@ -1830,9 +1829,9 @@ impl AppState {
             };
             // A network folder that doesn't answer within a second shows its last seen files
             // meanwhile (lastseen.rs). (Not a computer's own list of what it shares: that isn't kept.)
-            if crate::lastseen::is_network(&path) && !extraplaces::is_server(&path) && crate::archive::split(&path).is_none() {
+            if crate::folder::lastseen::is_network(&path) && !extraplaces::is_server(&path) && crate::archive::split(&path).is_none() {
                 let (tx2, hwnd2) = (tx.clone(), hwnd.clone());
-                crate::lastseen::read(
+                crate::folder::lastseen::read(
                     &path,
                     by,
                     early,
@@ -1888,7 +1887,7 @@ impl AppState {
         let Some(name) = self.drives.iter().find(|d| d.root == root).map(|d| d.name.clone()) else { return };
         let (tx, hwnd, r, n) = (self.tx.clone(), self.hwnd.clone(), root.clone(), name.clone());
         let started = shell::background("eject", move || {
-            let done = crate::eject::eject(&r);
+            let done = crate::sidebar::eject::eject(&r);
             if tx.send(Loaded::Ejected { root: r, name: n, done }).is_ok() {
                 wake(&hwnd);
             }
@@ -1908,7 +1907,7 @@ impl AppState {
         }
         let (tx, hwnd) = (self.tx.clone(), self.hwnd.clone());
         self.extras_asked = shell::background("cloud and Linux folders", move || {
-            if tx.send(Loaded::Extras(crate::extraplaces::find_extras())).is_ok() {
+            if tx.send(Loaded::Extras(crate::sidebar::extraplaces::find_extras())).is_ok() {
                 wake(&hwnd);
             }
         });
@@ -2910,8 +2909,8 @@ impl AppState {
         if let Some(name) = extraplaces::name_of(path) {
             return name;
         }
-        if let Some(drive) = crate::diskspace::drive_of_location(path) {
-            return format!("{} \u{b7} {}", crate::diskspace::NAME, self.display_name(&drive));
+        if let Some(drive) = crate::diskpage::diskspace::drive_of_location(path) {
+            return format!("{} \u{b7} {}", crate::diskpage::diskspace::NAME, self.display_name(&drive));
         }
         if let Some(d) = self.drive_for_root(path) {
             return d.name.clone();
@@ -2943,7 +2942,7 @@ impl AppState {
         if extraplaces::is_tag_page(path) {
             return vec![(self.display_name(path), path.to_string())];
         }
-        if crate::diskspace::is_disk(path) {
+        if crate::diskpage::diskspace::is_disk(path) {
             return vec![("This PC".to_string(), String::new()), (self.display_name(path), path.to_string())];
         }
         let mut chain = vec![path.to_string()];
@@ -3189,7 +3188,7 @@ pub(crate) fn apply_listing(t: &mut Tab, folder: Folder) {
     let keep: Vec<String> = if keep_old { t.selected_entries().iter().map(|&i| t.folder.entries[i].key()).collect() } else { Vec::new() };
     let focus_name = t.focus.filter(|_| keep_old).and_then(|i| t.folder.entries.get(i)).map(|e| e.key());
     if folder.path != t.folder.path {
-        crate::thumbs::folder_opened(); // (someone is waiting for its pictures)
+        crate::preview::thumbs::folder_opened(); // (someone is waiting for its pictures)
         t.tree.clear(); // another folder: nothing in it is open in the tree yet
         t.column_now = false; // a column picked for now was for the folder it left
         // Another folder: the view the rules give it, or the tab's own.
@@ -3768,7 +3767,7 @@ mod tests {
     fn group_by_only_where_groups_show() {
         let mut app = AppState::for_tests(Settings::default());
         let t = &mut app.tabs[0];
-        for (path, offered) in [("", false), (recent::LOCATION, false), (extraplaces::NETWORK, false), ("\\\\nas", false), ("glint:tag:red", true), ("C:\\x", true), (crate::recycle::LOCATION, true)] {
+        for (path, offered) in [("", false), (recent::LOCATION, false), (extraplaces::NETWORK, false), ("\\\\nas", false), ("glint:tag:red", true), ("C:\\x", true), (crate::fileops::recycle::LOCATION, true)] {
             t.path = path.into();
             t.folder.path = path.into();
             t.view_mode = ViewMode::Details;
@@ -3956,7 +3955,7 @@ mod tests {
         let mut app = AppState::for_tests(Settings::default());
         let t = &mut app.tabs[0];
         t.view_mode = ViewMode::Details;
-        let page = crate::diskspace::location("X:\\");
+        let page = crate::diskpage::diskspace::location("X:\\");
         t.path = page.clone();
         t.folder.path = page;
         assert!(!t.can_group());
@@ -4103,7 +4102,7 @@ mod tests {
     #[test]
     fn a_pattern_selects_matching_items_and_hides_nothing() {
         let mut t = tab_with(&["report.pdf", "setup.exe", "Invoice.PDF", "photo.jpg"]);
-        assert_eq!(crate::commandbox::select_matching(&mut t, "*.pdf"), 2);
+        assert_eq!(crate::menu::commandbox::select_matching(&mut t, "*.pdf"), 2);
         let mut got = selected(&t);
         got.sort();
         assert_eq!(got, vec!["Invoice.PDF", "report.pdf"]);
@@ -4111,7 +4110,7 @@ mod tests {
         assert_eq!(focused(&t), selected(&t).first().copied(), "the cursor is on the first one");
         assert!(t.reveal_focus);
         // A pattern nothing matches leaves nothing selected.
-        assert_eq!(crate::commandbox::select_matching(&mut t, "IMG_*"), 0);
+        assert_eq!(crate::menu::commandbox::select_matching(&mut t, "IMG_*"), 0);
         assert!(selected(&t).is_empty());
     }
 
@@ -4689,7 +4688,7 @@ mod tests {
         open(&mut a, "C:\\x");
         assert_eq!(a.tab().view_mode, ViewMode::Details);
         // The Recycle Bin keeps the tab's own.
-        open(&mut a, crate::recycle::LOCATION);
+        open(&mut a, crate::fileops::recycle::LOCATION);
         assert_eq!(a.tab().view_mode, ViewMode::Medium);
     }
 

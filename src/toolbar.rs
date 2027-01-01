@@ -24,6 +24,8 @@
 //! The window calls two extra methods: `begin_path_edit` (Ctrl+L / F4 / Alt+D) and `focus_filter`
 //! (Ctrl+F).
 
+pub mod pathbar;
+
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use windows::Win32::UI::Shell::{SHAutoComplete, SHACF_AUTOAPPEND_FORCE_OFF, SHACF_AUTOSUGGEST_FORCE_ON, SHACF_FILESYS_DIRS};
@@ -31,14 +33,14 @@ use windows::Win32::UI::Shell::{SHAutoComplete, SHACF_AUTOAPPEND_FORCE_OFF, SHAC
 use crate::app::{AppState, SortKey};
 use crate::settings::ViewMode;
 use crate::frame;
-use crate::lucide;
-use crate::pathbar::{box_contains_beside, fill_box, fill_box_paint_beside, fill_field, Beside, PathBar, PathHit};
+use crate::menu::lucide;
+use pathbar::{box_contains_beside, fill_box, fill_box_paint_beside, fill_field, Beside, PathBar, PathHit};
 use crate::render::{Align, Renderer, TextStyle};
 use crate::shell;
-use crate::textbox::{TextBox, TextEvent, TextEventKind};
-use crate::pathbar::Crumbs;
-use crate::retrotool::{self, Look, Tool};
-use crate::parts::{ToolButtons, P};
+use crate::kit::textbox::{TextBox, TextEvent, TextEventKind};
+use pathbar::Crumbs;
+use crate::retro::retrotool::{self, Look, Tool};
+use crate::skin::parts::{ToolButtons, P};
 use crate::theme::{size, ButtonStyle, Color, Era, Theme};
 use crate::ui::{Command, Component, Ctx, CursorKind, DropTarget, Effect, Menu, MenuItem, MouseButton, MouseEvent, Point, Rect};
 
@@ -270,15 +272,15 @@ impl Toolbar {
             }
         }
         let path = &app.tab().path;
-        let page = crate::extraplaces::name_of(path).filter(|_| !crate::extraplaces::is_server(path));
+        let page = crate::sidebar::extraplaces::name_of(path).filter(|_| !crate::sidebar::extraplaces::is_server(path));
         self.path_box.set_text(if path.is_empty() {
             "This PC"
         } else if let Some(name) = &page {
             name // "Network", "Tag: Red": typing it goes there too
-        } else if crate::recycle::is_bin(path) {
-            crate::recycle::NAME // typing it goes there too
-        } else if crate::recent::is_recent(path) {
-            crate::recent::NAME
+        } else if crate::fileops::recycle::is_bin(path) {
+            crate::fileops::recycle::NAME // typing it goes there too
+        } else if crate::home::recent::is_recent(path) {
+            crate::home::recent::NAME
         } else {
             path
         });
@@ -718,7 +720,7 @@ impl Toolbar {
         // leave a folder it has no rules for to its column.)
         let custom = app.settings.custom_sort;
         let here = t.custom_here().is_some();
-        let bin = crate::recycle::is_bin(&t.path);
+        let bin = crate::fileops::recycle::is_bin(&t.path);
         let key = |id, label, k| MenuItem::new(id, label).checked(t.sort == k && !here);
         Effect::Menu(Menu {
             tag: MENU_SORT,
@@ -1046,7 +1048,7 @@ impl Component for Toolbar {
             }
             if theme.tool_border.a > 0.0 && hot {
                 let face = b.inset(1.0, 1.0);
-                crate::pathbar::fill_solid(r, theme, face, theme.corner(face.h).max(3.0), &crate::theme::Paint::Flat(if pressed { theme.button_pressed } else { theme.button_hover }));
+                pathbar::fill_solid(r, theme, face, theme.corner(face.h).max(3.0), &crate::theme::Paint::Flat(if pressed { theme.button_pressed } else { theme.button_hover }));
                 if !pressed {
                     let shine = Rect::new(face.x, face.y, face.w, face.h / 2.0);
                     r.fill_paint(shine, 3.0, &crate::theme::Paint::even(&[Color::rgba(255, 255, 255, 0.7), Color::rgba(255, 255, 255, 0.0)]));
@@ -1055,10 +1057,10 @@ impl Component for Toolbar {
             } else if pressed || hot {
                 // Round in a rounded skin; solid over a see-through toolbar.
                 let fill = if pressed { theme.button_pressed } else { theme.button_hover };
-                crate::pathbar::fill_solid(r, theme, b, theme.corner(b.h), &fill.into());
+                pathbar::fill_solid(r, theme, b, theme.corner(b.h), &fill.into());
             }
             if theme.bevels && hot {
-                crate::pathbar::bevel(r, theme, b, !pressed, theme.toolbar);
+                pathbar::bevel(r, theme, b, !pressed, theme.toolbar);
             }
             let color = if !enabled {
                 theme.disabled
@@ -1091,7 +1093,7 @@ impl Component for Toolbar {
             let x = self.rect_of(Part::FilterClear);
             let hot = self.hover == Some(Part::FilterClear);
             if hot {
-                crate::pathbar::under_box(r, theme, x.center(20.0, 20.0), 0.0, &theme.button_hover.into());
+                pathbar::under_box(r, theme, x.center(20.0, 20.0), 0.0, &theme.button_hover.into());
                 fill_box(r, theme, x.center(20.0, 20.0), 0.0, theme.button_hover);
             }
             crate::kit::cross(r, Point::new(x.x + x.w / 2.0, x.y + x.h / 2.0), 3.5, 1.2, if hot { theme.text } else { theme.muted });
@@ -1100,7 +1102,7 @@ impl Component for Toolbar {
         let sub = self.rect_of(Part::Subfolders);
         let hot = self.hover == Some(Part::Subfolders);
         if hot {
-            crate::pathbar::under_box(r, theme, sub.center(20.0, 20.0), 0.0, &theme.button_hover.into());
+            pathbar::under_box(r, theme, sub.center(20.0, 20.0), 0.0, &theme.button_hover.into());
             fill_box(r, theme, sub.center(20.0, 20.0), 0.0, theme.button_hover);
         }
         let color = if app.tab().path.is_empty() {
@@ -1130,14 +1132,14 @@ impl Component for Toolbar {
                 }
                 let paint = &if hot { theme.chip_hover_paint } else { theme.through(&theme.chip_paint) };
                 if hot {
-                    crate::pathbar::under_box_beside(r, theme, b, self.lean, beside(part), paint);
+                    pathbar::under_box_beside(r, theme, b, self.lean, beside(part), paint);
                 }
                 if self.lean > 0.0 {
                     fill_box_paint_beside(r, theme, b, self.lean, beside(part), paint);
                 } else {
                     r.fill_paint(b, theme.button_corner(b.h), paint);
                 }
-                let middle = crate::pathbar::face(b, self.lean, beside(part));
+                let middle = pathbar::face(b, self.lean, beside(part));
                 self.paint_face(r, middle, part, label, &TextStyle::new(theme.button_text).semibold().align(Align::Center));
             }
         }
@@ -1371,7 +1373,7 @@ impl Component for Toolbar {
             (MENU_SORT, 8) => Effect::Command(Command::SetCustomSort(!app.settings.custom_sort || app.tab().column_now)),
             (MENU_SORT, 9) => Effect::Command(Command::OpenSortEditor),
             (MENU_SORT, 12..=14) => {
-                use crate::groups::GroupBy;
+                use crate::list::groups::GroupBy;
                 Effect::Command(Command::SetGroup([GroupBy::None, GroupBy::Date, GroupBy::Type][item as usize - 12]))
             }
             (MENU_SETTINGS, _) => self.settings_pick(item),
@@ -1447,9 +1449,9 @@ impl Component for Toolbar {
 /// whether subfolders are searched too; This PC ("") has its own search of every drive, and Network
 /// and a tag's page have no subfolders to search either.
 fn search_hint(subfolders: bool, path: &str) -> &'static str {
-    if crate::recent::is_recent(path) {
+    if crate::home::recent::is_recent(path) {
         "Search Home"
-    } else if subfolders && !path.is_empty() && !crate::extraplaces::is_machines(path) && !crate::extraplaces::is_tag_page(path) {
+    } else if subfolders && !path.is_empty() && !crate::sidebar::extraplaces::is_machines(path) && !crate::sidebar::extraplaces::is_tag_page(path) {
         "Search subfolders"
     } else {
         "Search bar"
@@ -1542,7 +1544,7 @@ mod tests {
     /// everywhere else it reads as it did.
     #[test]
     fn the_search_bar_hint_says_search_home_on_home() {
-        let home = crate::recent::LOCATION;
+        let home = crate::home::recent::LOCATION;
         assert_eq!(search_hint(false, home), "Search Home");
         assert_eq!(search_hint(true, home), "Search Home", "whatever the switch says");
         assert_eq!(search_hint(true, &home.to_lowercase()), "Search Home", "capitals don't matter");
@@ -1553,7 +1555,7 @@ mod tests {
             assert_eq!(search_hint(true, folder), "Search subfolders", "{folder}");
         }
         // Network, a computer on it and a tag's page: nothing below them is searched.
-        for place in [crate::extraplaces::NETWORK, "\\\\server", "glint:tag:red"] {
+        for place in [crate::sidebar::extraplaces::NETWORK, "\\\\server", "glint:tag:red"] {
             assert_eq!(search_hint(true, place), "Search bar", "{place}");
         }
         // This PC, as before: never the subfolders hint.

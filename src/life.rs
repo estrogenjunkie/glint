@@ -34,6 +34,13 @@
 //! - `--set-default [--with-win-e]` and `--restore-explorer` change the registry and end (exit code
 //!   0 = done); they read no settings, so they work even when settings.json is broken.
 
+pub mod catcher;
+pub mod directlaunch;
+pub mod registry;
+pub mod showinfolder;
+pub mod tray;
+pub mod winekey;
+
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -53,10 +60,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::folder::{self, wide};
-use crate::registry::{self, Places};
+use registry::Places;
 use crate::settings::Settings;
 use crate::shell::{self, Owner};
-use crate::{log, tray, winekey};
+use crate::log;
 
 /// Posted to the main window: requests from the door are waiting (`take_requests`).
 pub const WM_APP_LIFE: u32 = WM_APP + 40;
@@ -175,7 +182,7 @@ impl Switches {
             "--set-default" => &mut self.set_default,
             "--with-win-e" => &mut self.with_win_e,
             "--restore-explorer" => &mut self.restore_explorer,
-            crate::catcher::SWITCH => &mut self.win_e_catcher,
+            catcher::SWITCH => &mut self.win_e_catcher,
             _ => return false,
         };
         *flag = true;
@@ -212,7 +219,7 @@ pub fn resolve_target(arg: &str, cwd: &str) -> Target {
 /// the Recycle Bin (its "::{645FF040-…}" path, shell:RecycleBinFolder) and Network, which Glint shows
 /// itself.
 pub fn is_shell_location(arg: &str) -> bool {
-    !crate::recycle::means_bin(arg) && !crate::extraplaces::is_network(arg) && (arg.starts_with("::") || arg.contains("::{") || arg.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("shell:")))
+    !crate::fileops::recycle::means_bin(arg) && !crate::sidebar::extraplaces::is_network(arg) && (arg.starts_with("::") || arg.contains("::{") || arg.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("shell:")))
 }
 
 /// Opens `arg` in File Explorer now (before Glint ends; the caller quits right after).
@@ -234,7 +241,7 @@ pub fn registry_switch(s: &Switches) -> Option<i32> {
     // The process ends right after, so Explorer is told before that, not on a thread of its own.
     let places = Places::current().telling_the_shell_at_once();
     let result = if s.restore_explorer {
-        crate::catcher::sync(false);
+        catcher::sync(false);
         registry::restore_explorer(&places, &exe)
     } else if let Some(why) = registry::risky_place(&exe) {
         Err(why.to_string())
@@ -589,7 +596,7 @@ pub fn main_started(win_e_after_quit: bool) {
         winekey::start(door);
         // Newer Windows 11: Win+E goes to Glint's registry key again (directlaunch.rs).
         if !testing_without_registry() {
-            crate::directlaunch::keep_released(win_e_on);
+            directlaunch::keep_released(win_e_on);
         }
     }
     // Looking at the old place may wait on a network drive, so not on this thread. Win+E is looked
@@ -601,7 +608,7 @@ pub fn main_started(win_e_after_quit: bool) {
         sync_zip_icon();
         // "Temp Win+E Fix": the catcher runs when it should (it may have been ended, or this is the
         // first start since the setting was switched on).
-        crate::catcher::sync(crate::catcher::wanted(win_e_after_quit));
+        catcher::sync(catcher::wanted(win_e_after_quit));
         // SAFETY: posting to a window handle is safe even if the window is gone.
         unsafe {
             let _ = PostMessageW(Some(HWND(door as *mut _)), WM_APP_WIN_E_CHANGED, WPARAM(0), LPARAM(0));
@@ -721,9 +728,9 @@ pub fn apply_win_e(on: bool) -> Result<(), String> {
     }
     registry::set_win_e(&Places::current(), on, &exe)?;
     // The catcher follows ("Temp Win+E Fix" only works with Win+E on).
-    crate::catcher::sync(on && crate::catcher::setting_on());
+    catcher::sync(on && catcher::setting_on());
     if on && !testing_without_registry() {
-        crate::directlaunch::keep_released(win_e_on);
+        directlaunch::keep_released(win_e_on);
     }
     match door() {
         Some(door) if on => winekey::start(door),

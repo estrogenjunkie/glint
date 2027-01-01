@@ -13,6 +13,12 @@
 //!
 //! Sizes are DIPs; lines are one DIP, on whole pixels.
 
+pub mod eraicons;
+pub mod retroctl;
+pub mod retrolist;
+pub mod retrotool;
+pub mod skinmenu;
+
 use crate::render::{Renderer, TextStyle};
 use crate::theme::{Color, Era, Paint, Stop, Theme, MAX_STOPS};
 use crate::ui::{Point, Rect};

@@ -7,6 +7,9 @@
 //!
 //! The path "" means "This PC": its entries are the drives.
 
+pub mod lastseen;
+pub mod watch;
+
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Sender};
@@ -29,7 +32,7 @@ use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime, TzSpecificLocalTimeToSystemTime};
 
 use crate::icons;
-use crate::recycle;
+use crate::fileops::recycle;
 use crate::settings::{DateFormat, SizeFormat};
 
 const ATTR_DIRECTORY: u32 = 0x10;
@@ -217,7 +220,7 @@ pub struct Folder {
     /// The Recycle Bin only: where each entry came from and where it is kept (recycle.rs).
     pub bin: Option<Arc<recycle::Listing>>,
     /// Home only: where its parts start (recent.rs).
-    pub home: Option<Box<crate::recent::Parts>>,
+    pub home: Option<Box<crate::home::recent::Parts>>,
     /// Inside an archive that needs a password first (archive.rs): which one, to ask for it.
     pub ask: Option<crate::archive::Ask>,
     /// Inside an archive: keeps its list in memory while a folder of it is shown (archive.rs).
@@ -335,7 +338,7 @@ pub const NETWORK_GONE: &str = "The network location can't be reached.";
 /// Network, a computer on it or a tag's page. Nothing can be made, pasted or dropped there. (What's on
 /// a tag's page can be worked on, though: app/files.rs, `files_here`.)
 pub fn is_place(path: &str) -> bool {
-    recycle::is_bin(path) || crate::recent::is_recent(path) || crate::diskspace::is_disk(path) || crate::extraplaces::is_machines(path) || crate::extraplaces::is_tag_page(path)
+    recycle::is_bin(path) || crate::home::recent::is_recent(path) || crate::diskpage::diskspace::is_disk(path) || crate::sidebar::extraplaces::is_machines(path) || crate::sidebar::extraplaces::is_tag_page(path)
 }
 
 /// Reads one folder. Never panics; problems end up in `Folder::error`.
@@ -368,14 +371,14 @@ fn read_with(path: &str, mut early: Option<&mut dyn FnMut(Folder)>) -> Folder {
     let start = Instant::now();
     let mut folder = if recycle::is_bin(path) {
         recycle::read()
-    } else if crate::recent::is_recent(path) {
-        crate::recent::read()
-    } else if crate::diskspace::is_disk(path) {
+    } else if crate::home::recent::is_recent(path) {
+        crate::home::recent::read()
+    } else if crate::diskpage::diskspace::is_disk(path) {
         // Disk space draws its own page (diskpage.rs) from its look (app/disk.rs).
         Folder { path: path.to_string(), ..Default::default() }
     } else if path.is_empty() {
         this_pc()
-    } else if let Some(f) = crate::extraplaces::read(path) {
+    } else if let Some(f) = crate::sidebar::extraplaces::read(path) {
         // Network, a computer on it, a tag's page.
         f
     } else if !is_absolute(path) {
@@ -575,7 +578,7 @@ pub fn read_drives() -> Vec<Drive> {
         (d.total, d.free, d.ready) = (total, free, true);
     }
     for d in &mut drives {
-        d.ejectable = crate::eject::can_eject(&d.root, d.kind_name, d.ready);
+        d.ejectable = crate::sidebar::eject::can_eject(&d.root, d.kind_name, d.ready);
     }
     // A drive that didn't answer in time keeps the name it had when it last did.
     let known = drives_known();
@@ -1593,7 +1596,7 @@ impl NameFilter {
             NameRule::Kinds { patterns, .. } if !patterns.is_empty() => true, // (the name already matched one)
             _ => {
                 let ext = lower.rsplit_once('.').map_or("", |(_, e)| e);
-                crate::peek::is_text_file(ext) || ext == "glint"
+                crate::preview::peek::is_text_file(ext) || ext == "glint"
             }
         }
     }
@@ -2003,7 +2006,7 @@ pub fn resolve(input: &str, base: &str) -> String {
     }
     // Already complete, This PC, the Recycle Bin, or "D:something" (rare; left to Windows). Network and
     // a tag's page have no folder of their own for a name to start from, as This PC hasn't.
-    let nowhere = base.is_empty() || crate::extraplaces::is_network(base) || crate::extraplaces::is_tag_page(base);
+    let nowhere = base.is_empty() || crate::sidebar::extraplaces::is_network(base) || crate::sidebar::extraplaces::is_tag_page(base);
     if path.is_empty() || nowhere || is_absolute(&path) || is_place(&path) || path.as_bytes().get(1) == Some(&b':') {
         return path;
     }
@@ -2022,7 +2025,7 @@ pub fn resolve(input: &str, base: &str) -> String {
 fn place_name_folder(input: &str, path: &str, base: &str) -> Option<String> {
     let typed = input.trim().trim_matches('"').trim();
     let place = (path.is_empty() || is_place(path)) && is_absolute(base) && !typed.is_empty() && !typed.contains(['\\', '/', ':', '%', '~']);
-    (place && !crate::lastseen::is_network(base)).then(|| join(base, typed))
+    (place && !lastseen::is_network(base)).then(|| join(base, typed))
 }
 
 /// Cleans up what a person typed into a folder path: quotes, `/`, `~` (the home folder, as in
@@ -2042,13 +2045,13 @@ pub fn normalize(input: &str) -> String {
     if recycle::means_bin(&s) {
         return recycle::LOCATION.to_string();
     }
-    if let Some(drive) = crate::diskspace::drive_of_location(&s) {
-        return crate::diskspace::location(&drive);
+    if let Some(drive) = crate::diskpage::diskspace::drive_of_location(&s) {
+        return crate::diskpage::diskspace::location(&drive);
     }
-    if crate::recent::means_home(&s) {
-        return crate::recent::LOCATION.to_string();
+    if crate::home::recent::means_home(&s) {
+        return crate::home::recent::LOCATION.to_string();
     }
-    if let Some(place) = crate::extraplaces::typed(&s) {
+    if let Some(place) = crate::sidebar::extraplaces::typed(&s) {
         return place;
     }
     if s == "~" || s.starts_with("~\\") {
@@ -2391,10 +2394,10 @@ mod tests {
         assert_eq!(resolve("this pc", "C:\\Users"), "");
         assert_eq!(resolve("\\\\server\\share", "C:\\Users"), "\\\\server\\share");
         // What the path box shows on Home goes back there, from anywhere.
-        assert_eq!(resolve("Home", crate::recent::LOCATION), crate::recent::LOCATION);
-        assert_eq!(resolve(" home ", "C:\\Users"), crate::recent::LOCATION);
+        assert_eq!(resolve("Home", crate::home::recent::LOCATION), crate::home::recent::LOCATION);
+        assert_eq!(resolve(" home ", "C:\\Users"), crate::home::recent::LOCATION);
         // Network, a computer on it and a tag's page.
-        assert_eq!(resolve("Network", ""), crate::extraplaces::NETWORK);
+        assert_eq!(resolve("Network", ""), crate::sidebar::extraplaces::NETWORK);
         assert_eq!(resolve("Tag: Red", "C:\\Users"), "glint:tag:red");
         assert_eq!(resolve("\\\\nas\\", "C:\\Users"), "\\\\nas");
         assert_eq!(resolve("photos", "\\\\nas"), "\\\\nas\\photos");
@@ -3065,7 +3068,7 @@ mod tests {
         let d = dir.to_string_lossy().to_string();
         assert_eq!(resolve("Home", &d), format!("{d}\\Home"));
         assert_eq!(resolve("computer", &d), format!("{d}\\computer"));
-        assert_eq!(resolve("Recycle Bin", &d), crate::recycle::LOCATION, "no such folder here");
+        assert_eq!(resolve("Recycle Bin", &d), crate::fileops::recycle::LOCATION, "no such folder here");
         assert_eq!(resolve("This PC", &d), "");
         let _ = std::fs::remove_dir_all(&dir);
     }

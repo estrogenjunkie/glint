@@ -411,10 +411,10 @@ fn archive_a_cancelled_pack_leaves_nothing() {
     let stop = AtomicBool::new(true);
     assert!(plan_pack(&[s(&top)], &stop).expect("plan").is_none(), "stopped while looking");
     let label = "archive test: cancelled pack".to_string();
-    let ticket = crate::copyqueue::Ticket::join(label.clone());
+    let ticket = crate::fileops::copyqueue::Ticket::join(label.clone());
     assert!(ticket.wait_turn());
-    let id = crate::copyqueue::shown().into_iter().find(|t| t.label == label).expect("listed").id;
-    crate::copyqueue::cancel(id);
+    let id = crate::fileops::copyqueue::shown().into_iter().find(|t| t.label == label).expect("listed").id;
+    crate::fileops::copyqueue::cancel(id);
     for format in [Format::Zip, Format::SevenZ] {
         let out = dir.join(format!("gone{}", format.ext()));
         assert_eq!(pack(&plan, &s(&out), format).expect_err("cancelled"), CANCELLED);
@@ -1117,10 +1117,10 @@ fn a_cancelled_extract_leaves_no_file_that_looks_finished() {
         archive_with(&archive, &[("big.bin", &big), ("sub/small.txt", b"small"), ("sub/later.bin", &big)]);
         let dest = t.dir(&format!("dest{ext}"));
         let label = format!("archive test: cancelled extract {ext} {}", std::process::id());
-        let ticket = crate::copyqueue::Ticket::join(label.clone());
+        let ticket = crate::fileops::copyqueue::Ticket::join(label.clone());
         assert!(ticket.wait_turn());
-        let id = crate::copyqueue::shown().into_iter().find(|t| t.label == label).expect("listed").id;
-        crate::copyqueue::cancel(id);
+        let id = crate::fileops::copyqueue::shown().into_iter().find(|t| t.label == label).expect("listed").id;
+        crate::fileops::copyqueue::cancel(id);
         let mut made = Vec::new();
         assert_eq!(extract_all(&s(&archive), &s(&dest), &mut made), Err(CANCELLED.to_string()), "{ext}");
         drop(ticket);
@@ -1769,10 +1769,10 @@ fn a_cancelled_extract_selected_says_what_it_made() {
     archive_with(&archive, &[("sub/big.bin", &big), ("sub/later.bin", &big), ("left.txt", b"left")]);
     let dest = t.dir("dest");
     let label = format!("archive test: cancelled extract selected {}", std::process::id());
-    let ticket = crate::copyqueue::Ticket::join(label.clone());
+    let ticket = crate::fileops::copyqueue::Ticket::join(label.clone());
     assert!(ticket.wait_turn());
-    let id = crate::copyqueue::shown().into_iter().find(|t| t.label == label).expect("listed").id;
-    crate::copyqueue::cancel(id);
+    let id = crate::fileops::copyqueue::shown().into_iter().find(|t| t.label == label).expect("listed").id;
+    crate::fileops::copyqueue::cancel(id);
     let mut made = Vec::new();
     assert_eq!(extract_some(&s(&archive), &["sub".to_string()], &s(&dest), &mut made), Err(CANCELLED.to_string()));
     drop(ticket);
@@ -2378,9 +2378,9 @@ fn zip_cancelled_while_packing_on_all_cores_leaves_nothing() {
     let plan = plan_pack(&[s(&top)], &never).expect("plan").expect("not stopped");
     set_pack_all_cores(true);
     let label = format!("archive test: cancelled on all cores {}", std::process::id());
-    let ticket = crate::copyqueue::Ticket::join(label.clone());
+    let ticket = crate::fileops::copyqueue::Ticket::join(label.clone());
     assert!(ticket.wait_turn());
-    let id = crate::copyqueue::shown().into_iter().find(|t| t.label == label).expect("listed").id;
+    let id = crate::fileops::copyqueue::shown().into_iter().find(|t| t.label == label).expect("listed").id;
     let out = dir.join("Big.zip");
     let parts = |dir: &Path| -> Vec<String> {
         std::fs::read_dir(dir).expect("list").filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".part")).collect()
@@ -2393,7 +2393,7 @@ fn zip_cancelled_while_packing_on_all_cores_leaves_nothing() {
             std::thread::sleep(Duration::from_millis(1));
         }
         let seen = !parts(&watch).is_empty();
-        crate::copyqueue::cancel(id);
+        crate::fileops::copyqueue::cancel(id);
         seen
     });
     let result = pack(&plan, &s(&out), Format::Zip);
@@ -3134,9 +3134,9 @@ fn a_cancel_stops_every_thread_and_leaves_no_half() {
         let archive = t.join(&format!("big.{ext}"));
         archive_with(&archive, &names.iter().map(|n| (n.as_str(), data.as_slice())).collect::<Vec<_>>());
         let label = format!("archive test: cancelled at once {ext} {}", std::process::id());
-        let ticket = crate::copyqueue::Ticket::join(label.clone());
+        let ticket = crate::fileops::copyqueue::Ticket::join(label.clone());
         assert!(ticket.wait_turn());
-        let id = crate::copyqueue::shown().into_iter().find(|t| t.label == label).expect("listed").id;
+        let id = crate::fileops::copyqueue::shown().into_iter().find(|t| t.label == label).expect("listed").id;
         let out = t.dir(&format!("out {ext}"));
         let watch = out.clone();
         // CANCEL once some files are there.
@@ -3145,7 +3145,7 @@ fn a_cancel_stops_every_thread_and_leaves_no_half() {
             while files_in(&watch) < 5 && start.elapsed() < Duration::from_secs(20) {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            crate::copyqueue::cancel(id);
+            crate::fileops::copyqueue::cancel(id);
         });
         let mut made = Vec::new();
         let result = at_a_time(8, || extract_all(&s(&archive), &s(&out), &mut made));

@@ -245,9 +245,9 @@ impl Icons {
                 "Removable Disk" => SIID_DRIVEREMOVE,
                 "RAM Disk" => SIID_DRIVERAM,
                 // (Network, a computer on it and what one shares: extraplaces.rs.)
-                crate::extraplaces::NETWORK_NAME => SIID_MYNETWORK,
-                crate::extraplaces::COMPUTER => SIID_SERVER,
-                crate::extraplaces::SHARE => SIID_SERVERSHARE,
+                crate::sidebar::extraplaces::NETWORK_NAME => SIID_MYNETWORK,
+                crate::sidebar::extraplaces::COMPUTER => SIID_SERVER,
+                crate::sidebar::extraplaces::SHARE => SIID_SERVERSHARE,
                 _ => SIID_DRIVEFIXED,
             };
             let mut info = SHSTOCKICONINFO { cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
@@ -413,7 +413,7 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 /// Windows for theirs again. From any thread.
 pub fn archive_icons_changed() {
     ARCHIVE_CHANGES.fetch_add(1, Ordering::SeqCst);
-    crate::thumbs::repaint(&WINDOW);
+    crate::preview::thumbs::repaint(&WINDOW);
 }
 
 /// How many times that changed (thumbs.rs forgets its zip and 7z pictures when it does).
@@ -502,7 +502,7 @@ impl Loader {
                 // Repaint when the last one is in, and now and then while many are coming.
                 if !more_waiting || last_repaint.is_none_or(|t| t.elapsed() >= REPAINT_EVERY) {
                     last_repaint = Some(Instant::now());
-                    crate::thumbs::repaint(&hwnd);
+                    crate::preview::thumbs::repaint(&hwnd);
                 }
             }
         })

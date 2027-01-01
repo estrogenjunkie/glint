@@ -1079,8 +1079,8 @@ pub struct SavedTab {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub forward: Vec<String>,
     /// Group by ("Group": "date" or "type"; groups.rs).
-    #[serde(skip_serializing_if = "crate::groups::GroupBy::is_none")]
-    pub group: crate::groups::GroupBy,
+    #[serde(skip_serializing_if = "crate::list::groups::GroupBy::is_none")]
+    pub group: crate::list::groups::GroupBy,
 }
 
 impl SavedTab {
@@ -1159,7 +1159,7 @@ impl From<SavedTabForm> for SavedTab {
                     v
                 };
                 let (back, forward) = (keep(back), keep(forward));
-                let group = group.as_deref().map(crate::groups::GroupBy::from_key).unwrap_or_default();
+                let group = group.as_deref().map(crate::list::groups::GroupBy::from_key).unwrap_or_default();
                 SavedTab { path, sort_column, sort_descending, view: view.as_deref().and_then(ViewMode::from_key), pinned, back, forward, group }
             }
         }
@@ -1386,7 +1386,7 @@ pub struct Settings {
     /// by its path in lower case. Folders at one of the views' own sizes aren't in it.
     pub folder_icon_sizes: BTreeMap<String, u16>,
     /// Group by picked in each folder ("date" or "type"; groups.rs), by its path in lower case.
-    pub folder_groups: BTreeMap<String, crate::groups::GroupBy>,
+    pub folder_groups: BTreeMap<String, crate::list::groups::GroupBy>,
     /// How new tabs are sorted when Glint starts without its old tabs: 0 Name, 1 Date modified,
     /// 2 Type, 3 Size. Each saved tab has its own.
     pub sort_column: u32,
@@ -1677,7 +1677,7 @@ impl Settings {
     pub fn home_place(&self) -> String {
         match self.home {
             HomePage::Folder => crate::shell::home(),
-            HomePage::Page => crate::recent::LOCATION.to_string(),
+            HomePage::Page => crate::home::recent::LOCATION.to_string(),
         }
     }
 
@@ -2573,7 +2573,7 @@ mod tests {
         assert_eq!((s.startup, s.home), (Startup::Home, HomePage::Page));
         let (tabs, _) = opening_tabs(&s, None);
         assert_eq!(tabs[0].path, crate::shell::home());
-        assert_ne!(tabs[0].path, crate::recent::LOCATION);
+        assert_ne!(tabs[0].path, crate::home::recent::LOCATION);
     }
 
     #[test]
@@ -3103,8 +3103,8 @@ mod tests {
     fn clearing_the_cache_deletes_the_search_index() {
         let dir = std::env::temp_dir().join(format!("glint-cache-index-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let place = crate::searchindex::Place { root: "C:\\t".into(), volume: 7, file: search_index_file(&dir, 'C') };
-        crate::searchindex::write_now(&place, vec![crate::searchindex::Block { dir: "C:\\t".into(), items: Vec::new() }], true);
+        let place = crate::search::searchindex::Place { root: "C:\\t".into(), volume: 7, file: search_index_file(&dir, 'C') };
+        crate::search::searchindex::write_now(&place, vec![crate::search::searchindex::Block { dir: "C:\\t".into(), items: Vec::new() }], true);
         assert!(place.file.exists() && place.file.parent() == Some(dir.as_path()));
         assert!(cache_files(&dir).iter().any(|(f, _)| *f == place.file), "counted in the cache's size");
         clear_files(&dir);

@@ -25,9 +25,9 @@ use std::collections::HashMap;
 use crate::app::AppState;
 use crate::render::{Renderer, TextStyle};
 use crate::retro;
-use crate::parts::{Shown, P};
+use crate::skin::parts::{Shown, P};
 use crate::theme::{size, CaptionStyle, Color, Era, Paint, TabStyle, Theme};
-use crate::workspaces;
+use crate::app::workspaces;
 use crate::ui::{Command, Component, Ctx, DropTarget, Effect, Hit, Menu, MenuItem, MouseButton, MouseEvent, Point, Rect};
 
 /// The tabs' text size: the standard one and the skin's tab-text-size.
@@ -221,7 +221,7 @@ impl TitleBar {
             (self.rect.y + TAB_TOP, self.rect.h - TAB_TOP, 2.0)
         };
         let gap = if classic { gap } else { parts.get(P::TabGap).unwrap_or(gap) };
-        let left = self.rect.x + crate::logo::width(&app.theme) + 4.0;
+        let left = self.rect.x + crate::skin::logo::width(&app.theme) + 4.0;
         let room = (self.button(2).x - DRAG_ROOM - PLUS - 4.0 - left).max(0.0);
         let mut widths: Vec<f32> = app
             .tabs
@@ -579,7 +579,7 @@ fn xp_tab(r: &mut Renderer, theme: &Theme, bar: Rect, tab: Rect, active: bool, h
         false => theme.tab,
     };
     if hot {
-        crate::pathbar::fill_solid(r, theme, button, radius, &paint);
+        crate::toolbar::pathbar::fill_solid(r, theme, button, radius, &paint);
     } else {
         r.fill_paint(button, radius, &paint);
     }
@@ -621,14 +621,14 @@ fn caption_hover(theme: &Theme, pressed: bool) -> Color {
 
 /// A tab's picture in `at`: the folder's, a drive's, This PC's (the era's own where the skin has one).
 fn tab_icon(r: &mut Renderer, theme: &Theme, app: &AppState, path: &str, at: Rect) {
-    let icon = if let Some(tag) = crate::extraplaces::tag_of(path) {
+    let icon = if let Some(tag) = crate::sidebar::extraplaces::tag_of(path) {
         return crate::tags::picture(r, theme, tag, at);
-    } else if crate::eraicons::draw_place(r, theme.icons, path, at) {
+    } else if crate::retro::eraicons::draw_place(r, theme.icons, path, at) {
         None
-    } else if crate::extraplaces::is_network(path) {
-        Some(app.icons.drive(path, crate::extraplaces::NETWORK_NAME))
-    } else if crate::extraplaces::is_server(path) {
-        Some(app.icons.drive(path, crate::extraplaces::COMPUTER))
+    } else if crate::sidebar::extraplaces::is_network(path) {
+        Some(app.icons.drive(path, crate::sidebar::extraplaces::NETWORK_NAME))
+    } else if crate::sidebar::extraplaces::is_server(path) {
+        Some(app.icons.drive(path, crate::sidebar::extraplaces::COMPUTER))
     } else if path.is_empty() {
         Some(app.icons.for_path("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"))
     } else if path.len() <= 3 {
@@ -678,7 +678,7 @@ impl TitleBar {
             classic_tab(r, theme, shape);
             r.set_fade(keep);
             if dropping {
-                crate::retroctl::dotted(r, shape.inset(3.0, 3.0), theme.text);
+                crate::retro::retroctl::dotted(r, shape.inset(3.0, 3.0), theme.text);
             }
             let pinned = tab.is_some_and(|t| t.pinned);
             let show_close = match theme.parts.tab_close() {
@@ -839,7 +839,7 @@ fn paint_pill(r: &mut Renderer, theme: &Theme, rect: Rect, active: bool, hot: bo
         r.fill_rect(Rect::new(rect.x + radius, rect.y, (rect.w - 2.0 * radius).max(0.0), theme.tab_line_w), theme.tab_line);
     }
     if theme.bevels {
-        crate::pathbar::bevel(r, theme, rect, true, paint.base());
+        crate::toolbar::pathbar::bevel(r, theme, rect, true, paint.base());
     } else {
         r.stroke_round_rect(rect.inset(0.5, 0.5), (radius - 0.5).max(0.0), 1.0, theme.tab_border);
     }
@@ -896,7 +896,7 @@ impl Component for TitleBar {
         }
 
         // The logo: part of the caption (it's no part in `part_at`), so it drags the window too.
-        crate::logo::draw(r, theme, self.rect);
+        crate::skin::logo::draw(r, theme, self.rect);
 
         self.paint_tabs(r, theme, app);
         self.paint_caption_buttons(r, theme, ctx);
@@ -1013,7 +1013,7 @@ impl Component for TitleBar {
         if tag != MENU_TAB {
             return Effect::None;
         }
-        if let Some(effect) = workspaces::pick(item, MENU_TAB, crate::popup::mouse(ctx)) {
+        if let Some(effect) = workspaces::pick(item, MENU_TAB, crate::menu::popup::mouse(ctx)) {
             return effect;
         }
         let Some(i) = self.menu_tab.take().and_then(|id| app.tabs.iter().position(|t| t.id == id)) else { return Effect::None };

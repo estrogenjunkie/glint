@@ -16,9 +16,10 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 
 use super::{wake, AppState, Loaded, Tab};
-use crate::extraplaces::is_tag_page;
-use crate::fileops::{self, check_name, dotted_extension, items_text, same_path, Job, NameCheck, Outcome};
-use crate::folder::{file_name, join, parent, EntryKind};
+use crate::fileops::dragdrop::{self, Dest, Plan, Signal};
+use crate::fileops::{self, is_full_item_path, same_path, DropHow, Job, check_name, dotted_extension, items_text, NameCheck, Outcome};
+use crate::folder::{parent, file_name, join, EntryKind};
+use crate::sidebar::extraplaces::is_tag_page;
 use crate::keymap::{self, Action};
 use crate::tags::Tag;
 use crate::ui::MenuAbout;
@@ -58,10 +59,10 @@ pub(super) struct AfterJob {
     renamed_from: Option<String>,
     /// The job is Ctrl+Z (false) or Ctrl+Y (true) for this step (undo.rs): once it worked, the step
     /// goes on the other list.
-    history: Option<(bool, crate::undo::Step)>,
+    history: Option<(bool, crate::fileops::undo::Step)>,
     /// A delete for good: what it deletes, whose colour tags go once it's done (tags.rs).
     deleted: Vec<String>,
-    /// The undo list's [`crate::undo::History::changes`] when the job started (set by
+    /// The undo list's [`crate::fileops::undo::History::changes`] when the job started (set by
     /// `start_job`): a Ctrl+Z pressed while it ran keeps its redo.
     history_at: u64,
 }
@@ -72,7 +73,7 @@ impl AfterJob {
     }
 
     /// The job starts now (see `history_at`).
-    pub(super) fn starting(self, history: &crate::undo::History) -> AfterJob {
+    pub(super) fn starting(self, history: &crate::fileops::undo::History) -> AfterJob {
         AfterJob { history_at: history.changes(), ..self }
     }
 }
@@ -651,7 +652,7 @@ impl AppState {
         let job = if redo { step.redo_job() } else { step.undo_job() };
         // A rename turned around: tabs inside a renamed folder follow it, and the item stays selected.
         let renamed_from = match &step {
-            crate::undo::Step::Renamed { from, to, .. } => Some(if redo { from.clone() } else { to.clone() }),
+            crate::fileops::undo::Step::Renamed { from, to, .. } => Some(if redo { from.clone() } else { to.clone() }),
             _ => None,
         };
         let kept = step.clone();
@@ -660,7 +661,7 @@ impl AppState {
         let grown = if redo { None } else { step.grown_since_made() };
         let after = AfterJob { renamed_from, history: Some((redo, step)), ..AfterJob::new(self.tab().id) };
         if let Some(name) = grown {
-            let what = if matches!(kept, crate::undo::Step::Made { what: "new folder", .. }) { "Things were put in it since it was made. They go to the Recycle Bin with it." } else { "It was written in since it was made. It goes to the Recycle Bin as it is now." };
+            let what = if matches!(kept, crate::fileops::undo::Step::Made { what: "new folder", .. }) { "Things were put in it since it was made. They go to the Recycle Bin with it." } else { "It was written in since it was made. It goes to the Recycle Bin as it is now." };
             self.ask(format!("Move \u{201c}{name}\u{201d} to the Recycle Bin?"), what.into(), "DELETE", job, after);
             return;
         }
@@ -736,20 +737,20 @@ impl AppState {
         // too, and what was in a folder merged into one already there. Copies get none; what went
         // to the Recycle Bin keeps its tag for when it comes back; what was deleted for good (all
         // of it: nothing was refused) loses it.
-        let mut moves = outcome.undo.as_ref().map(crate::undo::Step::moves).unwrap_or_default();
+        let mut moves = outcome.undo.as_ref().map(crate::fileops::undo::Step::moves).unwrap_or_default();
         // (Folders the step doesn't hold - merged into one there - but not again those it does:
         // Rename all's went through a temporary name on the way.)
         let merged: Vec<(String, String)> = outcome.moved_folders.iter().filter(|(from, _)| !moves.iter().any(|(m, _)| same_path(m, from))).cloned().collect();
         moves.extend(merged);
         self.tags_follow(&moves);
-        if let Some(crate::undo::Step::Recycled { paths }) = &outcome.undo {
+        if let Some(crate::fileops::undo::Step::Recycled { paths }) = &outcome.undo {
             self.tags.recycled(paths);
         }
         // Disk space's pictures of the drives lose what was deleted (and get it back) at once.
         match (&after.history, &outcome.undo) {
-            (None, Some(crate::undo::Step::Recycled { paths })) => self.disks.taken(paths, true),
-            (Some((true, crate::undo::Step::Recycled { paths })), _) if outcome.ok => self.disks.taken(paths, true),
-            (Some((false, crate::undo::Step::Recycled { paths })), _) if outcome.ok => self.disks.came_back(paths),
+            (None, Some(crate::fileops::undo::Step::Recycled { paths })) => self.disks.taken(paths, true),
+            (Some((true, crate::fileops::undo::Step::Recycled { paths })), _) if outcome.ok => self.disks.taken(paths, true),
+            (Some((false, crate::fileops::undo::Step::Recycled { paths })), _) if outcome.ok => self.disks.came_back(paths),
             _ => {}
         }
         if outcome.ok {
@@ -760,7 +761,7 @@ impl AppState {
         }
         // Whether the job may have put something new under a search (anything but a delete): the
         // search then runs again (quietly) to find it.
-        let adds = outcome.created.is_some() || !outcome.moved_folders.is_empty() || outcome.undo.as_ref().is_some_and(|s| !matches!(s, crate::undo::Step::Recycled { .. }));
+        let adds = outcome.created.is_some() || !outcome.moved_folders.is_empty() || outcome.undo.as_ref().is_some_and(|s| !matches!(s, crate::fileops::undo::Step::Recycled { .. }));
         // Ctrl+Z and Ctrl+Y (undo.rs): a new action can be undone; an undo or redo that worked moves
         // its step to the other list. (One that didn't work at all leaves it off both: what's on
         // disk is no longer what the step says.)
@@ -775,7 +776,7 @@ impl AppState {
                 if let Some(step) = outcome.undo.take() {
                     // (Also when part of it didn't go: what did go can still come back. Undo shows
                     // only after a note that ends with what's in the bin.)
-                    if let crate::undo::Step::Recycled { paths } = &step {
+                    if let crate::fileops::undo::Step::Recycled { paths } = &step {
                         binned = Some(format!("{} moved to the Recycle Bin.", items_text(paths)));
                     }
                     self.history.done_since(step, after.history_at);
@@ -786,7 +787,7 @@ impl AppState {
                 outcome.note = Some(match (&step, redo) {
                     (_, true) => format!("Redid {}.", step.describe()),
                     // Undoing a delete brings the items back from the Recycle Bin.
-                    (crate::undo::Step::Recycled { paths }, false) => format!("Restored {}{then}", items_text(paths)),
+                    (crate::fileops::undo::Step::Recycled { paths }, false) => format!("Restored {}{then}", items_text(paths)),
                     (_, false) => format!("Undid {}{then}", step.describe()),
                 });
                 if redo {
@@ -798,7 +799,7 @@ impl AppState {
             // Only part of it could be turned around (an item's place is taken): what was goes on
             // the other list, and what is left stays, to try again once its name is free.
             Some((redo, step)) => {
-                if let Some((done, left)) = crate::undo::split_partial(&step, redo, outcome.undo.as_ref()) {
+                if let Some((done, left)) = crate::fileops::undo::split_partial(&step, redo, outcome.undo.as_ref()) {
                     if redo {
                         self.history.redone(done);
                         self.history.undone(left);
@@ -1000,7 +1001,7 @@ impl AppState {
                 t.rebuild_view();
             }
             if is_tag_page(&t.path) {
-                self.reload(i, crate::watch::Armed::none());
+                self.reload(i, crate::folder::watch::Armed::none());
             }
         }
     }
@@ -1192,6 +1193,109 @@ pub(super) fn select_pending(t: &mut Tab) {
     t.reveal_focus = true;
 }
 
+// ---------------------------------------------------------------- files dropped onto Glint
+
+// Files dropped onto Glint (dragdrop.rs, window/drag.rs): copied, moved or linked into a folder by
+// a file job (Windows' copy engine, as a paste), put in the Recycle Bin (with Glint's question, as
+// Del), or pinned to the sidebar. When the job is done the folder dropped into is read again, with
+// what was made selected in the tab that shows it (`after_file_op`, as after a paste).
+
+impl AppState {
+    /// Carries out a drop the window decided on. Returns true when a file job was started; its end
+    /// fires `signal` (the program the drag came from may be waiting for it). Every other way out
+    /// starts nothing, so nothing is waited for.
+    pub fn drop_files(&mut self, plan: &Plan, action: dragdrop::Action, signal: Option<Signal>) -> bool {
+        match (action, &plan.dest) {
+            (dragdrop::Action::Transfer(how), Dest::Folder(dest)) if crate::archive::split(dest).is_some() => {
+                let Some((archive, into)) = crate::archive::split(dest) else { return false };
+                let files: Vec<String> = plan.files.iter().filter(|p| is_full_item_path(p)).cloned().collect();
+                // Dragged from this same archive (taken out to Glint's temporary folder for the
+                // drag): moved within it, as in a folder.
+                let within = self.drag_from_archive.as_ref().filter(|(a, _, dir)| same_path(a, &archive) && !files.is_empty() && files.iter().all(|f| parent(f).is_some_and(|p| same_path(&p, dir))));
+                let job = match within {
+                    Some((_, items, _)) => Job::ArchiveChange { archive, change: crate::archive::Change::Move { items: items.clone(), into }, recycle: Vec::new() },
+                    None if how == DropHow::Link => {
+                        self.say("Shortcuts can't be made inside a zip, 7z or rar file.");
+                        return false;
+                    }
+                    None => {
+                        if let Some(s) = files.iter().find(|s| fileops::is_same_or_inside(&archive, s)) {
+                            self.say(format!("\u{201c}{}\u{201d} can't be put into itself.", crate::folder::file_name(s)));
+                            return false;
+                        }
+                        let recycle = if how == DropHow::Move { files.clone() } else { Vec::new() };
+                        Job::ArchiveChange { archive, change: crate::archive::Change::Add { sources: files, into }, recycle }
+                    }
+                };
+                self.start_drop_job(job, AfterJob::new(plan.tab_id), signal)
+            }
+            (dragdrop::Action::Transfer(how), Dest::Folder(dest)) => {
+                let job = Job::Drop { sources: plan.files.clone(), dest: dest.clone(), how };
+                self.start_drop_job(job, AfterJob::new(plan.tab_id), signal)
+            }
+            (dragdrop::Action::Recycle { permanent }, _) => {
+                self.drop_in_bin(&plan.files, permanent);
+                false
+            }
+            (dragdrop::Action::Pin, _) => {
+                self.pin_dropped(&plan.files);
+                false
+            }
+            (dragdrop::Action::Transfer(_), _) => false,
+        }
+    }
+
+    /// Like `start_job`, but also tells `signal` when the job is done.
+    fn start_drop_job(&mut self, job: Job, after: AfterJob, signal: Option<Signal>) -> bool {
+        let after = after.starting(&self.history);
+        let (tx, hwnd) = (self.tx.clone(), self.hwnd.clone());
+        let started = fileops::start(job, move |outcome| {
+            let ok = outcome.ok;
+            if tx.send(Loaded::FileOp { after, outcome }).is_ok() {
+                wake(&hwnd);
+            }
+            if let Some(s) = signal {
+                s.fire(ok);
+            }
+        });
+        if !started {
+            self.say("Failed to start this. Try again.");
+        }
+        started
+    }
+
+    /// Items dropped on the Recycle Bin are deleted like Del deletes them: to the Recycle Bin, or
+    /// for good with Shift held, asking first as "Ask before deleting" says.
+    fn drop_in_bin(&mut self, files: &[String], permanent: bool) {
+        // Only real items: never a whole drive (or a bare name another program put in its list).
+        let paths: Vec<String> = files.iter().filter(|p| is_full_item_path(p)).cloned().collect();
+        if paths.is_empty() {
+            return;
+        }
+        self.delete_asking(paths, permanent, AfterJob::new(self.tab().id));
+    }
+
+    /// Folders dropped on the sidebar's "Pinned" group are pinned there (files are left out; a
+    /// folder pinned already stays where it is). At most 64 items are looked at, as when the drag
+    /// was over "Pinned" (window/drag.rs asked the same question then, so the answer is at hand).
+    fn pin_dropped(&mut self, files: &[String]) {
+        let folders: Vec<&String> = files.iter().take(64).filter(|p| is_full_item_path(p) && std::fs::metadata(p).is_ok_and(|m| m.is_dir())).collect();
+        let mut pinned: Vec<&str> = Vec::new();
+        for f in &folders {
+            if self.pin_folder(f) {
+                pinned.push(crate::folder::file_name(f));
+            }
+        }
+        let note = match (pinned.as_slice(), folders.len()) {
+            (_, 0) => "Only folders can be pinned.".to_string(),
+            ([], _) => "Already pinned.".to_string(),
+            ([one], _) => format!("Pinned \u{201c}{one}\u{201d}."),
+            (many, _) => format!("Pinned {} folders.", many.len()),
+        };
+        self.say(note);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::apply_listing;
@@ -1302,7 +1406,7 @@ mod tests {
 
     #[test]
     fn a_moved_folder_can_be_moved_back() {
-        use crate::undo::Step;
+        use crate::fileops::undo::Step;
         let mut a = AppState::for_tests(crate::settings::Settings::default());
         let pair = ("C:\\x\\F".to_string(), "D:\\y\\F".to_string());
         let moved = Step::Moved { pairs: vec![pair.clone()] };
@@ -1316,7 +1420,7 @@ mod tests {
     /// rename, not bring the deleted file back, so it goes.
     #[test]
     fn the_undo_button_goes_once_a_newer_step_is_recorded() {
-        use crate::undo::Step;
+        use crate::fileops::undo::Step;
         let mut a = AppState::for_tests(crate::settings::Settings::default());
         let id = a.tab().id;
         let binned = Step::Recycled { paths: vec!["C:\\x\\a.txt".into()] };
@@ -1333,7 +1437,7 @@ mod tests {
 
     #[test]
     fn tags_go_along_with_moves_and_renames_but_not_with_copies() {
-        use crate::undo::Step;
+        use crate::fileops::undo::Step;
         let mut a = AppState::for_tests(crate::settings::Settings::default());
         a.tags.set(&["C:\\x\\a.txt".to_string(), "C:\\x\\F".to_string(), "C:\\x\\F\\in.txt".to_string()], Some(Tag::Red));
         let id = a.tab().id;
@@ -1431,7 +1535,7 @@ mod tests {
         plan_selection(a.tab_mut(), &after, &done);
         assert_eq!(a.tab().select_after_load.as_deref(), Some("C:\\x\\new.txt"));
         // Network's computers aren't files.
-        a.tabs[0].path = crate::extraplaces::NETWORK.into();
+        a.tabs[0].path = crate::sidebar::extraplaces::NETWORK.into();
         assert!(!a.files_here());
     }
 
@@ -1470,10 +1574,10 @@ mod tests {
     }
 
     /// Renames `from` to `to` in `dir` for real, as an earlier F2 did: the step Ctrl+Z undoes.
-    fn renamed(dir: &str, from: &str, to: &str) -> crate::undo::Step {
+    fn renamed(dir: &str, from: &str, to: &str) -> crate::fileops::undo::Step {
         std::fs::write(join(dir, from), from).unwrap();
         std::fs::rename(join(dir, from), join(dir, to)).unwrap();
-        crate::undo::Step::Renamed { dir: dir.to_string(), from: from.into(), to: to.into() }
+        crate::fileops::undo::Step::Renamed { dir: dir.to_string(), from: from.into(), to: to.into() }
     }
 
     #[test]
@@ -1602,7 +1706,7 @@ mod tests {
         // Del on it (the job itself is stood in for).
         std::fs::remove_file(&c_path).unwrap();
         let id = a.tab().id;
-        let deleted = Outcome { ok: true, changed: vec![s.at("sub")], undo: Some(crate::undo::Step::Recycled { paths: vec![c_path.clone()] }), ..Default::default() };
+        let deleted = Outcome { ok: true, changed: vec![s.at("sub")], undo: Some(crate::fileops::undo::Step::Recycled { paths: vec![c_path.clone()] }), ..Default::default() };
         a.after_file_op(AfterJob::new(id), deleted);
         assert_eq!(a.tab().search.as_ref().unwrap().generation, generation, "not searched again");
         assert_eq!(a.tab().folder.entries.len(), 3, "not cleared");
@@ -1613,7 +1717,7 @@ mod tests {
         // F2 on b report.txt: it's found again under its new name, and nothing jumps meanwhile.
         let renamed = join(&s.at("sub"), "b report 2.txt");
         std::fs::rename(&b_path, &renamed).unwrap();
-        let step = crate::undo::Step::Renamed { dir: s.at("sub"), from: "b report.txt".into(), to: "b report 2.txt".into() };
+        let step = crate::fileops::undo::Step::Renamed { dir: s.at("sub"), from: "b report.txt".into(), to: "b report 2.txt".into() };
         let done = Outcome { ok: true, changed: vec![s.at("sub")], created: Some((s.at("sub"), vec!["b report 2.txt".into()])), undo: Some(step), ..Default::default() };
         a.after_file_op(AfterJob::new(id), done);
         assert_ne!(a.tab().search.as_ref().unwrap().generation, generation, "searched again");
@@ -1629,7 +1733,7 @@ mod tests {
     #[test]
     fn undo_of_a_new_folder_that_isnt_empty_any_more_asks_first() {
         use crate::ui::Command;
-        use crate::undo::Step;
+        use crate::fileops::undo::Step;
         let s = Scratch::new("undo-new");
         let work = s.at("Work");
         std::fs::create_dir_all(&work).unwrap();
@@ -1654,7 +1758,7 @@ mod tests {
     #[test]
     fn a_partly_done_undo_keeps_what_is_left() {
         use crate::ui::Command;
-        use crate::undo::Step;
+        use crate::fileops::undo::Step;
         let s = Scratch::new("undo-part");
         let (src, dst) = (s.at("src"), s.at("dst"));
         std::fs::create_dir_all(&src).unwrap();
@@ -1726,7 +1830,7 @@ mod tests {
         let mut there: Vec<String> = std::fs::read_dir(&dest).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         there.sort();
         assert_eq!(there, ["a (2).txt", "a.txt", "c.txt", "docs", "docs (2)"]);
-        assert_eq!(a.history.next_undo(), Some(&crate::undo::Step::Made { paths: ["a (2).txt", "docs (2)", "c.txt"].iter().map(|n| join(&dest, n)).collect(), what: "extract" }));
+        assert_eq!(a.history.next_undo(), Some(&crate::fileops::undo::Step::Made { paths: ["a (2).txt", "docs (2)", "c.txt"].iter().map(|n| join(&dest, n)).collect(), what: "extract" }));
     }
 
     #[test]

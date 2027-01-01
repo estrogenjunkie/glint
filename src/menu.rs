@@ -20,12 +20,18 @@
 //! where it was, Copy where it was on items; Restore all and Empty Recycle Bin on the empty space.
 //! They carry no Windows items (Windows' menu for a deleted item would act on where it's kept).
 
+pub mod commandbox;
+pub mod lucide;
+pub mod menuicons;
+pub mod popup;
+pub mod shellmenu;
+
 use crate::app::{can_pin, AppState, SortKey};
 use crate::folder::EntryKind;
-use crate::menuicons::MenuIcon;
-use crate::recycle;
+use menuicons::MenuIcon;
+use crate::fileops::recycle;
 use crate::settings::ViewMode;
-use crate::shellmenu::{ShellItem, PICTURE_UNKNOWN};
+use shellmenu::{ShellItem, PICTURE_UNKNOWN};
 use crate::tags::Tag;
 use crate::ui::{Command, Effect, FilesMenu, Menu, MenuAbout, MenuItem, Point, ShellRequest, ShellTarget, MORE_OPTIONS, SHELL_SLOT};
 
@@ -171,7 +177,7 @@ pub fn for_items(app: &AppState, at: Point, how: How) -> Effect {
     if single && !first.is_container() {
         items.push(MenuItem::new(PICK_OPEN_WITH, "Open with\u{2026}"));
     }
-    if single && (t.is_searching() || crate::recent::is_recent(&t.folder.path) || crate::extraplaces::is_tag_page(&t.folder.path)) {
+    if single && (t.is_searching() || crate::home::recent::is_recent(&t.folder.path) || crate::sidebar::extraplaces::is_tag_page(&t.folder.path)) {
         // A search result (or one of Home's or a tag's page's): go to the folder it's in, with it selected.
         items.push(MenuItem::new(PICK_LOCATION, "Open file location"));
     }
@@ -180,7 +186,7 @@ pub fn for_items(app: &AppState, at: Point, how: How) -> Effect {
         let all_in = chosen.iter().all(|&i| app.is_favorite(&t.folder.entries[i].path_in(&t.folder.path)));
         items.push(MenuItem::new(PICK_FAVORITE, if all_in { "Remove from Favourites" } else { "Add to Favourites" }));
         // (Not on Home: its rows come from all over, and change as files are opened.)
-        if !crate::recent::is_recent(&t.folder.path) {
+        if !crate::home::recent::is_recent(&t.folder.path) {
             items.push(tag_menu(app, &chosen));
         }
     }
@@ -197,7 +203,7 @@ pub fn for_items(app: &AppState, at: Point, how: How) -> Effect {
         }
     }
     items.push(MenuItem::new(PICK_COPY_PATH, if single { "Copy path\tCtrl+Shift+C" } else { "Copy paths\tCtrl+Shift+C" }));
-    let home = crate::recent::is_recent(&t.folder.path);
+    let home = crate::home::recent::is_recent(&t.folder.path);
     if files && !inside && !home {
         items.push(MenuItem::separator());
         if single && first.kind == EntryKind::File && crate::archive::is_archive_name(&first.name) {
@@ -355,7 +361,7 @@ pub fn for_background(app: &AppState, at: Point, how: How) -> Effect {
         items.push(MenuItem::new(PICK_COPY_PATH, "Copy folder path\tCtrl+Shift+C"));
     }
     // (A tag's page is Glint's own: File Explorer can't show it, and Windows has no items for it.)
-    let tag_page = crate::extraplaces::is_tag_page(&t.path);
+    let tag_page = crate::sidebar::extraplaces::is_tag_page(&t.path);
     if !tag_page {
         items.push(MenuItem::new(PICK_EXPLORER, "Open in File Explorer"));
     }
@@ -369,8 +375,8 @@ pub fn for_background(app: &AppState, at: Point, how: How) -> Effect {
 /// "Group by ›": None, Date modified and Type, the tab's checked (the SORT menu has it too, with
 /// its own `ids`).
 /// In the Recycle Bin (`bin`) the date is the date deleted, as its column says.
-pub fn group_menu(now: crate::groups::GroupBy, ids: [u32; 3], bin: bool) -> MenuItem {
-    use crate::groups::GroupBy;
+pub fn group_menu(now: crate::list::groups::GroupBy, ids: [u32; 3], bin: bool) -> MenuItem {
+    use crate::list::groups::GroupBy;
     let date = if bin { "Date deleted" } else { "Date modified" };
     let items = [(GroupBy::None, "None"), (GroupBy::Date, date), (GroupBy::Type, "Type")]
         .iter()
@@ -603,9 +609,9 @@ pub fn pick(id: u32, app: &mut AppState) -> Effect {
         PICK_SORT_SIZE => Command::SetSort(SortKey::Size, app.tab().descending),
         PICK_SORT_DIMENSIONS => Command::SetSort(SortKey::Dimensions, app.tab().descending),
         PICK_SORT_LENGTH => Command::SetSort(SortKey::Length, app.tab().descending),
-        PICK_GROUP_NONE => Command::SetGroup(crate::groups::GroupBy::None),
-        PICK_GROUP_DATE => Command::SetGroup(crate::groups::GroupBy::Date),
-        PICK_GROUP_TYPE => Command::SetGroup(crate::groups::GroupBy::Type),
+        PICK_GROUP_NONE => Command::SetGroup(crate::list::groups::GroupBy::None),
+        PICK_GROUP_DATE => Command::SetGroup(crate::list::groups::GroupBy::Date),
+        PICK_GROUP_TYPE => Command::SetGroup(crate::list::groups::GroupBy::Type),
         PICK_ASCENDING => Command::SetSort(app.tab().sort, false),
         PICK_DESCENDING => Command::SetSort(app.tab().sort, true),
         PICK_PIN => match selected_folder(app) {
@@ -825,7 +831,7 @@ mod tests {
         let folder_only = ["Copy folder path", "Open in terminal", "New folder", "New text file", "Paste", "Find duplicates", "Properties"];
         let has = |v: &[String], l: &str| v.iter().any(|x| x.split('\t').next() == Some(l));
         // (Nor have Network, a computer on it and a tag's page.)
-        for home in [crate::recent::LOCATION.to_string(), crate::recent::LOCATION.to_lowercase(), crate::extraplaces::NETWORK.into(), "\\\\nas".into(), "glint:tag:red".into()] {
+        for home in [crate::home::recent::LOCATION.to_string(), crate::home::recent::LOCATION.to_lowercase(), crate::sidebar::extraplaces::NETWORK.into(), "\\\\nas".into(), "glint:tag:red".into()] {
             let v = labels(&home);
             for l in folder_only {
                 assert!(!has(&v, l), "{l} on Home: {v:?}");
@@ -900,8 +906,8 @@ mod tests {
         assert!(matches!(pick(PICK_UNTAG, &mut app), Effect::Command(Command::UntagSelected)));
         // Not in This PC, on Home, in the Recycle Bin, or inside a zip file.
         assert!(tag_menu(&mut app, "", &["a.txt"]).is_none());
-        assert!(tag_menu(&mut app, crate::recent::LOCATION, &["a.txt"]).is_none());
-        assert!(tag_menu(&mut app, crate::recycle::LOCATION, &["a.txt"]).is_none());
+        assert!(tag_menu(&mut app, crate::home::recent::LOCATION, &["a.txt"]).is_none());
+        assert!(tag_menu(&mut app, crate::fileops::recycle::LOCATION, &["a.txt"]).is_none());
         assert!(tag_menu(&mut app, "glint:tag:red", &["a.txt"]).is_some(), "a tag's page holds real files");
         let dir = std::env::temp_dir().join(format!("glint-menu-test-tags-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -963,8 +969,8 @@ mod tests {
             items_of("C:\\x", &["a.zip"], true),
             items_of("C:\\x", &["a.txt", "b.txt"], true),
             items_of("C:\\x", &["a.txt"], false),
-            items_of(crate::recycle::LOCATION, &["a.txt"], true),
-            items_of(crate::recycle::LOCATION, &["a.txt"], false),
+            items_of(crate::fileops::recycle::LOCATION, &["a.txt"], true),
+            items_of(crate::fileops::recycle::LOCATION, &["a.txt"], false),
         ];
         for item in menus.iter().flatten().filter(|i| !i.label.is_empty()) {
             assert!(item.icon.is_some(), "{} has no icon", item.label);

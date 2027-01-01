@@ -59,6 +59,10 @@
 //! Only at start, when the skin in use is one of the person's own, is the folder read on the UI
 //! thread (like settings.json, it's needed for the first frame).
 
+pub mod logo;
+pub mod parts;
+pub mod waves;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -84,7 +88,7 @@ use crate::fileops;
 use crate::log;
 use crate::settings;
 use crate::shell;
-use crate::sortrecipe;
+use crate::sortwin::sortrecipe;
 use crate::theme::{size, ButtonStyle, CaptionStyle, Color, Era, IconSet, Paint, Shape, SidebarStyle, Stop, TabStyle, Theme, WallpaperArea, WallpaperFit, MAX_STOPS};
 
 /// The skin Glint starts with, and its light version.
@@ -438,12 +442,12 @@ pub fn normalize_word(word: &str) -> String {
 
 /// Whether Glint knows setting `key` (as [`normalize_key`] makes it).
 pub fn known_key(key: &str) -> bool {
-    COLOURS.iter().any(|(k, _)| *k == key) || OTHERS.iter().any(|(k, _)| *k == key) || crate::parts::spec(key).is_some()
+    COLOURS.iter().any(|(k, _)| *k == key) || OTHERS.iter().any(|(k, _)| *k == key) || parts::spec(key).is_some()
 }
 
 /// Every setting's name with what it does: the colours, the others, then the parts' (parts.rs).
 pub fn all_settings() -> impl Iterator<Item = (&'static str, &'static str)> {
-    COLOURS.iter().chain(OTHERS.iter()).copied().chain(crate::parts::SPECS.iter().map(|s| (s.key, s.about)))
+    COLOURS.iter().chain(OTHERS.iter()).copied().chain(parts::SPECS.iter().map(|s| (s.key, s.about)))
 }
 
 /// The text of a line without its note (" // ..."), or None for a line that is only a note.
@@ -1046,7 +1050,7 @@ fn parse_in(text: &str, fallback_name: &str, dir: Option<&Path>) -> Parsed {
         menu_selection_text: p("menu-selection-text").base(),
         menu_border: p("menu-border").base(),
         sidebar_text: p("sidebar-text").base(),
-        parts: crate::parts::Parts::default(),
+        parts: parts::Parts::default(),
     };
 
     // The rest: as the skin says, else as the base says.
@@ -1355,7 +1359,7 @@ fn parse_in(text: &str, fallback_name: &str, dir: Option<&Path>) -> Parsed {
     if let Some(own) = theme.logo_own {
         theme.logo_style = own;
     }
-    theme.parts = crate::parts::read(&own, &base, &mut notes);
+    theme.parts = parts::read(&own, &base, &mut notes);
     let (mine, theirs) = value("title-font");
     theme.title_font = font_list(&mine.map(|(v, _)| v).or(theirs).unwrap_or_default());
 

@@ -24,10 +24,10 @@ use std::collections::{HashMap, HashSet};
 
 use super::{wake, AppState, Loaded, Tab};
 use crate::folder::{self, Entry, Folder};
-use crate::recycle;
+use crate::fileops::recycle;
 use crate::settings::ViewMode;
 use crate::shell::{self, ComGuard};
-use crate::watch::{self, Armed, Event, Watcher};
+use crate::folder::watch::{self, Armed, Event, Watcher};
 
 /// At most this many open folders of the tab on screen are watched: the most recently opened.
 const MAX_WATCHED: usize = 16;

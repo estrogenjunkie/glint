@@ -16,7 +16,7 @@
 //! messages come through `settings_message`, under the same BUSY guard, so it can change the app's
 //! settings directly and they are saved like any other change.
 
-use crate::winutil::{hi_word, lo_word};
+use crate::frame::{hi_word, lo_word};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -62,7 +62,7 @@ use windows::Win32::System::DataExchange::{AddClipboardFormatListener, RemoveCli
 use windows::Win32::UI::WindowsAndMessaging::WM_CLIPBOARDUPDATE;
 
 use crate::app::{AppState, WM_APP_LOADED};
-use crate::ask::{Answer, AskBox};
+use crate::kit::ask::{Answer, AskBox};
 use crate::frame;
 use crate::keymap::{Action, Chord, KeyMap};
 use crate::list::{ListView, BAR_REPEAT_TIMER, SLOW_CLICK_TIMER, TIP_TIMER};
@@ -73,12 +73,12 @@ use crate::sidebar::Sidebar;
 use crate::status::StatusBar;
 // Right-click menus with Windows' own items (shellmenu.rs, popup.rs, menu.rs).
 use crate::menu;
-use crate::popup::{self, Pick};
+use crate::menu::popup::{self, Pick};
 use crate::shell::{self, WM_APP_NOTE};
-use crate::shellmenu::{self, Built, WM_APP_SHELL_MENU};
+use crate::menu::shellmenu::{self, Built, WM_APP_SHELL_MENU};
 use crate::ui::{FilesMenu, ShellRequest, ShellTarget, MORE_OPTIONS};
 use windows::Win32::UI::WindowsAndMessaging::WM_CONTEXTMENU;
-use crate::textbox::{self, TextEvent, TextEventKind, WM_APP_TEXT, WM_APP_WANTS_KEY};
+use crate::kit::textbox::{self, TextEvent, TextEventKind, WM_APP_TEXT, WM_APP_WANTS_KEY};
 // How Glint runs (life.rs): background mode, requests from other glint.exe's, Ctrl+N and Ctrl+Q.
 use crate::life::{self, Request, WM_APP_LIFE};
 use windows::Win32::UI::WindowsAndMessaging::{SC_CLOSE, SW_HIDE, WM_CLOSE};
@@ -87,7 +87,7 @@ use crate::titlebar::TitleBar;
 use crate::toolbar::{self, Toolbar};
 use crate::ui::{Command, Component, Ctx, CursorKind, Effect, Hit, Menu, Mods, MouseButton, MouseEvent, Point, Rect};
 // Drag and drop (dragdrop.rs, and the window's side in window/drag.rs).
-use crate::dragdrop::{self, WM_APP_DRAG, WM_APP_DROP_DONE};
+use crate::fileops::dragdrop::{self, WM_APP_DRAG, WM_APP_DROP_DONE};
 use crate::ui::DragOut;
 
 mod drag;
@@ -98,11 +98,11 @@ use crate::skin::WM_APP_SKINS;
 use crate::skinwin::{self, SkinWindow};
 // Updates (update.rs) and their prompt (updatewin.rs).
 use crate::update::{self, Release, WM_APP_UPDATE};
-use crate::updatewin;
+use crate::update::updatewin;
 // The details panel (Alt+P) and the Space preview, on the right of the list (rightpane.rs), and the
 // thumbnails they show (thumbs.rs).
 use crate::rightpane::Side;
-use crate::thumbs;
+use crate::preview::thumbs;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SPACE;
 
 /// Asks the window to close itself once the first folder is on screen (for start-up timing runs).
@@ -254,11 +254,11 @@ pub struct Window {
     /// Shows `app.question` ("Delete permanently?"); while one is open it gets all input.
     ask: AskBox,
     /// Shows `app.form` (a set's name, how to rename many); while one is open it gets the mouse.
-    form: crate::form::FormBox,
-    /// The copy queue's list, bottom right (queuebox.rs).
-    queue: crate::queuebox::QueueBox,
+    form: crate::kit::form::FormBox,
+    /// The copy queue's list, bottom right (copyqueue.rs).
+    queue: crate::fileops::copyqueue::QueueBox,
     /// The command box (Ctrl+U, commandbox.rs); while it's open it gets the mouse and the keys.
-    palette: crate::commandbox::CommandBox,
+    palette: crate::menu::commandbox::CommandBox,
     dpi: u32,
     /// Client size in DIPs.
     size: (f32, f32),
@@ -516,7 +516,7 @@ pub fn create(app: AppState, options: Options) -> Result<HWND> {
         frame::cloak(hwnd, true);
         // Maximised last time: made at its normal place first (so un-maximising goes back there),
         // then maximised on that screen.
-        let _ = ShowWindow(hwnd, crate::testhide::show(if maximized { SW_MAXIMIZE } else { SW_SHOW }));
+        let _ = ShowWindow(hwnd, crate::frame::testhide::show(if maximized { SW_MAXIMIZE } else { SW_SHOW }));
         let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | windows::Win32::Graphics::Gdi::RDW_UPDATENOW);
         frame::cloak(hwnd, false);
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Window;
@@ -659,7 +659,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     // While a menu with Windows' items is open, the messages those items need go to their maker
     // (popup.rs). They come from inside the menu's own loop, so no state is touched here.
     // The skin's own menus (skinmenu.rs) first: those items are Glint's.
-    if let Some(r) = crate::skinmenu::handle(hwnd, msg, wparam, lparam) {
+    if let Some(r) = crate::retro::skinmenu::handle(hwnd, msg, wparam, lparam) {
         return r;
     }
     if let Some(r) = popup::forward(msg, wparam, lparam) {
@@ -782,7 +782,7 @@ fn run_deferred(hwnd: HWND, ptr: *mut Window) {
                     let scale = unsafe { (*ptr).scale() };
                     let picked = if part == Part::Toolbar && toolbar::drawn_menu(menu.tag) {
                         // SAFETY: as above, a short borrow to read the skin.
-                        let look = unsafe { crate::droplist::DropLook::of(&(*ptr).app.theme) };
+                        let look = unsafe { crate::kit::droplist::DropLook::of(&(*ptr).app.theme) };
                         drawn_menu(hwnd, &menu, scale, look)
                     } else {
                         show_menu(hwnd, &menu, scale)
@@ -800,7 +800,7 @@ fn run_deferred(hwnd: HWND, ptr: *mut Window) {
                 Deferred::FilesMenu(part, menu, built) => run_files_menu(hwnd, ptr, part, menu, built),
                 // SAFETY: window operations on our own window, no borrow held.
                 Deferred::Show(cmd) => unsafe {
-                    let _ = ShowWindow(hwnd, crate::testhide::show(cmd));
+                    let _ = ShowWindow(hwnd, crate::frame::testhide::show(cmd));
                 },
                 Deferred::Place(r) => unsafe {
                     let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -893,10 +893,10 @@ fn bring_to_front(hwnd: HWND, ptr: *mut Window) {
                 maximize = onto_a_screen(hwnd);
             }
             frame::cloak(hwnd, true);
-            let _ = ShowWindow(hwnd, crate::testhide::show(if maximize { SW_MAXIMIZE } else { SW_SHOW }));
+            let _ = ShowWindow(hwnd, crate::frame::testhide::show(if maximize { SW_MAXIMIZE } else { SW_SHOW }));
             // Minimised before it was closed (from the taskbar, say): it comes back restored.
             if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, crate::testhide::show(SW_RESTORE));
+                let _ = ShowWindow(hwnd, crate::frame::testhide::show(SW_RESTORE));
             }
             if still_alive(hwnd, ptr) {
                 let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | windows::Win32::Graphics::Gdi::RDW_UPDATENOW);
@@ -907,9 +907,9 @@ fn bring_to_front(hwnd: HWND, ptr: *mut Window) {
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
         } else if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, crate::testhide::show(SW_RESTORE));
+            let _ = ShowWindow(hwnd, crate::frame::testhide::show(SW_RESTORE));
         }
-        let front = crate::testhide::front(hwnd).as_bool();
+        let front = crate::frame::testhide::front(hwnd).as_bool();
         log::line(&format!("brought to the front (visible: {}, in front: {front})", IsWindowVisible(hwnd).as_bool()));
     }
 }
@@ -920,9 +920,9 @@ pub fn to_front_after_update(hwnd: HWND) {
     // SAFETY: window calls on our own, live window.
     unsafe {
         if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, crate::testhide::show(SW_RESTORE));
+            let _ = ShowWindow(hwnd, crate::frame::testhide::show(SW_RESTORE));
         }
-        let front = crate::testhide::front(hwnd).as_bool();
+        let front = crate::frame::testhide::front(hwnd).as_bool();
         log::line(&format!("after the update: brought to the front (in front: {front})"));
     }
 }
@@ -1136,14 +1136,14 @@ pub fn settings_message(owner: HWND, hwnd: HWND, msg: u32, wparam: WPARAM, lpara
 
 /// Shows a button's menu drawn by Glint (droplist.rs), hanging from `menu.at`, and returns the
 /// picked item's id (0 = none).
-fn drawn_menu(hwnd: HWND, menu: &Menu, scale: f32, look: crate::droplist::DropLook) -> u32 {
+fn drawn_menu(hwnd: HWND, menu: &Menu, scale: f32, look: crate::kit::droplist::DropLook) -> u32 {
     let mut pt = POINT { x: (menu.at.x * scale).round() as i32, y: (menu.at.y * scale).round() as i32 };
     // SAFETY: converts in place for our own window.
     unsafe {
         let _ = ClientToScreen(hwnd, &mut pt);
     }
     let under = RECT { left: pt.x, top: pt.y, right: pt.x, bottom: pt.y };
-    crate::droplist::show(hwnd, &crate::droplist::DropList { items: menu.items.clone(), under, look, menu: true, right: menu.right_aligned, keyboard: false })
+    crate::kit::droplist::show(hwnd, &crate::kit::droplist::DropList { items: menu.items.clone(), under, look, menu: true, right: menu.right_aligned, keyboard: false })
 }
 
 /// Shows a native popup menu (popup.rs: with its items' dots and pictures, and its bold item) and
@@ -1516,7 +1516,7 @@ impl Window {
         // SAFETY: focus and capture queries, and a focus change, on our own windows.
         unsafe {
             if show && GetFocus() == self.hwnd && windows::Win32::UI::Input::KeyboardAndMouse::GetCapture().is_invalid() {
-                crate::testhide::focus(s.hwnd());
+                crate::frame::testhide::focus(s.hwnd());
             }
         }
     }
@@ -1587,7 +1587,7 @@ impl Window {
             // SAFETY: focus query and change on our own window.
             unsafe {
                 if GetFocus() != self.hwnd {
-                    crate::testhide::focus(self.hwnd);
+                    crate::frame::testhide::focus(self.hwnd);
                 }
             }
         }
@@ -1614,8 +1614,8 @@ impl Window {
     }
 
     /// What the command box said: close it, or close it and do what was picked.
-    fn palette_chose(&mut self, c: crate::commandbox::Choice) {
-        use crate::commandbox::{Action, Choice};
+    fn palette_chose(&mut self, c: crate::menu::commandbox::Choice) {
+        use crate::menu::commandbox::{Action, Choice};
         let action = match c {
             Choice::Nothing => return,
             Choice::Redraw => return self.invalidate(),
@@ -1639,7 +1639,7 @@ impl Window {
             }
             Action::SelectAll => self.app.tab_mut().select_all(),
             Action::SelectPattern(pattern) => {
-                if crate::commandbox::select_matching(self.app.tab_mut(), &pattern) == 0 {
+                if crate::menu::commandbox::select_matching(self.app.tab_mut(), &pattern) == 0 {
                     self.app.say(format!("Nothing here matches {pattern}."));
                 }
             }
@@ -1904,9 +1904,9 @@ impl Window {
     fn close_asked(&mut self, by_person: bool) {
         if by_person && self.main && !self.quitting && self.app.settings.stay_running && !self.bench {
             self.go_to_background();
-        } else if by_person && !self.bench && crate::copyqueue::hold_close() {
+        } else if by_person && !self.bench && crate::fileops::copyqueue::hold_close() {
             // Queued copies have no progress window of their own: closing would hide them.
-            self.app.say(crate::copyqueue::CLOSE_HELD);
+            self.app.say(crate::fileops::copyqueue::CLOSE_HELD);
             self.invalidate();
         } else if by_person && !self.bench && shellmenu::hold_close() {
             // A copy Windows runs for its own menu (Send to) would stop partway with the process.
@@ -2437,11 +2437,11 @@ impl Window {
             if app.theme.waves.mode != crate::theme::WaveMode::None {
                 // SAFETY: a plain query on our own window.
                 let up = unsafe { !IsIconic(*hwnd).as_bool() };
-                let moving = up && crate::waves::moving(&app.theme.waves, crate::wallgif::in_front());
-                let drift = crate::waves::advance(ctx.now, moving);
-                crate::waves::paint(renderer, &app.theme.waves, Rect::new(0.0, 0.0, client.0, client.1), drift);
+                let moving = up && crate::skin::waves::moving(&app.theme.waves, crate::preview::wallgif::in_front());
+                let drift = crate::skin::waves::advance(ctx.now, moving);
+                crate::skin::waves::paint(renderer, &app.theme.waves, Rect::new(0.0, 0.0, client.0, client.1), drift);
             } else {
-                crate::waves::forget(renderer);
+                crate::skin::waves::forget(renderer);
             }
             marks.mark("clear");
             // (An older-Windows skin over a wallpaper behind the window: its bars see-through.)
@@ -2601,12 +2601,12 @@ impl Window {
         // SAFETY: a query and a timer on our own window; setting the timer again just moves it.
         unsafe {
             let up = !IsIconic(self.hwnd).as_bool();
-            if let Some(ms) = crate::wallgif::wake_in().filter(|_| up) {
+            if let Some(ms) = crate::preview::wallgif::wake_in().filter(|_| up) {
                 SetTimer(Some(self.hwnd), WALL_TIMER, ms, None);
             }
             // (Moving waves too: their next frame.)
-            if up && crate::waves::moving(&self.app.theme.waves, crate::wallgif::in_front()) {
-                crate::waves::ask_next_frame(self.hwnd);
+            if up && crate::skin::waves::moving(&self.app.theme.waves, crate::preview::wallgif::in_front()) {
+                crate::skin::waves::ask_next_frame(self.hwnd);
             }
         }
         // Just after midnight the date groups move on (setting the timer again just moves it). A
@@ -2873,7 +2873,7 @@ impl Window {
         // SAFETY: focus queries/changes on our own windows.
         unsafe {
             if GetFocus() != self.hwnd {
-                crate::testhide::focus(self.hwnd);
+                crate::frame::testhide::focus(self.hwnd);
             }
             SetCapture(self.hwnd);
         }
@@ -3019,7 +3019,7 @@ impl Window {
             if m.alt && !closes {
                 return false;
             }
-            let c = if closes { crate::commandbox::Choice::Close } else { self.palette.key(vk, m) };
+            let c = if closes { crate::menu::commandbox::Choice::Close } else { self.palette.key(vk, m) };
             self.palette_chose(c);
             return true;
         }
@@ -3352,7 +3352,7 @@ impl Window {
                     // ...and give it back on the way in, instead of Windows' default (the window).
                     if let Some(f) = self.focus_on_return.take() {
                         if IsWindow(Some(f)).as_bool() && IsWindowVisible(f).as_bool() {
-                            crate::testhide::focus(f);
+                            crate::frame::testhide::focus(f);
                             return Some(LRESULT(0));
                         }
                     }
@@ -3421,7 +3421,7 @@ impl Window {
             // Glint came to the front or went behind another app: an animated GIF wallpaper plays
             // or pauses.
             WM_ACTIVATEAPP => {
-                crate::wallgif::set_playing(wparam.0 != 0);
+                crate::preview::wallgif::set_playing(wparam.0 != 0);
                 self.invalidate();
                 None
             }
@@ -3514,7 +3514,7 @@ impl Window {
             }
             WM_APP_LOADED => {
                 // The copy queue's list follows its copies (copyqueue.rs wakes the window).
-                if self.queue.shown || crate::copyqueue::busy() {
+                if self.queue.shown || crate::fileops::copyqueue::busy() {
                     self.invalidate();
                 }
                 if self.app.receive() {

@@ -35,6 +35,10 @@
 //! The drive list itself (names, sizes) comes from `app.drives`, which app.rs reads in the
 //! background at start, on refresh (F5) and when a drive comes or goes (WM_DEVICECHANGE).
 
+pub mod eject;
+pub mod extraplaces;
+pub mod sideicons;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -43,23 +47,22 @@ use std::sync::Arc;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer, SystemParametersInfoW, SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
 
+use crate::app::workspaces;
 use crate::app::{can_pin, AppState};
 use crate::folder::Drive;
 use crate::icons::{self, IconId, Icons, LoadedIcon};
-use crate::parts::{DriveBars, EjectButton, Headings, P};
-use crate::recent;
+use crate::skin::parts::{DriveBars, EjectButton, Headings, P};
+use crate::home::recent;
 use crate::settings::{HomePage, SIDEBAR_WIDTHS};
-use crate::recycle;
+use crate::fileops::recycle;
 use crate::list::{paint_scrollbar, ThumbState};
 use crate::render::{Renderer, TextStyle};
 use crate::shell::{self, ComGuard, KnownFolder};
-use crate::textbox::{TextBox, TextEvent, TextEventKind};
-use crate::eraicons::{self, Role};
-use crate::extraplaces;
-use crate::sideicons::{self, Glyph};
+use crate::kit::textbox::{TextBox, TextEvent, TextEventKind};
+use crate::retro::eraicons::{self, Role};
+use sideicons::Glyph;
 use crate::tags::{self, Tag};
 use crate::theme::{size, Color, IconSet, SidebarStyle, Theme};
-use crate::workspaces;
 use crate::ui::{Anim, Command, Component, Ctx, DropTarget, Effect, Menu, MenuItem, MouseButton, MouseEvent, Point, Rect};
 
 /// A heading's height: the same as the file list's column titles, so "Quick access" and "Name"
@@ -294,7 +297,7 @@ pub struct Sidebar {
     /// How long the scroll bar's arrow buttons are (an older Windows; 0 otherwise), and the one
     /// held down.
     arrows: f32,
-    repeat: crate::retroctl::Repeat,
+    repeat: crate::retro::retroctl::Repeat,
     /// How tall a line is, from the skin (`sidebar-row-height`).
     row_h: f32,
     /// The skin's sidebar settings (parts.rs): the icons' size, the space before them, the
@@ -370,7 +373,7 @@ impl Sidebar {
             bar_w: size::SCROLLBAR_W,
             bar_margin: size::SCROLLBAR_MARGIN,
             arrows: 0.0,
-            repeat: crate::retroctl::Repeat::default(),
+            repeat: crate::retro::retroctl::Repeat::default(),
             row_h: size::ROW_H,
             icon: size::ICON,
             indent: PAD_LEFT,
@@ -419,7 +422,7 @@ impl Sidebar {
         self.panels = app.theme.sidebar_style == SidebarStyle::Panels;
         self.bar_w = app.theme.scrollbar_w;
         self.bar_margin = app.theme.scrollbar_margin();
-        self.arrows = crate::retroctl::arrows(&app.theme);
+        self.arrows = crate::retro::retroctl::arrows(&app.theme);
         self.row_h = app.theme.sidebar_row_h;
         let parts = &app.theme.parts;
         self.icon = parts.num(P::SidebarIcon);
@@ -697,9 +700,9 @@ impl Sidebar {
 
     /// The mouse went down on an older Windows' scroll bar arrow or track: the first step now, the
     /// next ones on BAR_REPEAT_TIMER while the button is held.
-    fn press_bar(&mut self, hold: crate::retroctl::Hold, now: f64) -> Effect {
+    fn press_bar(&mut self, hold: crate::retro::retroctl::Hold, now: f64) -> Effect {
         let wait = self.repeat.press(hold, now);
-        crate::retroctl::repeat_timer(self.hwnd, BAR_REPEAT_TIMER, Some(wait));
+        crate::retro::retroctl::repeat_timer(self.hwnd, BAR_REPEAT_TIMER, Some(wait));
         match self.bar_step(hold, now) {
             Effect::None => Effect::Redraw,
             e => e,
@@ -708,8 +711,8 @@ impl Sidebar {
 
     /// One step of a held scroll bar arrow (a line) or track (a page, while the thumb hasn't
     /// reached the mouse).
-    fn bar_step(&mut self, hold: crate::retroctl::Hold, now: f64) -> Effect {
-        use crate::retroctl::Hold;
+    fn bar_step(&mut self, hold: crate::retro::retroctl::Hold, now: f64) -> Effect {
+        use crate::retro::retroctl::Hold;
         let from = self.scroll_target();
         let line = self.line_h();
         let amount = match hold {
@@ -720,7 +723,7 @@ impl Sidebar {
                     let h = (track.h * self.view().h / self.content_h).clamp(24.0_f32.min(track.h), track.h);
                     Rect::new(track.x, track.y + (track.h - h) * (from / max).clamp(0.0, 1.0), track.w, h)
                 });
-                if !self.mouse.zip(thumb).is_some_and(|(p, t)| crate::retroctl::page_on(self.lane(), t, way, p)) {
+                if !self.mouse.zip(thumb).is_some_and(|(p, t)| crate::retro::retroctl::page_on(self.lane(), t, way, p)) {
                     return Effect::None;
                 }
                 (self.view().h - line).max(line)
@@ -733,9 +736,9 @@ impl Sidebar {
     /// BAR_REPEAT_TIMER fired: the held scroll bar arrow or track takes its next step; the timer
     /// stops at the end.
     pub fn repeat_due(&mut self, ctx: &Ctx) -> Effect {
-        let room = crate::retroctl::Room::of(self.scroll_target(), self.max_scroll()).toward(self.repeat.hold.way());
+        let room = crate::retro::retroctl::Room::of(self.scroll_target(), self.max_scroll()).toward(self.repeat.hold.way());
         let (hold, steps, next) = self.repeat.fire(room, ctx.now);
-        crate::retroctl::repeat_timer(self.hwnd, BAR_REPEAT_TIMER, next);
+        crate::retro::retroctl::repeat_timer(self.hwnd, BAR_REPEAT_TIMER, next);
         let mut effect = Effect::Redraw;
         for _ in 0..steps {
             if let e @ Effect::Animate = self.bar_step(hold, ctx.now) {
@@ -937,11 +940,11 @@ impl Sidebar {
         match state {
             _ if links => {}
             // 7's navigation pane: the list's round box with its blue edge.
-            RowState::Selected if seven => crate::pathbar::fill_row(r, theme, row, &theme.sidebar_selection, false),
-            RowState::Hover if seven => crate::pathbar::fill_row(r, theme, row, &theme.hover_paint, true),
+            RowState::Selected if seven => crate::toolbar::pathbar::fill_row(r, theme, row, &theme.sidebar_selection, false),
+            RowState::Hover if seven => crate::toolbar::pathbar::fill_row(r, theme, row, &theme.hover_paint, true),
             RowState::Selected if label_only => {}
-            RowState::Selected => crate::pathbar::paint_row(r, theme, row, true, &theme.sidebar_selection, theme.sidebar_select_edge, theme.sidebar_select_edge_w, radius),
-            RowState::Hover => crate::pathbar::paint_row(r, theme, row, false, &theme.hover_paint, theme.sidebar_select_edge, theme.sidebar_select_edge_w, radius.max(0.01)),
+            RowState::Selected => crate::toolbar::pathbar::paint_row(r, theme, row, true, &theme.sidebar_selection, theme.sidebar_select_edge, theme.sidebar_select_edge_w, radius),
+            RowState::Hover => crate::toolbar::pathbar::paint_row(r, theme, row, false, &theme.hover_paint, theme.sidebar_select_edge, theme.sidebar_select_edge_w, radius.max(0.01)),
             RowState::Normal => {}
         }
         let (top_h, bar_h, bar_bottom) = match item {
@@ -1066,7 +1069,7 @@ impl Sidebar {
                     } else {
                         self.readable(theme.muted, false, theme)
                     };
-                    crate::lucide::draw_at(r, crate::lucide::EJECT, Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0), EJECT_ICON, ink);
+                    crate::menu::lucide::draw_at(r, crate::menu::lucide::EJECT, Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0), EJECT_ICON, ink);
                 }
                 match self.bar_of(drive) {
                     Some(used) if theme.era.classic() && !self.panels => {
@@ -1443,7 +1446,7 @@ impl Component for Sidebar {
         // (A gradient runs down the whole sidebar, as on the bars.)
         r.fill_paint_down(self.rect, 0.0, &theme.through(&theme.sidebar_paint), self.rect.y, self.rect.bottom());
         if theme.bevels {
-            crate::pathbar::bevel(r, theme, self.rect, false, theme.window);
+            crate::toolbar::pathbar::bevel(r, theme, self.rect, false, theme.window);
         }
         // The bottom block's line (and panel); what scrolls stays above it.
         let view = self.view();
@@ -1502,7 +1505,7 @@ impl Component for Sidebar {
                     continue;
                 }
                 if hovered || dropping {
-                    crate::pathbar::fill_solid(r, theme, row, 0.0, &theme.hover_paint);
+                    crate::toolbar::pathbar::fill_solid(r, theme, row, 0.0, &theme.hover_paint);
                 }
                 if dropping {
                     r.stroke_rect(row, 1.0, theme.accent);
@@ -1520,7 +1523,7 @@ impl Component for Sidebar {
             match placed.item {
                 Item::QuickHint | Item::PinHint => {
                     if self.is_drop_target(placed.item, app) {
-                        crate::pathbar::fill_solid(r, theme, row, 0.0, &theme.hover_paint);
+                        crate::toolbar::pathbar::fill_solid(r, theme, row, 0.0, &theme.hover_paint);
                         r.stroke_rect(row, 1.0, theme.accent);
                     }
                     // Where the icons start (a hint has none), so it fits the narrow sidebar.
@@ -1579,14 +1582,14 @@ impl Component for Sidebar {
         if let Some(thumb) = self.thumb().filter(|_| crate::list::bar_in_use(self.bars_while_used, self.mouse.is_some(), self.drag.is_some())) {
             let state = if self.drag.is_some() {
                 ThumbState::Dragged
-            } else if self.repeat.hold != crate::retroctl::Hold::None {
+            } else if self.repeat.hold != crate::retro::retroctl::Hold::None {
                 ThumbState::Held(self.repeat.hold)
             } else if self.over_track {
                 ThumbState::Hover
             } else {
                 ThumbState::Rest
             };
-            let room = crate::retroctl::Room::of(self.scroll, self.max_scroll());
+            let room = crate::retro::retroctl::Room::of(self.scroll, self.max_scroll());
             paint_scrollbar(r, theme, self.lane(), thumb, state, room);
         }
     }
@@ -1662,8 +1665,8 @@ impl Component for Sidebar {
         self.rebuild(app);
         // An older Windows' scroll bar arrow buttons: a line up or down.
         if self.track().is_some() && e.button == MouseButton::Left {
-            if let Some(held) = crate::retroctl::arrow_at(self.lane(), self.arrows, e.pos) {
-                return self.press_bar(crate::retroctl::Hold::Arrow(held), ctx.now);
+            if let Some(held) = crate::retro::retroctl::arrow_at(self.lane(), self.arrows, e.pos) {
+                return self.press_bar(crate::retro::retroctl::Hold::Arrow(held), ctx.now);
             }
         }
         // The scrollbar: grab the thumb, or page towards the click.
@@ -1679,8 +1682,8 @@ impl Component for Sidebar {
             }
             // An older Windows' track pages on while held, until the thumb reaches the mouse.
             if self.arrows > 0.0 {
-                let way = if e.pos.y < thumb.y { crate::retroctl::Held::Start } else { crate::retroctl::Held::End };
-                return self.press_bar(crate::retroctl::Hold::Page(way), ctx.now);
+                let way = if e.pos.y < thumb.y { crate::retro::retroctl::Held::Start } else { crate::retro::retroctl::Held::End };
+                return self.press_bar(crate::retro::retroctl::Hold::Page(way), ctx.now);
             }
             let from = if self.anim.running() { self.anim.target() } else { self.scroll };
             let page = (self.view().h - self.row_h).max(self.row_h);
@@ -1772,7 +1775,7 @@ impl Component for Sidebar {
             return Effect::Redraw;
         }
         if self.repeat.release() {
-            crate::retroctl::repeat_timer(self.hwnd, BAR_REPEAT_TIMER, None);
+            crate::retro::retroctl::repeat_timer(self.hwnd, BAR_REPEAT_TIMER, None);
             return Effect::Redraw;
         }
         if self.drag.take().is_some() {
@@ -1801,7 +1804,7 @@ impl Component for Sidebar {
         if tag != MENU_PLACE {
             return Effect::None;
         }
-        if let Some(effect) = workspaces::pick(item, MENU_PLACE, crate::popup::mouse(ctx)) {
+        if let Some(effect) = workspaces::pick(item, MENU_PLACE, crate::menu::popup::mouse(ctx)) {
             return effect;
         }
         if matches!(item, PICK_HIDE_WORKSPACES | PICK_SHOW_WORKSPACES) {
@@ -1863,7 +1866,7 @@ impl Component for Sidebar {
             PICK_DISK_SPACE => Effect::Command(Command::DiskSpace(Some(path))),
             PICK_PROPERTIES => {
                 // Windows' Properties window for the folder, drive or Recycle Bin (shellmenu.rs).
-                if !crate::shellmenu::properties(ctx.hwnd, vec![path]) {
+                if !crate::menu::shellmenu::properties(ctx.hwnd, vec![path]) {
                     app.say("Failed to show the properties. Try again.");
                 }
                 Effect::Redraw
@@ -1939,7 +1942,7 @@ fn paint_panel_header(r: &mut Renderer, theme: &Theme, row: Rect, title: &str, l
     r.pop_clip();
     if theme.era == crate::theme::Era::Xp {
         // And its round button with the two arrows at the right end.
-        crate::retrolist::fold(r, theme, Point::new(row.right() - 15.0, row.y + row.h / 2.0), open, lit);
+        crate::retro::retrolist::fold(r, theme, Point::new(row.right() - 15.0, row.y + row.h / 2.0), open, lit);
     }
     r.fill_rect(Rect::new(row.x + radius * 0.7, row.y + 1.0, (row.w - 1.4 * radius).max(0.0), 1.0), theme.highlight);
     if dropping {
@@ -2123,7 +2126,7 @@ impl IconLoader {
                 if tx.send((path, icon)).is_err() {
                     return;
                 }
-                crate::thumbs::repaint(&hwnd);
+                crate::preview::thumbs::repaint(&hwnd);
             }
         });
         if started.is_err() {
@@ -2214,7 +2217,7 @@ mod tests {
         assert_eq!(s.eject_button, EjectButton::Always);
         for (word, want) in [("hover", EjectButton::Hover), ("never", EjectButton::Never), ("always", EjectButton::Always)] {
             let own = [("eject-button".to_string(), (word.to_string(), 1))].into_iter().collect();
-            app.theme.parts = crate::parts::read(&own, &Default::default(), &mut Vec::new());
+            app.theme.parts = crate::skin::parts::read(&own, &Default::default(), &mut Vec::new());
             s.rebuild(&app);
             assert_eq!(s.eject_button, want);
         }
@@ -2310,7 +2313,7 @@ mod tests {
         let (mut s, mut app, _) = sidebar(900.0);
         app.toggle_heading("pinned");
         let own = [("sidebar-headings".to_string(), ("hidden".to_string(), 1))].into();
-        app.theme.parts = crate::parts::read(&own, &HashMap::new(), &mut Vec::new());
+        app.theme.parts = crate::skin::parts::read(&own, &HashMap::new(), &mut Vec::new());
         s.rebuild(&app);
         assert!(lines(&s).contains(&Item::Pin(0)));
     }

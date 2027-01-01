@@ -31,6 +31,9 @@
 //! The results are ordinary entries whose `target` is their full path (folder.rs), so opening,
 //! copying, deleting and the right-click menus act on the very file found, wherever it is.
 
+pub mod dupes;
+pub mod searchindex;
+
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -43,7 +46,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 
 use crate::folder::{self, Entry, Folder, NameFilter};
-use crate::searchindex::{self, Tap};
+use searchindex::Tap;
 use crate::shell::{self, ComGuard};
 
 /// The most results one search shows.
@@ -100,7 +103,7 @@ pub struct Search {
     /// search ends).
     pub listing: Folder,
     /// A search for duplicate files (dupes.rs), not for names: what it found, once it's done.
-    pub dupes: Option<crate::dupes::Summary>,
+    pub dupes: Option<dupes::Summary>,
     /// Subfolders too (off: words in quotes looked for in the folder on screen only).
     pub deep: bool,
     /// Run again quietly after a file job changed something under it (app.rs `refresh_search`):
@@ -200,7 +203,7 @@ pub struct Batch {
     pub done: bool,
     pub capped: bool,
     /// The duplicate finder's last batch: what it found in all (None when it stopped at LIMIT).
-    pub summary: Option<crate::dupes::Summary>,
+    pub summary: Option<dupes::Summary>,
 }
 
 /// What the duplicate finder's thread hands the thread that sends its batches.
@@ -208,7 +211,7 @@ enum Found {
     /// A set of files with the same content.
     Set(Vec<Entry>),
     /// All looked through: what it found in all.
-    End(crate::dupes::Summary),
+    End(dupes::Summary),
 }
 
 /// What to search for, and how.
@@ -241,7 +244,7 @@ pub fn start(ask: Ask, listing: Folder, mut send: impl FnMut(Batch) -> bool + Se
     let (flag, dir, text) = (cancel.clone(), root.clone(), query.clone());
     let show = (show_hidden, show_system);
     // (The search to keep, once its threads are started.)
-    let search = |listing: Folder, begun: Arc<AtomicBool>, dupes: Option<crate::dupes::Summary>| Search {
+    let search = |listing: Folder, begun: Arc<AtomicBool>, dupes: Option<dupes::Summary>| Search {
         root,
         walked: query.clone(),
         query,
@@ -306,14 +309,14 @@ pub fn start(ask: Ask, listing: Folder, mut send: impl FnMut(Batch) -> bool + Se
         let started = gathering
             && shell::quiet_background("find duplicates", move || {
                 let _com = ComGuard::init();
-                if let Some(summary) = crate::dupes::find(&dir, show_hidden, show_system, &flag, &mut |group| tx.send(Found::Set(group)).is_ok()) {
+                if let Some(summary) = dupes::find(&dir, show_hidden, show_system, &flag, &mut |group| tx.send(Found::Set(group)).is_ok()) {
                     let _ = tx.send(Found::End(summary));
                 }
             });
         if !started {
             return Err(listing);
         }
-        return Ok(search(listing, begun, Some(crate::dupes::Summary::default())));
+        return Ok(search(listing, begun, Some(dupes::Summary::default())));
     }
     let walking = begun.clone();
     let started = shell::steady_background("search subfolders", move || {
@@ -616,7 +619,7 @@ fn search_folders(work: &Work, filter: &NameFilter, show_hidden: bool, show_syst
                 // Words in quotes: only files that have them inside.
                 if !filter.inside().is_empty()
                     && (attrs & ATTR_DIRECTORY != 0
-                        || attrs & crate::peek::NOT_HERE != 0
+                        || attrs & crate::preview::peek::NOT_HERE != 0
                         || !filter.reads(&lower)
                         || !has_inside(&folder::join(&dir, &name), filter.inside(), filter.reads_any(), cancel))
                 {
@@ -816,7 +819,7 @@ fn quick_drive(path: &str) -> bool {
     let root = format!("{}:\\", letter as char);
     let w = folder::wide(&root);
     // SAFETY: `w` is NUL-terminated and outlives the call.
-    let quick = unsafe { GetDriveTypeW(PCWSTR(w.as_ptr())) } == FIXED && crate::fastcopy::solid_state(&root);
+    let quick = unsafe { GetDriveTypeW(PCWSTR(w.as_ptr())) } == FIXED && crate::fileops::fastcopy::solid_state(&root);
     QUICK.lock().unwrap_or_else(|e| e.into_inner())[at] = Some(quick);
     quick
 }
@@ -1380,7 +1383,7 @@ mod tests {
             let said = format!("{groups:?}");
             let mut got = Vec::new();
             let end = walk(groups, &NameFilter::new("hit"), false, false, true, None, &Arc::default(), &mut |e| {
-                got.extend(e.and_then(|e| e.target));
+                got.extend(e.and_then(|e| e.target().map(str::to_string)));
                 true
             });
             got.sort();

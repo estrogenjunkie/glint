@@ -23,7 +23,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 use super::{still_alive, Deferred, Part, Window, BUSY};
-use crate::dragdrop::{self, Action, Dest, DragMsg, Phase, Plan};
+use crate::fileops::dragdrop::{self, Action, Dest, DragMsg, Phase, Plan};
 use crate::ui::{Command, Component, DragOut, DropTarget, Effect, Point};
 
 /// The timer that scrolls the list while a drag is near its top or bottom edge.
@@ -194,7 +194,7 @@ impl Window {
     /// Where a drop onto `target` really goes. None: nowhere (This PC holds only drives).
     fn dest_of(&self, target: &DropTarget) -> Option<Dest> {
         let folder = |path: &str| {
-            if crate::recycle::is_bin(path) {
+            if crate::fileops::recycle::is_bin(path) {
                 Some(Dest::RecycleBin)
             } else {
                 (!path.is_empty()).then(|| Dest::Folder(path.to_string()))

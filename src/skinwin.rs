@@ -72,19 +72,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::app::AppState;
-use crate::ask::{Answer, AskBox};
+use crate::kit::ask::{Answer, AskBox};
 use crate::frame;
 use crate::kit::{self, size as ksize, Look, Scroller};
 use crate::log;
 use crate::render::{Align, FrameResult, Renderer, TextStyle};
 use crate::shell;
 use crate::skin;
-use crate::textbox::{self, TextBox, TextEvent, TextEventKind, WM_APP_TEXT};
-use crate::thumbs;
+use crate::kit::textbox::{self, TextBox, TextEvent, TextEventKind, WM_APP_TEXT};
+use crate::preview::thumbs;
 use crate::settings::LogoStyle;
 use crate::theme::{size, ButtonStyle, CaptionStyle, Color, Era, IconSet, Paint, Shape, SidebarStyle, Stop, TabStyle, Theme, WallpaperArea, WallpaperFit, WaveMode};
 use crate::ui::{Command, Menu, MenuItem, Point, Rect};
-use crate::winutil::{hi_word, lo_word, place_visible, visible_rect};
+use crate::frame::{hi_word, lo_word, place_visible, visible_rect};
 
 /// The window's title (Alt+Tab, the taskbar's thumbnails).
 pub const TITLE: &str = "Glint skins";
@@ -353,7 +353,7 @@ fn controls_w(m: &Metrics, ctl: Ctl, value_w: f32) -> f32 {
         // (At the top, never a row.)
         Ctl::Search => 0.0,
         Ctl::Dark | Ctl::Grip | Ctl::Edges => m.toggle_w,
-        Ctl::Part(p) if crate::parts::is_flag(p) => m.toggle_w,
+        Ctl::Part(p) if crate::skin::parts::is_flag(p) => m.toggle_w,
         Ctl::Place => 3.0 * GRID_CELL + 2.0 * GRID_GAP + 22.0 + m.pad_max_w,
         Ctl::Thumbs => 0.0,
         _ => value_w,
@@ -374,7 +374,7 @@ fn standard_w(m: &Metrics, ctl: Ctl) -> f32 {
 fn is_drop(ctl: Ctl) -> bool {
     match ctl {
         Ctl::Colour(_) | Ctl::Picture | Ctl::Slide(_) | Ctl::LogoText | Ctl::Search | Ctl::Dark | Ctl::Grip | Ctl::Edges | Ctl::Place | Ctl::Thumbs => false,
-        Ctl::Part(p) => !crate::parts::is_flag(p),
+        Ctl::Part(p) => !crate::skin::parts::is_flag(p),
         _ => true,
     }
 }
@@ -475,7 +475,7 @@ fn first_folded() -> Vec<&'static str> {
 /// screen (top to bottom), each with everything about that part: its sizes, shapes, text and
 /// colours (CARDS has their titles). `hints`: a colour's "follows ..." note, by COLOURS' order.
 fn cards(hints: &[String]) -> Vec<(&'static str, Vec<(Ctl, &'static str, &'static str)>)> {
-    use crate::parts::P;
+    use crate::skin::parts::P;
     let part = |p: P, title: &'static str| (Ctl::Part(p), title, "");
     // A colour by the skin's name for it, with its title in this card.
     let col = |key: &str, title: &'static str| -> (Ctl, &'static str, &'static str) {
@@ -990,7 +990,7 @@ enum Ctl {
     Search,
     /// One of the main window's parts' settings (parts.rs): a drop-down, or a switch for one that
     /// is true or false.
-    Part(crate::parts::P),
+    Part(crate::skin::parts::P),
     /// The skin's font (the fonts installed), the sidebar's row height, the scroll bars' thickness.
     Font,
     SidebarRow,
@@ -1083,8 +1083,8 @@ enum Btn {
 
 /// Which sides of a button under the skin list have another button beside it (two to a row, OPEN
 /// SKINS FOLDER on its own): those sides lean, the others are straight.
-fn beside_of(b: Btn) -> crate::pathbar::Beside {
-    use crate::pathbar::Beside;
+fn beside_of(b: Btn) -> crate::toolbar::pathbar::Beside {
+    use crate::toolbar::pathbar::Beside;
     match b {
         Btn::New | Btn::Rename | Btn::Import => Beside::RIGHT,
         Btn::Duplicate | Btn::Delete | Btn::Export => Beside::LEFT,
@@ -1291,7 +1291,7 @@ pub enum Job {
     Menu(Menu),
     /// A drop-down's list drawn by Glint under the box at this rect (client DIPs): at most a
     /// dozen rows, the rest scrolled to (a long list - the fonts - never fills the screen).
-    Drop(crate::droplist::DropList, crate::ui::Rect),
+    Drop(crate::kit::droplist::DropList, crate::ui::Rect),
     /// Windows' colour picker for COLOURS[at], starting at this COLORREF.
     Colour { at: usize, initial: u32 },
     /// Windows' "Open" dialog for a skin file.
@@ -1712,13 +1712,13 @@ pub fn run_job(hwnd: HWND, scale: f32, job: Job, show_menu: fn(HWND, &Menu, f32)
                 }
                 let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
                 frame::cloak(hwnd, false);
-                let _ = crate::testhide::front(hwnd);
+                let _ = crate::frame::testhide::front(hwnd);
             }
             Job::Activate => {
                 if IsIconic(hwnd).as_bool() {
                     let _ = ShowWindow(hwnd, SW_RESTORE);
                 }
-                let _ = crate::testhide::front(hwnd);
+                let _ = crate::frame::testhide::front(hwnd);
             }
             Job::Menu(menu) => return JobDone::Picked(show_menu(hwnd, &menu, scale)),
             Job::Drop(mut list, at) => {
@@ -1727,7 +1727,7 @@ pub fn run_job(hwnd: HWND, scale: f32, job: Job, show_menu: fn(HWND, &Menu, f32)
                     let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, p);
                 }
                 list.under = RECT { left: corners[0].x, top: corners[0].y, right: corners[1].x, bottom: corners[1].y };
-                return JobDone::Picked(crate::droplist::show(hwnd, &list));
+                return JobDone::Picked(crate::kit::droplist::show(hwnd, &list));
             }
             Job::Colour { at, initial } => return pick_colour(hwnd, initial).map_or(JobDone::Nothing, |c| JobDone::Colour(at, c)),
             Job::Import => return open_file(hwnd).map_or(JobDone::Nothing, JobDone::Import),
@@ -1750,7 +1750,7 @@ pub fn run_job(hwnd: HWND, scale: f32, job: Job, show_menu: fn(HWND, &Menu, f32)
             Job::Close => {
                 // The main window gets the focus back (not whatever Windows would pick).
                 if let Ok(owner) = GetWindow(hwnd, GW_OWNER) {
-                    let _ = crate::testhide::front(owner);
+                    let _ = crate::frame::testhide::front(owner);
                 }
                 let _ = DestroyWindow(hwnd);
             }
@@ -1867,7 +1867,7 @@ fn save_file(owner: HWND, file_name: &str) -> Option<PathBuf> {
 /// which the main window keeps, through its guard (window::skin_message).
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // The skin's own menus (skinmenu.rs).
-    if let Some(r) = crate::skinmenu::handle(hwnd, msg, wparam, lparam) {
+    if let Some(r) = crate::retro::skinmenu::handle(hwnd, msg, wparam, lparam) {
         return r;
     }
     match msg {
@@ -2856,7 +2856,7 @@ impl SkinWindow {
             (Ctl::Colour(_), Part::Clear) => Some(Rect::new(right - m.clear_w, mid(m.clear_h), m.clear_w, m.clear_h)),
             (Ctl::Colour(_), Part::Hex) => Some(Rect::new(right - m.clear_w - 2.0 - row.value_w, mid(m.hex_h), row.value_w, m.hex_h)),
             (Ctl::Colour(_), Part::Main) => Some(Rect::new(right - m.clear_w - 2.0 - row.value_w - 6.0 - m.swatch, mid(m.swatch), m.swatch, m.swatch)),
-            (Ctl::Part(p), Part::Main) if crate::parts::is_flag(p) => Some(Rect::new(right - m.toggle_w, mid(m.toggle_h), m.toggle_w, m.toggle_h)),
+            (Ctl::Part(p), Part::Main) if crate::skin::parts::is_flag(p) => Some(Rect::new(right - m.toggle_w, mid(m.toggle_h), m.toggle_w, m.toggle_h)),
             (Ctl::Shape | Ctl::Slant | Ctl::RowHeight | Ctl::FontSize | Ctl::TabLine | Ctl::ToolbarLine | Ctl::RowEdge | Ctl::SidebarEdge | Ctl::Buttons | Ctl::Caption | Ctl::Tabs | Ctl::Sidebar | Ctl::Era | Ctl::Icons | Ctl::Logo | Ctl::Fit | Ctl::Area | Ctl::Waves | Ctl::Partner | Ctl::TitleFont | Ctl::TitleRuns | Ctl::Menus | Ctl::Part(_) | Ctl::Font | Ctl::SidebarRow | Ctl::ScrollWidth, Part::Main) => {
                 Some(Rect::new(right - row.value_w, mid(m.field_h), row.value_w, m.field_h))
             }
@@ -3322,7 +3322,7 @@ impl SkinWindow {
         }
         for b in [Btn::Undo, Btn::Redo] {
             let (rect, look) = (self.pop_undo_rect(b), self.button_look(b, app));
-            icon_face(&mut self.renderer, theme, rect, glyph_of(b), look, crate::pathbar::Beside::NONE);
+            icon_face(&mut self.renderer, theme, rect, glyph_of(b), look, crate::toolbar::pathbar::Beside::NONE);
         }
         self.paint_pop_caption(theme);
         if self.pop_page == PopPage::Skins {
@@ -3638,9 +3638,9 @@ impl SkinWindow {
         let grip = self.flips.at("grip", app.theme.scrollbar_grip, now);
         let edges = self.flips.at("edges", app.theme.bevels, now);
         // The parts' switches, each where it's drawn now (0 off to 1 on).
-        let flag_at: Vec<f32> = crate::parts::ALL
+        let flag_at: Vec<f32> = crate::skin::parts::ALL
             .iter()
-            .map(|&p| if crate::parts::is_flag(p) { self.flips.at(crate::parts::SPECS[p as usize].key, app.theme.parts.on(p), now) } else { 0.0 })
+            .map(|&p| if crate::skin::parts::is_flag(p) { self.flips.at(crate::skin::parts::SPECS[p as usize].key, app.theme.parts.on(p), now) } else { 0.0 })
             .collect();
         self.refresh_colours(app);
         self.renderer.push_clip(page);
@@ -3786,7 +3786,7 @@ impl SkinWindow {
                         kit::field(r, theme, hx, (!editing).then_some(shown), editing, hex_look);
                     }
                 }
-                Ctl::Part(p) if crate::parts::is_flag(p) => {
+                Ctl::Part(p) if crate::skin::parts::is_flag(p) => {
                     if let Some(m) = main {
                         kit::toggle(r, theme, m, flag_at[p as usize], main_look);
                     }
@@ -3822,7 +3822,7 @@ impl SkinWindow {
                         icon_button(r, theme, n, Glyph::Clear, clear_look);
                     }
                     if let Some(b) = main {
-                        kit::button_beside(r, theme, b, "BROWSE\u{2026}", main_look, crate::pathbar::Beside::NONE);
+                        kit::button_beside(r, theme, b, "BROWSE\u{2026}", main_look, crate::toolbar::pathbar::Beside::NONE);
                     }
                     if let Some(hx) = hex {
                         let editing = matches!(self.editing, Some(Editing::Picture(_)));
@@ -4027,7 +4027,7 @@ impl SkinWindow {
             if let Some((page, _)) = POP_PAGES.iter().find(|(pg, _)| self.nav_rect(*pg).contains(p)) {
                 return Some(Hot::Nav(*page));
             }
-            return [Btn::Undo, Btn::Redo].into_iter().find(|b| crate::pathbar::box_contains_beside(self.pop_undo_rect(*b), self.lean, crate::pathbar::Beside::NONE, p)).map(Hot::Button);
+            return [Btn::Undo, Btn::Redo].into_iter().find(|b| crate::toolbar::pathbar::box_contains_beside(self.pop_undo_rect(*b), self.lean, crate::toolbar::pathbar::Beside::NONE, p)).map(Hot::Button);
         }
         if self.pop_page == PopPage::Skins {
             if let Some(thumb) = self.list.thumb(self.list_track()) {
@@ -4038,7 +4038,7 @@ impl SkinWindow {
             if self.list_rect().contains(p) {
                 return self.items.iter().position(|i| self.item_on_screen(i.rect).contains(p)).map(Hot::Item);
             }
-            return self.pop_buttons().iter().find(|(b, _)| crate::pathbar::box_contains_beside(self.button_rect(*b), self.lean, beside_of(*b), p)).map(|(b, _)| Hot::Button(*b));
+            return self.pop_buttons().iter().find(|(b, _)| crate::toolbar::pathbar::box_contains_beside(self.button_rect(*b), self.lean, beside_of(*b), p)).map(|(b, _)| Hot::Button(*b));
         }
         self.target_on_page(p)
     }
@@ -4065,7 +4065,7 @@ impl SkinWindow {
                 let Some(r) = self.part_rect(row, part).map(|r| self.on_page(r)) else { continue };
                 let hit = match (row.ctl, part) {
                     (Ctl::Dark | Ctl::Grip | Ctl::Edges, _) => kit::toggle_contains(r, p),
-                    (Ctl::Part(q), _) if crate::parts::is_flag(q) => kit::toggle_contains(r, p),
+                    (Ctl::Part(q), _) if crate::skin::parts::is_flag(q) => kit::toggle_contains(r, p),
                     // (The pad's dot can sit on its edge: a little room round it.)
                     (Ctl::Place, Part::Main) => r.inset(-8.0, -8.0).contains(p),
                     (Ctl::Place | Ctl::Thumbs, _) => r.contains(p),
@@ -4105,7 +4105,7 @@ impl SkinWindow {
             }
         }
         // (Hidden for a test driver, the real mouse is never here: Windows would say it left.)
-        if !self.tracking && !crate::testhide::on() {
+        if !self.tracking && !crate::frame::testhide::on() {
             let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
             // SAFETY: a valid struct for our own window.
             self.tracking = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
@@ -4166,7 +4166,7 @@ impl SkinWindow {
         // SAFETY: focus and capture on our own window.
         unsafe {
             if GetFocus() != self.hwnd {
-                crate::testhide::focus(self.hwnd);
+                crate::frame::testhide::focus(self.hwnd);
             }
             SetCapture(self.hwnd);
         }
@@ -4834,12 +4834,12 @@ impl SkinWindow {
         let page = self.page_rect();
         let anchor = self.rows.iter().find(|r| r.ctl == ctl).and_then(|r| self.part_rect(r, part)).map(|r| self.on_page(r));
         let border = self.border();
-        let look = crate::droplist::DropLook::of(&app.theme);
+        let look = crate::kit::droplist::DropLook::of(&app.theme);
         let at = Point::new(page.x + self.m().pad_x + border, page.y + border);
         let menu = |items: Vec<MenuItem>| {
             if let Some(a) = anchor {
                 let under = crate::ui::Rect::new(a.x + border, a.y + border, a.w, a.h);
-                let list = crate::droplist::DropList { items, under: RECT::default(), look: look.clone(), menu: false, right: false, keyboard: false };
+                let list = crate::kit::droplist::DropList { items, under: RECT::default(), look: look.clone(), menu: false, right: false, keyboard: false };
                 return vec![Ask::Job(Job::Drop(list, under))];
             }
             vec![Ask::Job(Job::Menu(Menu { tag: 1, at, items, right_aligned: false }))]
@@ -4884,8 +4884,8 @@ impl SkinWindow {
                 app.pick_skin(&id);
                 asks
             }
-            (Ctl::Part(q), _) if crate::parts::is_flag(q) => {
-                let key = crate::parts::SPECS[q as usize].key;
+            (Ctl::Part(q), _) if crate::skin::parts::is_flag(q) => {
+                let key = crate::skin::parts::SPECS[q as usize].key;
                 let on = t.parts.on(q);
                 let now = self.now();
                 self.flips.start(key, !on, now, kit::SWITCH_TIME);
@@ -4894,7 +4894,7 @@ impl SkinWindow {
             (Ctl::Part(q), _) => {
                 self.menu_for = Some(ctl);
                 let now = t.parts.label(q);
-                menu(crate::parts::choices(q).iter().enumerate().map(|(n, (l, _))| MenuItem::new(n as u32 + 1, l).checked(*l == now)).collect())
+                menu(crate::skin::parts::choices(q).iter().enumerate().map(|(n, (l, _))| MenuItem::new(n as u32 + 1, l).checked(*l == now)).collect())
             }
             (Ctl::Font, _) => {
                 self.menu_for = Some(ctl);
@@ -5143,17 +5143,17 @@ impl SkinWindow {
                 },
             },
             Ctl::Part(q) => {
-                use crate::parts::P;
-                let key = crate::parts::SPECS[q as usize].key;
+                use crate::skin::parts::P;
+                let key = crate::skin::parts::SPECS[q as usize].key;
                 // A width picked here shows at once, also over one the person dragged the sidebar to.
                 if q == P::SidebarW {
                     app.settings.sidebar_own_width = 0.0;
                 }
-                match crate::parts::choices(q).into_iter().nth(n) {
+                match crate::skin::parts::choices(q).into_iter().nth(n) {
                     // The sidebar's scroll bar still goes by the file list's: it stays as it is,
                     // only the file list's changes.
                     Some((_, Some(word))) if q == P::ScrollShow && t.parts.get(P::SideScrollShow).is_none() => {
-                        vec![(key, word), (crate::parts::SPECS[P::SideScrollShow as usize].key, t.parts.written(P::SideScrollShow))]
+                        vec![(key, word), (crate::skin::parts::SPECS[P::SideScrollShow as usize].key, t.parts.written(P::SideScrollShow))]
                     }
                     Some((_, Some(word))) => vec![(key, word)],
                     // Auto: the skin's line goes.
@@ -6002,10 +6002,10 @@ pub(crate) fn icon_button(r: &mut Renderer, theme: &Theme, at: Rect, g: Glyph, l
 
 /// An icon on a button's face, in the skin's shape (the sort order's editor's ⋯, ? and ☰), leaning
 /// only on the sides with another button `beside` it.
-pub(crate) fn icon_face(r: &mut Renderer, theme: &Theme, at: Rect, g: Glyph, look: Look, beside: crate::pathbar::Beside) {
+pub(crate) fn icon_face(r: &mut Renderer, theme: &Theme, at: Rect, g: Glyph, look: Look, beside: crate::toolbar::pathbar::Beside) {
     kit::button_beside(r, theme, at, "", look, beside);
     let ink = if look.enabled { theme.text } else { theme.muted.with_alpha(theme.muted.a * 0.45) };
-    glyph(r, g, crate::pathbar::face(at, theme.lean(ksize::BUTTON_LEAN), beside), ink);
+    glyph(r, g, crate::toolbar::pathbar::face(at, theme.lean(ksize::BUTTON_LEAN), beside), ink);
 }
 
 /// Popped out: whether page `page` has the row `ctl` of the card `title`: every colour on Colours,
@@ -6113,7 +6113,7 @@ fn row_found(card: &str, ctl: Ctl, title: &str, _note: &str, typed: &str) -> boo
         || OLD_NAMES.iter().any(|(now, was)| *now == title && found_by(was, typed))
         || match ctl {
             Ctl::Colour(i) => COLOURS.get(i).is_some_and(|(key, full)| found_by(full, typed) || found_by(key, typed)),
-            Ctl::Part(p) => found_by(crate::parts::SPECS[p as usize].key, typed),
+            Ctl::Part(p) => found_by(crate::skin::parts::SPECS[p as usize].key, typed),
             _ => skin_keys(ctl).iter().any(|k| found_by(k, typed)),
         }
 }

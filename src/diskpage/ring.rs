@@ -6,7 +6,7 @@
 use std::f32::consts::{PI, TAU};
 
 use super::things::{inside, oklch, things_in, Is, Thing};
-use crate::diskspace::{Kind, Look, Node};
+use crate::diskpage::diskspace::{Kind, Look, Node};
 use crate::folder;
 use crate::render::{Align, Renderer, RingPiece, TextStyle};
 use crate::theme::{Color, Theme};

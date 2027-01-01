@@ -439,7 +439,7 @@ pub enum IconSet {
     Aero,
 }
 
-use crate::parts::P;
+use crate::skin::parts::P;
 
 /// The active skin as plain values: every colour the window uses, by role, and the shapes and text.
 /// Pick the role, not the hex value, so every skin works. It is made from a skin's text once, when
@@ -759,7 +759,7 @@ pub struct Theme {
     pub sidebar_text: Color,
     /// The parts' own settings: sizes, the selected row, corners, tabs, text, the toolbar, the
     /// sidebar, the file list, scroll bars and menus (parts.rs).
-    pub parts: crate::parts::Parts,
+    pub parts: crate::skin::parts::Parts,
 }
 
 impl Theme {
@@ -826,7 +826,7 @@ impl Theme {
     /// Whether selected rows, menus and lists get their coloured line at all (the skin's
     /// `selection-lines`, off unless it says true). Off: no line anywhere, whatever its width.
     pub fn select_lines(&self) -> bool {
-        self.parts.on(crate::parts::P::SelectLines)
+        self.parts.on(crate::skin::parts::P::SelectLines)
     }
 
     /// The selected rows' edge as a thinner bar (under a tile, in pop-up lists): two thirds of

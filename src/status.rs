@@ -8,9 +8,9 @@ use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY
 use windows::Win32::System::Threading::GetCurrentProcess;
 
 use crate::app::AppState;
-use crate::eraicons::{DriveKind, Role};
+use crate::retro::eraicons::{DriveKind, Role};
 use crate::folder::{format_count, format_size};
-use crate::pathbar::{fill_box_paint, outline_box};
+use crate::toolbar::pathbar::{fill_box_paint, outline_box};
 use crate::render::{Align, Renderer, TextStyle};
 use crate::theme::{size, Theme};
 use crate::ui::{Component, CursorKind, Ctx, Effect, MouseButton, MouseEvent, Point, Rect};
@@ -132,7 +132,7 @@ impl StatusBar {
         if tab.waiting_long() {
             return "Loading\u{2026}".into(); // the list shows no rows of the old folder either
         }
-        if crate::diskspace::is_disk(&tab.path) {
+        if crate::diskpage::diskspace::is_disk(&tab.path) {
             return String::new(); // Disk space has no list to count
         }
         // (A folded group's items count: they're only out of sight.)
@@ -144,8 +144,8 @@ impl StatusBar {
             let (sets, extra) = tab.dupes_summary.unwrap_or_else(|| dupes_summary(&tab.folder.entries, &tab.view));
             let mut s = match sets {
                 // Nothing to show so far, or none found: the list says the same words (dupes.rs).
-                0 if !search.done => crate::dupes::CHECKING.to_string(),
-                0 if tab.folder.entries.is_empty() => crate::dupes::NONE_FOUND.to_string(),
+                0 if !search.done => crate::search::dupes::CHECKING.to_string(),
+                0 if tab.folder.entries.is_empty() => crate::search::dupes::NONE_FOUND.to_string(),
                 1 => "1 set of duplicates".to_string(),
                 // (0 of them: it found some, and the search bar hides them all.)
                 n => format!("{} sets of duplicates", format_count(n)),
@@ -200,7 +200,7 @@ impl StatusBar {
         // The size of the files in the list right now, when it's asked for: what's inside folders
         // isn't counted (folders have no size here), and it follows the list as the search bar
         // narrows it or the tree view opens folders. Not in the Recycle Bin, which says what it holds.
-        if app.settings.status_total && tab.search.is_none() && !crate::recycle::is_bin(&tab.folder.path) {
+        if app.settings.status_total && tab.search.is_none() && !crate::fileops::recycle::is_bin(&tab.folder.path) {
             let sum: u64 = tab.view.iter().filter_map(|&i| tab.folder.entries.get(i as usize)).filter(|e| e.kind == crate::folder::EntryKind::File).map(|e| e.size).sum();
             s.push_str(&format!("  \u{00b7}  {}", format_size(sum)));
         }
@@ -286,14 +286,14 @@ impl Component for StatusBar {
         }
         if theme.era.old() {
             // An older Windows' status bar (retrolist.rs): its panes, the text in them.
-            let style = TextStyle::new(crate::retrolist::status_text(theme));
+            let style = TextStyle::new(crate::retro::retrolist::status_text(theme));
             let right = Self::right_text(app);
             let right_w = r.measure(&right, &style).min(self.rect.w * 0.6);
             let grip = if theme.era == crate::theme::Era::Win7 { 0.0 } else { 14.0 };
             let zone = if theme.era.classic() && self.rect.w > 3.0 * ZONE_W { ZONE_W } else { 0.0 };
             let inner = Rect::new(self.rect.x + PAD, self.rect.y, self.rect.w - 2.0 * PAD - grip - zone, self.rect.h);
             let split = inner.right() - right_w - PAD - 2.0;
-            crate::retrolist::status_bar(r, theme, self.rect, split, zone);
+            crate::retro::retrolist::status_bar(r, theme, self.rect, split, zone);
             if zone > 0.0 {
                 // As their Explorer did: My Computer for the PC's own folders, Local intranet for
                 // a network place.
@@ -301,7 +301,7 @@ impl Component for StatusBar {
                 let pane = Rect::new(self.rect.right() - 16.0 - zone, self.rect.y, zone, self.rect.h);
                 let icon = Rect::new(pane.x + 5.0, (pane.y + (pane.h - size::ICON) / 2.0).round() + 1.0, size::ICON, size::ICON);
                 let role = if network { Role::Drive(DriveKind::Network) } else { Role::Computer };
-                crate::eraicons::draw(r, theme.icons, role, icon);
+                crate::retro::eraicons::draw(r, theme.icons, role, icon);
                 let words = if network { "Local intranet" } else { "My Computer" };
                 r.text(words, Rect::new(icon.right() + 5.0, pane.y, (pane.right() - icon.right() - 8.0).max(0.0), pane.h), &style);
             }
@@ -483,9 +483,9 @@ mod tests {
     fn bin_showing(settings: Settings, sizes: &[u64]) -> AppState {
         let mut app = AppState::for_tests(settings);
         let entries: Vec<_> = sizes.iter().enumerate().map(|(i, &size)| entry(&format!("deleted {i} \u{1F600}.txt"), crate::folder::EntryKind::File, size)).collect();
-        let listing = crate::recycle::Listing { items: vec![crate::recycle::BinItem::default(); entries.len()], total: sizes.iter().sum() };
-        app.tabs[0].path = crate::recycle::LOCATION.into();
-        let folder = crate::folder::Folder { path: crate::recycle::LOCATION.into(), entries, bin: Some(std::sync::Arc::new(listing)), ..Default::default() };
+        let listing = crate::fileops::recycle::Listing { items: vec![crate::fileops::recycle::BinItem::default(); entries.len()], total: sizes.iter().sum() };
+        app.tabs[0].path = crate::fileops::recycle::LOCATION.into();
+        let folder = crate::folder::Folder { path: crate::fileops::recycle::LOCATION.into(), entries, bin: Some(std::sync::Arc::new(listing)), ..Default::default() };
         crate::app::apply_listing(&mut app.tabs[0], folder);
         app
     }
@@ -538,8 +538,8 @@ mod tests {
         assert_eq!(StatusBar::right_text(&app), "The Recycle Bin is empty.");
         // A bin that couldn't be read holds nothing to tell: no size of any kind.
         let mut app = AppState::for_tests(Settings { status_total: true, ..Default::default() });
-        app.tabs[0].path = crate::recycle::LOCATION.into();
-        let folder = crate::folder::Folder { path: crate::recycle::LOCATION.into(), error: Some("Failed to read the Recycle Bin.".into()), ..Default::default() };
+        app.tabs[0].path = crate::fileops::recycle::LOCATION.into();
+        let folder = crate::folder::Folder { path: crate::fileops::recycle::LOCATION.into(), error: Some("Failed to read the Recycle Bin.".into()), ..Default::default() };
         crate::app::apply_listing(&mut app.tabs[0], folder);
         assert_eq!(StatusBar::left_text(&app), "0 items");
         assert!(!StatusBar::right_text(&app).contains("Recycle Bin"));
@@ -551,7 +551,7 @@ mod tests {
         let mut app = AppState::for_tests(Settings::default());
         let mut search = crate::search::test_search("C:\\t");
         (search.done, search.capped) = (done, capped);
-        search.dupes = Some(crate::dupes::Summary { smallest_compared: smallest, ..Default::default() });
+        search.dupes = Some(crate::search::dupes::Summary { smallest_compared: smallest, ..Default::default() });
         app.tabs[0].search = Some(search);
         StatusBar::left_text(&app)
     }
@@ -563,7 +563,7 @@ mod tests {
         let mut app = AppState::for_tests(Settings::default());
         let mut search = crate::search::test_search("C:\\t");
         search.done = true;
-        search.dupes = Some(crate::dupes::Summary::default());
+        search.dupes = Some(crate::search::dupes::Summary::default());
         app.tabs[0].search = Some(search);
         let file = |name: &str, set: u64, size: u64| crate::folder::Entry {
             name: name.into(),
@@ -612,8 +612,8 @@ mod tests {
     fn a_duplicate_search_with_nothing_to_show_says_what_the_list_says() {
         assert_eq!(dupes_text(false, false, 0), "Checking for duplicate files\u{2026}  \u{00b7}  Esc to go back");
         assert_eq!(dupes_text(true, false, 0), "No duplicate files found.  \u{00b7}  Esc to go back");
-        assert!(dupes_text(false, false, 0).starts_with(crate::dupes::CHECKING));
-        assert!(dupes_text(true, false, 0).starts_with(crate::dupes::NONE_FOUND));
+        assert!(dupes_text(false, false, 0).starts_with(crate::search::dupes::CHECKING));
+        assert!(dupes_text(true, false, 0).starts_with(crate::search::dupes::NONE_FOUND));
         // What it adds about a search that stopped early or skipped small files still follows.
         assert_eq!(dupes_text(true, true, 0), "No duplicate files found.  \u{00b7}  showing the first 20,000 files  \u{00b7}  Esc to go back");
         assert_eq!(dupes_text(true, false, 4096), "No duplicate files found.  \u{00b7}  files under 4 KB skipped  \u{00b7}  Esc to go back");
@@ -624,7 +624,7 @@ mod tests {
         // Found some, the search bar hides them all, and it still runs: still checking.
         let mut app = AppState::for_tests(Settings::default());
         let mut search = crate::search::test_search("C:\\t");
-        search.dupes = Some(crate::dupes::Summary::default());
+        search.dupes = Some(crate::search::dupes::Summary::default());
         app.tabs[0].search = Some(search);
         let tab = &mut app.tabs[0];
         tab.folder.path = "C:\\t".into();

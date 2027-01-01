@@ -134,7 +134,7 @@ fn run(rar: &Path, list: &Path, out: &Path, meter: &Meter) -> Result<(), String>
         let step = percent.saturating_sub(last);
         last = last.max(percent);
         // (PAUSE holds this thread in the meter; Rar.exe has to stand still too.)
-        let held = crate::copyqueue::is_paused();
+        let held = crate::fileops::copyqueue::is_paused();
         if held {
             stand_still(&child, true);
         }

@@ -33,14 +33,19 @@
 //! what has the keyboard, which switches are on their way) and passes it in as a [`Look`] and a
 //! position between off and on. Sizes are DIPs, like everywhere.
 
+pub mod ask;
+pub mod droplist;
+pub mod form;
+pub mod textbox;
+
 use windows::core::BOOL;
 use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
 
 use crate::details::blend;
-use crate::pathbar::{face, fill_box, fill_box_beside, outline_box, Beside};
+use crate::toolbar::pathbar::{face, fill_box, fill_box_beside, outline_box, Beside};
 use crate::render::{Align, Renderer, TextStyle};
 use crate::theme::{size as main_size, ButtonStyle, CaptionStyle, Color, Paint, SidebarStyle, Stop, Theme};
-use crate::retroctl::{Held, Hold, Repeat};
+use crate::retro::retroctl::{Held, Hold, Repeat};
 use crate::ui::{Anim, Point, Rect};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetCapture;
@@ -187,7 +192,7 @@ pub fn toggle(r: &mut Renderer, theme: &Theme, rect: Rect, on: f32, look: Look) 
     let t = on.clamp(0.0, 1.0);
     if theme.era.old() {
         // No Windows of the time had a switch: a check box at the switch's right end.
-        return crate::retroctl::checkbox(r, theme, Rect::new(rect.right() - 16.0, rect.y, 16.0, rect.h), t, look);
+        return crate::retro::retroctl::checkbox(r, theme, Rect::new(rect.right() - 16.0, rect.y, 16.0, rect.h), t, look);
     }
     if glass(theme) {
         return glass_toggle(r, theme, rect, t, look);
@@ -268,7 +273,7 @@ pub fn toggle_contains(rect: Rect, p: Point) -> bool {
 pub fn checkbox(r: &mut Renderer, theme: &Theme, rect: Rect, on: f32, look: Look) {
     let t = on.clamp(0.0, 1.0);
     if theme.era.old() {
-        return crate::retroctl::checkbox(r, theme, rect, t, look);
+        return crate::retro::retroctl::checkbox(r, theme, rect, t, look);
     }
     if glass(theme) {
         return glass_checkbox(r, theme, rect, t, look);
@@ -440,7 +445,7 @@ fn chevron_down(r: &mut Renderer, c: Point, half: f32, color: Color) {
 /// The closed box of a drop-down list showing `text` (the current choice), with an arrow.
 pub fn dropdown(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, look: Look) {
     if theme.era.old() {
-        return crate::retroctl::combo(r, theme, rect, text, look);
+        return crate::retro::retroctl::combo(r, theme, rect, text, look);
     }
     if glass(theme) {
         return glass_dropdown(r, theme, rect, text, look);
@@ -505,7 +510,7 @@ pub fn button(r: &mut Renderer, theme: &Theme, rect: Rect, label: &str, look: Lo
 /// A word button with other buttons `beside` it: in a slanted skin it leans on those sides only.
 pub fn button_beside(r: &mut Renderer, theme: &Theme, rect: Rect, label: &str, look: Look, beside: Beside) {
     if theme.era.old() {
-        return crate::retroctl::push_button(r, theme, rect, &sentence_case(label), look, false);
+        return crate::retro::retroctl::push_button(r, theme, rect, &sentence_case(label), look, false);
     }
     if glass(theme) {
         return glass_button(r, theme, rect, label, look, false);
@@ -536,7 +541,7 @@ pub fn primary_button(r: &mut Renderer, theme: &Theme, rect: Rect, label: &str, 
 /// The main button with other buttons `beside` it: in a slanted skin it leans on those sides only.
 pub fn primary_button_beside(r: &mut Renderer, theme: &Theme, rect: Rect, label: &str, look: Look, beside: Beside) {
     if theme.era.old() {
-        return crate::retroctl::push_button(r, theme, rect, &sentence_case(label), look, true);
+        return crate::retro::retroctl::push_button(r, theme, rect, &sentence_case(label), look, true);
     }
     if glass(theme) {
         return glass_button(r, theme, rect, label, look, true);
@@ -609,9 +614,9 @@ pub fn button_contains(rect: Rect, p: Point) -> bool {
 pub fn field(r: &mut Renderer, theme: &Theme, rect: Rect, text: Option<&str>, typing: bool, look: Look) {
     r.fill_paint(rect, theme.corner(rect.h), &faded_paint(theme.input_paint, look));
     if theme.era.old() {
-        crate::retrotool::field(r, theme, rect, typing);
+        crate::retro::retrotool::field(r, theme, rect, typing);
     } else if theme.bevels {
-        crate::pathbar::bevel(r, theme, rect, false, theme.window);
+        crate::toolbar::pathbar::bevel(r, theme, rect, false, theme.window);
     } else {
         frame(r, theme, rect, faded(if typing { theme.accent } else { field_edge(theme) }, look));
     }
@@ -629,7 +634,7 @@ pub fn field(r: &mut Renderer, theme: &Theme, rect: Rect, text: Option<&str>, ty
 /// when the skin's sidebar is in panels).
 pub fn card(r: &mut Renderer, theme: &Theme, rect: Rect) {
     if theme.era.old() {
-        return crate::retroctl::group_box(r, theme, rect);
+        return crate::retro::retroctl::group_box(r, theme, rect);
     }
     let radius = theme.corner(rect.h);
     if panels(theme) {
@@ -683,7 +688,7 @@ pub fn group(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str) {
     ] {
         r.push_clip(clip);
         if theme.era.old() {
-            crate::retroctl::group_box(r, theme, rect);
+            crate::retro::retroctl::group_box(r, theme, rect);
         } else {
             frame(r, theme, rect, theme.line);
         }
@@ -696,7 +701,7 @@ pub fn group(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str) {
 /// when the sidebar is in panels.
 pub fn heading(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str) {
     if theme.era.old() {
-        let style = TextStyle::new(crate::retroctl::group_title(theme)).size(12.0);
+        let style = TextStyle::new(crate::retro::retroctl::group_title(theme)).size(12.0);
         let style = if theme.era == crate::theme::Era::Win7 { style } else { style.bold() };
         return r.text(text, rect, &style);
     }
@@ -747,12 +752,12 @@ fn nav_entry(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, selected: 
         return;
     }
     if selected {
-        crate::pathbar::fill_row(r, theme, rect, &theme.accent_tint_paint, false);
+        crate::toolbar::pathbar::fill_row(r, theme, rect, &theme.accent_tint_paint, false);
         if theme.select_lines() {
             r.fill_rect(Rect::new(rect.x, rect.y, theme.sidebar_select_edge_w, rect.h), theme.sidebar_select_edge);
         }
     } else if look.hover {
-        crate::pathbar::fill_row(r, theme, rect, &theme.hover_paint, true);
+        crate::toolbar::pathbar::fill_row(r, theme, rect, &theme.hover_paint, true);
     }
     let color = if selected { theme.selection_text } else { theme.sidebar_text };
     let style = TextStyle::new(color).size(size::NAV_FONT);
@@ -824,13 +829,13 @@ pub fn focus_ring(r: &mut Renderer, theme: &Theme, rect: Rect, lean: f32) {
 
 /// The same round a control with its own corners (`radius`).
 pub fn focus_ring_round(r: &mut Renderer, theme: &Theme, rect: Rect, radius: f32, lean: f32) {
-    crate::pathbar::ring_around(r, rect, lean, radius, FOCUS_W, theme.text.with_alpha(0.65));
+    crate::toolbar::pathbar::ring_around(r, rect, lean, radius, FOCUS_W, theme.text.with_alpha(0.65));
 }
 
 /// The outline round a button that leans only on the sides with a button `beside` it.
 pub fn focus_ring_beside(r: &mut Renderer, theme: &Theme, rect: Rect, lean: f32, beside: Beside) {
     let radius = if lean > 0.0 && beside != Beside::NONE { 0.0 } else { theme.corner(rect.h) };
-    crate::pathbar::ring_around_beside(r, rect, lean, beside, radius, FOCUS_W, theme.text.with_alpha(0.65));
+    crate::toolbar::pathbar::ring_around_beside(r, rect, lean, beside, radius, FOCUS_W, theme.text.with_alpha(0.65));
 }
 
 // ---------------------------------------------------------------- text
@@ -1004,8 +1009,8 @@ impl Scroller {
 
     /// Which ways it can still scroll (from where it is: the scroll bar's arrows grey out at the
     /// ends).
-    pub fn room(&self) -> crate::retroctl::Room {
-        crate::retroctl::Room::of(self.offset, self.max())
+    pub fn room(&self) -> crate::retro::retroctl::Room {
+        crate::retro::retroctl::Room::of(self.offset, self.max())
     }
 
     /// The offset that puts the thumb's top at `thumb_top` (dragging it).
@@ -1034,7 +1039,7 @@ impl Default for Bar {
 
 impl Bar {
     pub fn of(theme: &Theme) -> Bar {
-        Bar { w: theme.scrollbar_w, margin: theme.scrollbar_margin(), arrows: crate::retroctl::arrows(theme) }
+        Bar { w: theme.scrollbar_w, margin: theme.scrollbar_margin(), arrows: crate::retro::retroctl::arrows(theme) }
     }
 
     /// Where the thumb runs: along the right edge of `area`, inside the margin (and between the
@@ -1067,7 +1072,7 @@ impl BarPlace {
         if self.arrows <= 0.0 || s.max() <= 0.0 || !self.lane.contains(p) {
             return Hold::None;
         }
-        if let Some(held) = crate::retroctl::arrow_at(self.lane, self.arrows, p) {
+        if let Some(held) = crate::retro::retroctl::arrow_at(self.lane, self.arrows, p) {
             return Hold::Arrow(held);
         }
         match s.thumb(self.track) {
@@ -1083,7 +1088,7 @@ impl BarPlace {
         match hold {
             Hold::Arrow(way) => s.scroll_by(way.sign() * ARROW_STEP, now),
             Hold::Page(way) => {
-                let on = s.thumb_at(self.track, s.target()).is_some_and(|t| crate::retroctl::page_on(self.lane, t, way, at));
+                let on = s.thumb_at(self.track, s.target()).is_some_and(|t| crate::retro::retroctl::page_on(self.lane, t, way, at));
                 on && s.scroll_by(way.sign() * s.page(), now)
             }
             Hold::None => false,
@@ -1116,7 +1121,7 @@ impl Holding {
         }
         self.bar = which;
         self.at = p;
-        crate::retroctl::repeat_timer(hwnd, REPEAT_TIMER, Some(self.repeat.press(hold, now)));
+        crate::retro::retroctl::repeat_timer(hwnd, REPEAT_TIMER, Some(self.repeat.press(hold, now)));
         place.step(s, hold, p, now);
         // SAFETY: capture on our own window, so the button coming up anywhere ends the hold.
         unsafe {
@@ -1127,9 +1132,9 @@ impl Holding {
 
     /// The timer fired: the next step on the held bar (at `place`, scrolling `s`). Whether it moved.
     pub fn fire(&mut self, hwnd: HWND, place: BarPlace, s: &mut Scroller, now: f64) -> bool {
-        let room = crate::retroctl::Room::of(s.target(), s.max()).toward(self.repeat.hold.way());
+        let room = crate::retro::retroctl::Room::of(s.target(), s.max()).toward(self.repeat.hold.way());
         let (hold, steps, next) = self.repeat.fire(room, now);
-        crate::retroctl::repeat_timer(hwnd, REPEAT_TIMER, next);
+        crate::retro::retroctl::repeat_timer(hwnd, REPEAT_TIMER, next);
         let mut moved = false;
         for _ in 0..steps {
             moved |= place.step(s, hold, self.at, now);
@@ -1141,7 +1146,7 @@ impl Holding {
     pub fn release(&mut self, hwnd: HWND) -> bool {
         let was = self.repeat.release();
         if was {
-            crate::retroctl::repeat_timer(hwnd, REPEAT_TIMER, None);
+            crate::retro::retroctl::repeat_timer(hwnd, REPEAT_TIMER, None);
         }
         was
     }
@@ -1167,10 +1172,10 @@ impl Holding {
 pub fn scrollbar(r: &mut Renderer, theme: &Theme, track: Rect, s: &Scroller, hover: bool, hold: Hold) {
     let Some(thumb) = s.thumb(track) else { return };
     if theme.era.old() {
-        let (m, a) = (theme.scrollbar_margin(), crate::retroctl::arrows(theme));
+        let (m, a) = (theme.scrollbar_margin(), crate::retro::retroctl::arrows(theme));
         let lane = track.inset(-m, -m - a);
-        let look = crate::retroctl::BarLook { hot: hover || hold != Hold::None, dragged: false, hold, room: s.room() };
-        return crate::retroctl::scrollbar(r, theme, lane, thumb, look);
+        let look = crate::retro::retroctl::BarLook { hot: hover || hold != Hold::None, dragged: false, hold, room: s.room() };
+        return crate::retro::retroctl::scrollbar(r, theme, lane, thumb, look);
     }
     if !theme.scrollbar_track.is_clear() {
         let m = theme.scrollbar_margin();
@@ -1180,7 +1185,7 @@ pub fn scrollbar(r: &mut Renderer, theme: &Theme, track: Rect, s: &Scroller, hov
     let radius = if theme.bevels { 0.0 } else { thumb.w.min(thumb.h) / 2.0 };
     r.fill_paint(thumb, radius, if hover { &theme.scroll_thumb_hover_paint } else { &theme.scroll_thumb_paint });
     if theme.bevels {
-        crate::pathbar::bevel(r, theme, thumb, true, theme.scroll_thumb);
+        crate::toolbar::pathbar::bevel(r, theme, thumb, true, theme.scroll_thumb);
     } else if theme.scrollbar_border.a > 0.0 {
         edge(r, thumb, radius, theme.scrollbar_border);
     }
@@ -1218,7 +1223,7 @@ pub fn push_button(r: &mut Renderer, theme: &Theme, rect: Rect, label: &str, loo
         } else {
             rect
         };
-        crate::pathbar::bevel(r, theme, face, !down, theme.chip);
+        crate::toolbar::pathbar::bevel(r, theme, face, !down, theme.chip);
         r.text(label, text_rect, &style);
         if look.focused {
             dotted_focus(r, rect.inset(4.0, 4.0), theme.button_text);
@@ -1268,7 +1273,7 @@ fn combo(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, look: Look) {
     r.fill_paint(rect, 0.0, &faded_paint(theme.input_paint, look));
     let arrow_w = 17.0;
     let (inner, btn) = if theme.bevels {
-        crate::pathbar::bevel(r, theme, rect, false, theme.window);
+        crate::toolbar::pathbar::bevel(r, theme, rect, false, theme.window);
         (rect.inset(2.0, 2.0), Rect::new(rect.right() - 2.0 - arrow_w, rect.y + 2.0, arrow_w, rect.h - 4.0))
     } else {
         r.stroke_rect(rect, 1.0, faded(field_edge(theme), look));
@@ -1278,7 +1283,7 @@ fn combo(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, look: Look) {
     r.text(text, text_rect, &TextStyle::new(faded(theme.text, look)));
     if theme.bevels {
         r.fill_paint(btn, 0.0, &theme.chip_paint);
-        crate::pathbar::bevel(r, theme, btn, !down, theme.chip);
+        crate::toolbar::pathbar::bevel(r, theme, btn, !down, theme.chip);
     } else {
         let paint = if look.hover && look.enabled { theme.chip_hover_paint } else { theme.chip_paint };
         let face = btn.inset(1.0, 1.0);
@@ -1301,7 +1306,7 @@ fn box_checkbox(r: &mut Renderer, theme: &Theme, rect: Rect, t: f32, look: Look)
     let lit_now = look.enabled && look.hover;
     r.fill_paint(b, 0.0, &faded_paint(theme.input_paint, look));
     let ink = if theme.bevels {
-        crate::pathbar::bevel(r, theme, b, false, theme.window);
+        crate::toolbar::pathbar::bevel(r, theme, b, false, theme.window);
         theme.text
     } else {
         if lit_now {
@@ -1324,12 +1329,12 @@ fn box_checkbox(r: &mut Renderer, theme: &Theme, rect: Rect, t: f32, look: Look)
 fn bevel_toggle(r: &mut Renderer, theme: &Theme, rect: Rect, t: f32, look: Look) {
     let slot = Rect::new(r.snap(rect.x), r.snap(rect.y), r.snap(rect.w), r.snap(rect.h));
     r.fill_rect(slot, faded(blend(theme.input, theme.accent, t), look));
-    crate::pathbar::bevel(r, theme, slot, false, theme.window);
+    crate::toolbar::pathbar::bevel(r, theme, slot, false, theme.window);
     let kw = (slot.h - 2.0).round();
     let x = slot.x + 2.0 + (slot.w - 4.0 - kw) * t;
     let knob = Rect::new(r.snap(x), slot.y + 2.0, kw - 2.0, slot.h - 4.0);
     r.fill_paint(knob, 0.0, &theme.chip_paint);
-    crate::pathbar::bevel(r, theme, knob, true, theme.chip);
+    crate::toolbar::pathbar::bevel(r, theme, knob, true, theme.chip);
     if look.focused {
         dotted_focus(r, slot.inset(-3.0, -3.0), theme.text);
     }
@@ -1393,7 +1398,7 @@ pub fn caption_face(r: &mut Renderer, theme: &Theme, b: Rect, sign: Sign, hot: b
         let face = Rect::new(b.x + (b.w - 16.0) / 2.0, b.y + (b.h - 14.0) / 2.0, 16.0, 14.0);
         let face = if sign == Sign::Minimize { Rect::new(face.x + 2.0, face.y, face.w, face.h) } else { face };
         r.fill_paint(face, 0.0, &theme.chip_paint);
-        crate::pathbar::bevel(r, theme, face, !down, theme.chip);
+        crate::toolbar::pathbar::bevel(r, theme, face, !down, theme.chip);
         let glyph = if active { theme.button_text } else { theme.button_text.with_alpha(0.6) };
         let d = if down { 1.0 } else { 0.0 };
         let c = Point::new(r.snap(face.x + face.w / 2.0) + d, r.snap(face.y + face.h / 2.0) + d);
@@ -1454,7 +1459,7 @@ pub fn backdrop(r: &mut Renderer, theme: &Theme, area: Rect) {
 /// The logo at the left of a title bar `rect`, as in the main window (logo.rs): the chrome
 /// wordmark, or the skin's own word in a box. Returns where the logo's room ends.
 pub fn logo(r: &mut Renderer, theme: &Theme, rect: Rect) -> f32 {
-    crate::logo::draw(r, theme, rect)
+    crate::skin::logo::draw(r, theme, rect)
 }
 
 /// A title bar's close button: an "×" that lights up under the mouse (red in AMD Radeon), as in

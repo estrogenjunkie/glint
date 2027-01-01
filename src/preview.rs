@@ -29,6 +29,13 @@
 //! cursor (when it's selected), else the first selected one. Only the picture on screen is kept at
 //! full size; closing the pane or going to another file lets it go.
 
+pub mod anim;
+pub mod highlight;
+pub mod peek;
+pub mod thumbs;
+pub mod video;
+pub mod wallgif;
+
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -36,15 +43,15 @@ use windows::Win32::Foundation::HWND;
 
 use crate::app::AppState;
 use crate::details::{self, One, Sel};
-use crate::anim::{self, Frames};
+use anim::Frames;
 use crate::folder;
-use crate::pathbar::{chevron_right, fill_box, fill_box_paint};
-use crate::peek::{self, Answer, FactsCache, Peeker};
+use crate::toolbar::pathbar::{chevron_right, fill_box, fill_box_paint};
+use peek::{Answer, FactsCache, Peeker};
 use crate::render::{Align, Renderer, TextStyle};
 use crate::theme::{Color, Theme};
-use crate::thumbs::{self, Picture};
+use thumbs::Picture;
 use crate::ui::{Command, Ctx, CursorKind, Effect, MouseButton, MouseEvent, Point, Rect};
-use crate::video::{self, Video};
+use video::Video;
 
 /// The top bar's height.
 pub const TOP_H: f32 = 40.0;
@@ -237,9 +244,9 @@ pub struct PreviewPane {
     /// The text on screen cut into rows (made again when the pane's width or WRAP changes).
     rows: Option<Rows>,
     /// Colours for those rows (highlight.rs), for a code or settings file: made with them.
-    colours: Option<crate::highlight::Painter>,
+    colours: Option<highlight::Painter>,
     /// The coloured runs of the row being drawn (kept to save making a list for every row).
-    runs: Vec<(usize, usize, crate::highlight::Kind)>,
+    runs: Vec<(usize, usize, highlight::Kind)>,
     hover: Hit,
     pressed: Hit,
     /// Dragging the picture: where the mouse went down and the pan then.
@@ -575,7 +582,7 @@ impl PreviewPane {
         }
         let text = facts.as_ref().and_then(|f| f.text.clone()).filter(|_| by_name || real_thumb.is_none());
         if let Some(text) = text {
-            self.paint_text(r, theme, view, &text, app.settings.preview_wrap, crate::highlight::lang_for(one.entry.ext()));
+            self.paint_text(r, theme, view, &text, app.settings.preview_wrap, highlight::lang_for(one.entry.ext()));
             return None;
         }
         if waiting_for_text {
@@ -841,7 +848,7 @@ impl PreviewPane {
 
     /// The first 200 KB of a text file, with line numbers. Long lines wrap inside the pane; with
     /// `wrap` off they run on to the right, and Shift+wheel scrolls to the rest of them.
-    fn paint_text(&mut self, r: &mut Renderer, theme: &Theme, view: Rect, text: &Arc<peek::Text>, wrap: bool, lang: Option<&'static crate::highlight::Lang>) {
+    fn paint_text(&mut self, r: &mut Renderer, theme: &Theme, view: Rect, text: &Arc<peek::Text>, wrap: bool, lang: Option<&'static highlight::Lang>) {
         let inner = view.inset(12.0, 10.0);
         let fits = (inner.h / MONO_LINE).floor().max(1.0) as usize;
         if text.lines.is_empty() && !text.cut {
@@ -906,7 +913,7 @@ impl PreviewPane {
                     let mut at = 0;
                     for &(a, b, kind) in runs.iter() {
                         let run = &text.lines[line][a..b];
-                        mono_run(r, run, x + at as f32 * cw, y, cw, area.right(), crate::highlight::color(theme, kind, color));
+                        mono_run(r, run, x + at as f32 * cw, y, cw, area.right(), highlight::color(theme, kind, color));
                         at += width(run);
                     }
                 }
@@ -933,11 +940,11 @@ impl PreviewPane {
 
     /// Cuts the text into rows for a pane `cols` columns wide - again only when the text, the
     /// width or WRAP changed. The line that was at the top stays at the top.
-    fn lay_out(&mut self, text: &Arc<peek::Text>, cols: usize, wrap: bool, lang: Option<&'static crate::highlight::Lang>) {
+    fn lay_out(&mut self, text: &Arc<peek::Text>, cols: usize, wrap: bool, lang: Option<&'static highlight::Lang>) {
         if self.rows.as_ref().is_some_and(|rows| rows.is_for(text, cols, wrap)) {
             return;
         }
-        self.colours = lang.map(crate::highlight::Painter::new);
+        self.colours = lang.map(highlight::Painter::new);
         let top = self.rows.as_ref().filter(|rows| Arc::ptr_eq(&rows.text, text)).and_then(|rows| rows.row(self.scroll.floor() as usize));
         let rows = Rows::new(text.clone(), cols, wrap);
         if let Some((line, start, _)) = top {

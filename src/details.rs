@@ -37,12 +37,12 @@ use windows::Win32::Security::Cryptography::{
 
 use crate::app::{AppState, Tab};
 use crate::folder::{self, Entry, EntryKind};
-use crate::peek::{self, Answer, Ask, Facts, FactsCache, Peeker, TextLimits, What};
-use crate::pathbar::{fill_box, fill_box_paint, outline_box};
+use crate::preview::peek::{self, Answer, Ask, Facts, FactsCache, Peeker, TextLimits, What};
+use crate::toolbar::pathbar::{fill_box, fill_box_paint, outline_box};
 use crate::render::{Align, Renderer, TextStyle};
 use crate::shell;
 use crate::theme::{ButtonStyle, Color, Theme};
-use crate::thumbs::{self, Picture};
+use crate::preview::thumbs::{self, Picture};
 use crate::ui::{Command, Ctx, Effect, MouseButton, MouseEvent, Point, Rect};
 
 /// This PC and the Network as places the shell knows (for their icons).
@@ -136,11 +136,11 @@ pub fn one_at(tab: &Tab, index: usize) -> Option<One> {
     let path = e.path_in(&tab.folder.path);
     let bin = tab.folder.bin.as_ref().filter(|b| b.items.len() == tab.folder.entries.len()).and_then(|b| b.items.get(index));
     // (Nor is a computer on the network, or what it shares, asked for its own picture.)
-    let shell_path = if (e.kind == EntryKind::Drive && &**e.type_name() == "Network Drive") || crate::extraplaces::is_machine(e) { NETWORK_ID.to_string() } else { path.clone() };
+    let shell_path = if (e.kind == EntryKind::Drive && &**e.type_name() == "Network Drive") || crate::sidebar::extraplaces::is_machine(e) { NETWORK_ID.to_string() } else { path.clone() };
     let copy = bin.map(|b| b.original.clone()).filter(|o| !o.is_empty()).unwrap_or_else(|| path.clone());
     let location = match bin {
         Some(b) => Some(b.location.clone()),
-        None if tab.is_searching() || crate::extraplaces::is_tag_page(&tab.folder.path) => Some(folder::result_folder(e).to_string()),
+        None if tab.is_searching() || crate::sidebar::extraplaces::is_tag_page(&tab.folder.path) => Some(folder::result_folder(e).to_string()),
         None => None,
     }
     .filter(|l| !l.is_empty());
@@ -929,7 +929,7 @@ impl Verdict {
     fn text(self, theme: &Theme) -> (&'static str, Color) {
         match self {
             Verdict::Matches => ("\u{2713} Matches the copied code", if theme.dark { Color::hex(0x3dd68c) } else { Color::hex(0x1a7f37) }),
-            Verdict::Differs => ("\u{2717} Doesn't match the copied code", crate::codebox::PROBLEM_RED),
+            Verdict::Differs => ("\u{2717} Doesn't match the copied code", crate::sortwin::codebox::PROBLEM_RED),
             Verdict::NoCode => ("Copy the code from the website first", theme.muted),
         }
     }
@@ -1286,7 +1286,7 @@ impl DetailsPanel {
     /// Whether the item has a Fingerprint row: a file, but not one in the Recycle Bin or Home. (A
     /// file inside an archive has one too: its code is worked out from its unpacked data.)
     fn can_print(&mut self, one: &One, app: &AppState) -> bool {
-        one.is_file() && !one.deleted && (!folder::is_place(&app.tab().folder.path) || crate::extraplaces::is_tag_page(&app.tab().folder.path))
+        one.is_file() && !one.deleted && (!folder::is_place(&app.tab().folder.path) || crate::sidebar::extraplaces::is_tag_page(&app.tab().folder.path))
     }
 
     /// Whether the item at `path` is inside a .zip or .7z (found out once for each item: it may ask
@@ -1368,16 +1368,16 @@ impl DetailsPanel {
         match sel {
             Sel::Many { count, .. } => draw_stack(r, theme, area, *count),
             Sel::Folder { path, .. } => {
-                if crate::extraplaces::is_tag_page(path) {
+                if crate::sidebar::extraplaces::is_tag_page(path) {
                     let side = icon_max.min(area.w);
                     let at = Rect::new(area.x + (area.w - side) / 2.0, area.y + (area.h - side) / 2.0, side, side);
-                    if let Some(tag) = crate::extraplaces::tag_of(path) {
+                    if let Some(tag) = crate::sidebar::extraplaces::tag_of(path) {
                         crate::tags::picture(r, theme, tag, at);
                     }
                     return;
                 }
                 // (A computer on the network isn't asked for its picture: it could take long to answer.)
-                let place = if path.is_empty() { THIS_PC_ID } else if crate::extraplaces::is_server(path) { NETWORK_ID } else { path.as_str() };
+                let place = if path.is_empty() { THIS_PC_ID } else if crate::sidebar::extraplaces::is_server(path) { NETWORK_ID } else { path.as_str() };
                 if let Some(pic) = thumbs::request(place, (icon_max * scale) as u32) {
                     draw_fitted(r, &pic, area, scale, icon_max);
                 }
@@ -1497,7 +1497,7 @@ impl DetailsPanel {
             }
             Hit::CheckPrint => {
                 if let Some(p) = &mut self.print {
-                    let copied = crate::codebox::clipboard_text(ctx.hwnd).as_deref().and_then(copied_code);
+                    let copied = crate::sortwin::codebox::clipboard_text(ctx.hwnd).as_deref().and_then(copied_code);
                     p.check(copied);
                 }
                 Effect::Redraw
@@ -2008,7 +2008,7 @@ mod tests {
     fn what_check_says() {
         let theme = Theme::dark();
         assert_eq!(Verdict::Matches.text(&theme).0, "\u{2713} Matches the copied code");
-        assert_eq!(Verdict::Differs.text(&theme), ("\u{2717} Doesn't match the copied code", crate::codebox::PROBLEM_RED));
+        assert_eq!(Verdict::Differs.text(&theme), ("\u{2717} Doesn't match the copied code", crate::sortwin::codebox::PROBLEM_RED));
         assert_eq!(Verdict::NoCode.text(&theme).0, "Copy the code from the website first");
         // The green is darker on a light skin, so it stays easy to read.
         assert_ne!(Verdict::Matches.text(&theme).1, Verdict::Matches.text(&Theme::light()).1);

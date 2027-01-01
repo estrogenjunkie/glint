@@ -1751,9 +1751,9 @@ fn unpackers(archive: &str, files: &[(&Item, &Path)]) -> usize {
     if useful < 2 {
         return 1;
     }
-    let drive = |path: &str| crate::fastbin::ntfs_drive_of(path);
+    let drive = |path: &str| crate::fileops::fastbin::ntfs_drive_of(path);
     let (Some(from), Some(to)) = (drive(archive), drive(&files[0].1.to_string_lossy())) else { return 1 };
-    if !crate::fastcopy::solid_state(&from) || (to != from && !crate::fastcopy::solid_state(&to)) {
+    if !crate::fileops::fastcopy::solid_state(&from) || (to != from && !crate::fileops::fastcopy::solid_state(&to)) {
         return 1;
     }
     std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, MOST_AT_ONCE).min(useful)
@@ -1813,13 +1813,13 @@ fn at_once<T>(meter: &Meter, workers: usize, count: usize, mine: &mut T, another
             if at >= count {
                 break;
             }
-            let done = if crate::copyqueue::between_items() { piece(own, &mut buf, at) } else { Err(CANCELLED.to_string()) };
+            let done = if crate::fileops::copyqueue::between_items() { piece(own, &mut buf, at) } else { Err(CANCELLED.to_string()) };
             if let Err(why) = done {
                 trouble.note(meter, at, why);
             }
         }
     };
-    let share = crate::copyqueue::share();
+    let share = crate::fileops::copyqueue::share();
     std::thread::scope(|s| {
         for _ in 1..workers.min(count) {
             let help = || {
@@ -1944,7 +1944,7 @@ fn extract_7z(job: &Job, a: &sevenz_rust2::Archive, source: &mut BufReader<Sourc
     let another = || file.again().map(BufReader::new);
     let outbox = Outbox::default();
     let trouble = Trouble::default();
-    let share = crate::copyqueue::share();
+    let share = crate::fileops::copyqueue::share();
     let unpacked = std::thread::scope(|s| {
         let write = || {
             share.enter();
@@ -1997,7 +1997,7 @@ fn unpack_block<'a>(job: &Job, a: &sevenz_rust2::Archive, source: &mut BufReader
         let this = index;
         index += 1;
         let done = match (wanted.get(&this), outbox) {
-            _ if job.meter.stopped() || !crate::copyqueue::between_items() => Err(CANCELLED.to_string()),
+            _ if job.meter.stopped() || !crate::fileops::copyqueue::between_items() => Err(CANCELLED.to_string()),
             (Some(&(item, out)), Some(outbox)) if item.size <= SMALL_FILE => hold_item(reader, item, job).and_then(|data| outbox.put(job.meter, Small { item, out, data })),
             (Some(&(item, out)), _) => copy_item(reader, out, item, job, buf),
             (None, _) => io::copy(reader, &mut io::sink()).map(|_| ()).map_err(|e| if locked { needs_password(archive, true) } else { read_error_7z(&e) }),
@@ -2321,7 +2321,7 @@ fn extract_rar_files(job: &Job, a: &RarSet, wanted: &HashMap<usize, (&Item, &Pat
         if !begun.lock().unwrap_or_else(|e| e.into_inner()).insert(index) {
             return RarStep::Skip;
         }
-        if !crate::copyqueue::between_items() {
+        if !crate::fileops::copyqueue::between_items() {
             failed = Some(CANCELLED.to_string());
             return RarStep::Stop;
         }
@@ -3073,7 +3073,7 @@ fn pack_zip_at_once<W: Write + io::Seek>(plan: &Packing, zip: &mut zip::ZipWrite
     let stop = AtomicBool::new(false);
     // (How many pieces are in the zip; the packers wait on it when far enough ahead.)
     let written = (Mutex::new(0usize), Condvar::new());
-    let task = crate::copyqueue::share();
+    let task = crate::fileops::copyqueue::share();
     let (tx, rx) = mpsc::channel::<(usize, Result<Piece, String>)>();
     let tag = format!("{}.{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
     let result = std::thread::scope(|s| {
@@ -3580,9 +3580,9 @@ impl Meter {
         }
         let done = self.done.fetch_add(n, Ordering::Relaxed) + n;
         if self.total == 0 {
-            return crate::copyqueue::between_items();
+            return crate::fileops::copyqueue::between_items();
         }
-        crate::copyqueue::progress(1_000_000, (done.min(self.total) as u128 * 1_000_000 / self.total as u128) as u32)
+        crate::fileops::copyqueue::progress(1_000_000, (done.min(self.total) as u128 * 1_000_000 / self.total as u128) as u32)
     }
 
     fn done(&self) -> u64 {

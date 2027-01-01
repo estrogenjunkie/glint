@@ -7,10 +7,12 @@
 //! starts), so selecting, opening, Ctrl+C, Delete and the right-click menus work as in any folder.
 //! The list view (list.rs) hands its painting and its mouse and keys here while Home is on screen.
 
+pub mod recent;
+
 use crate::app::{AppState, Tab};
 use crate::fileops::same_path;
 use crate::folder::{self, Entry};
-use crate::recent::Parts;
+use recent::Parts;
 use crate::render::{Align, Renderer, TextStyle};
 use crate::theme::{size, Theme};
 use crate::ui::{Point, Rect};
@@ -253,7 +255,7 @@ pub fn short_folder(dir: &str, user: &str) -> String {
 fn under_name(e: &Entry, index: usize, parts: Parts, user: &str) -> String {
     let path = e.target().unwrap_or(&e.name);
     if index < parts.pinned {
-        return if crate::lastseen::is_network(path) { path.trim_end_matches('\\').to_string() } else { "Stored locally".into() };
+        return if crate::folder::lastseen::is_network(path) { path.trim_end_matches('\\').to_string() } else { "Stored locally".into() };
     }
     match folder::parent(path) {
         Some(dir) => short_folder(&dir, user),
@@ -350,11 +352,11 @@ pub fn paint(r: &mut Renderer, theme: &Theme, app: &AppState, tab: &Tab, home: &
                 if selected && is_tile {
                     r.fill_paint(b, theme.radius.min(6.0), &theme.accent_tint_paint);
                 } else if selected {
-                    crate::pathbar::paint_row(r, theme, b, true, &theme.accent_tint_paint, theme.select_edge, theme.select_edge_w, 0.0);
+                    crate::toolbar::pathbar::paint_row(r, theme, b, true, &theme.accent_tint_paint, theme.select_edge, theme.select_edge_w, 0.0);
                 } else if hovered && is_tile {
-                    crate::pathbar::fill_solid(r, theme, b, theme.radius.min(6.0), &theme.hover_paint);
+                    crate::toolbar::pathbar::fill_solid(r, theme, b, theme.radius.min(6.0), &theme.hover_paint);
                 } else if hovered {
-                    crate::pathbar::paint_row(r, theme, b, false, &theme.hover_paint, theme.select_edge, theme.select_edge_w, 0.01);
+                    crate::toolbar::pathbar::paint_row(r, theme, b, false, &theme.hover_paint, theme.select_edge, theme.select_edge_w, 0.01);
                 }
                 // (An older Windows' selection is dark: faded names on it take its own colour.)
                 let name_color = if (faded || e.is_hidden()) && !(selected && theme.era.old()) {
@@ -386,7 +388,7 @@ pub fn paint(r: &mut Renderer, theme: &Theme, app: &AppState, tab: &Tab, home: &
                     }
                 } else {
                     let ir = Rect::new(b.x + 12.0, b.y + (b.h - size::ICON_LARGE) / 2.0, size::ICON_LARGE, size::ICON_LARGE);
-                    if !crate::eraicons::draw_entry(r, theme.icons, &tab.folder.path, e, ir) {
+                    if !crate::retro::eraicons::draw_entry(r, theme.icons, &tab.folder.path, e, ir) {
                         let icon = app.icons.for_entry_sized(&tab.folder.path, e, true);
                         r.icon(&app.icons, icon, ir);
                     }
@@ -414,12 +416,12 @@ pub fn paint(r: &mut Renderer, theme: &Theme, app: &AppState, tab: &Tab, home: &
             let date_w = if b.w > 520.0 { DATE_W } else { 0.0 };
             let date = if home.favorites { "Date modified" } else { "Date accessed" };
             let h = b.center(b.w, 22.0);
-            crate::retrolist::header_band(r, theme, h);
+            crate::retro::retrolist::header_band(r, theme, h);
             let name = Rect::new(h.x, h.y, h.w - date_w, h.h);
-            crate::retrolist::header_item(r, theme, name, Rect::new(name.x + 12.0, name.y, name.w - 16.0, name.h), "Name", false, None, false);
+            crate::retro::retrolist::header_item(r, theme, name, Rect::new(name.x + 12.0, name.y, name.w - 16.0, name.h), "Name", false, None, false);
             if date_w > 0.0 {
                 let cell = Rect::new(name.right(), h.y, date_w, h.h);
-                crate::retrolist::header_item(r, theme, cell, cell.inset(8.0, 0.0), date, false, None, false);
+                crate::retro::retrolist::header_item(r, theme, cell, cell.inset(8.0, 0.0), date, false, None, false);
             }
             if theme.era.classic() {
                 // 98 / 2000: the list in a sunken box, as their list views were.
@@ -453,15 +455,15 @@ fn paint_era_spot(r: &mut Renderer, theme: &Theme, home: &Home, spot: Spot, b: R
     let right = area.x + area.w - 8.0 - PAD;
     match spot {
         Spot::Quick => {
-            crate::retrolist::fold(r, theme, Point::new(b.x + 12.0, b.y + b.h / 2.0), home.quick_open, hovered);
+            crate::retro::retrolist::fold(r, theme, Point::new(b.x + 12.0, b.y + b.h / 2.0), home.quick_open, hovered);
             let row = Rect::new(b.x + 6.0, b.y, right - b.x - 6.0, b.h);
-            crate::retrolist::section_title(r, theme, row, Rect::new(b.x + 24.0, b.y, b.w, b.h), "Quick access", font + 1.0);
+            crate::retro::retrolist::section_title(r, theme, row, Rect::new(b.x + 24.0, b.y, b.w, b.h), "Quick access", font + 1.0);
         }
         Spot::Lists => {
             let strip_x = b.right();
             let strip = Rect::new(strip_x, b.y - 1.0, (right - strip_x).max(0.0), b.h + 2.0);
-            crate::retrolist::list_switch_strip(r, theme, strip);
-            crate::retrolist::fold(r, theme, Point::new(b.x + 12.0, b.y + b.h / 2.0), home.lists_open, hovered);
+            crate::retro::retrolist::list_switch_strip(r, theme, strip);
+            crate::retro::retrolist::fold(r, theme, Point::new(b.x + 12.0, b.y + b.h / 2.0), home.lists_open, hovered);
         }
         Spot::Recent | Spot::Favorites => {
             let on = (spot == Spot::Favorites) == home.favorites;
@@ -469,12 +471,12 @@ fn paint_era_spot(r: &mut Renderer, theme: &Theme, home: &Home, spot: Spot, b: R
                 crate::theme::Era::Xp => Rect::new(b.x, b.bottom() - 23.0, b.w - 2.0, 23.0),
                 _ => b.center(b.w - 2.0, 24.0),
             };
-            let clock = |r: &mut Renderer, at: Rect| crate::retrolist::clock(r, theme, at);
-            let star = |r: &mut Renderer, at: Rect| crate::retrolist::favorite(r, theme, at);
+            let clock = |r: &mut Renderer, at: Rect| crate::retro::retrolist::clock(r, theme, at);
+            let star = |r: &mut Renderer, at: Rect| crate::retro::retrolist::favorite(r, theme, at);
             if spot == Spot::Recent {
-                crate::retrolist::list_switch(r, theme, rect, "Recent", on, hovered, &clock);
+                crate::retro::retrolist::list_switch(r, theme, rect, "Recent", on, hovered, &clock);
             } else {
-                crate::retrolist::list_switch(r, theme, rect, "Favourites", on, hovered, &star);
+                crate::retro::retrolist::list_switch(r, theme, rect, "Favourites", on, hovered, &star);
             }
         }
         Spot::Item(_) | Spot::ClearSearch => return false,
@@ -529,7 +531,7 @@ fn pin(r: &mut Renderer, c: Point, color: crate::theme::Color) {
 fn solid_hover(r: &mut Renderer, theme: &Theme, b: Rect) {
     let keep = r.fade();
     r.set_fade(1.0);
-    crate::pathbar::fill_solid(r, theme, b, theme.radius.min(4.0), &theme.hover_paint);
+    crate::toolbar::pathbar::fill_solid(r, theme, b, theme.radius.min(4.0), &theme.hover_paint);
     r.set_fade(keep);
 }
 
@@ -579,8 +581,8 @@ mod tests {
         let mut entries: Vec<Entry> = ["Desktop", "Downloads", "Documents", "Pictures", "Music", "Videos", "Projects"].iter().map(|n| entry(n, true)).collect();
         entries.extend(recent.iter().chain(favorites).map(|n| entry(n, false)));
         let parts = Parts { pinned: 6, recent: 7, favorites: 7 + recent.len() };
-        let mut tab = Tab::new(1, crate::recent::LOCATION.into());
-        let listing = folder::Folder { path: crate::recent::LOCATION.into(), entries, home: Some(Box::new(parts)), ..Default::default() };
+        let mut tab = Tab::new(1, recent::LOCATION.into());
+        let listing = folder::Folder { path: recent::LOCATION.into(), entries, home: Some(Box::new(parts)), ..Default::default() };
         crate::app::apply_listing(&mut tab, listing);
         (tab, parts)
     }

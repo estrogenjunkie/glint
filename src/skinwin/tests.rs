@@ -48,7 +48,7 @@ fn every_skin_colour_is_offered_once() {
     for i in 0..COLOURS.len() {
         assert_eq!(cards.iter().flat_map(|(_, r)| r).filter(|(c, ..)| *c == Ctl::Colour(i)).count(), 1, "{}", COLOURS[i].0);
     }
-    for p in crate::parts::ALL {
+    for p in crate::skin::parts::ALL {
         assert_eq!(cards.iter().flat_map(|(_, r)| r).filter(|(c, ..)| *c == Ctl::Part(p)).count(), 1, "{p:?}");
     }
     let rows: Vec<Ctl> = cards.iter().flat_map(|(_, r)| r.iter().map(|(c, ..)| *c)).collect();
@@ -723,9 +723,9 @@ fn nothing_is_cut_on_any_page() {
             // Every choice of every drop-down.
             for n in 0..8 {
                 let mut text = String::new();
-                for p in crate::parts::ALL {
-                    let choices: Vec<_> = crate::parts::choices(p).into_iter().filter_map(|(_, v)| v).collect();
-                    text += &format!("{}: {}\n", crate::parts::SPECS[p as usize].key, choices[n % choices.len()]);
+                for p in crate::skin::parts::ALL {
+                    let choices: Vec<_> = crate::skin::parts::choices(p).into_iter().filter_map(|(_, v)| v).collect();
+                    text += &format!("{}: {}\n", crate::skin::parts::SPECS[p as usize].key, choices[n % choices.len()]);
                 }
                 fn word<T>(choices: &[(T, &'static str, &'static str)], n: usize) -> &'static str {
                     choices[n % choices.len()].1

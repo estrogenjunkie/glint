@@ -167,8 +167,8 @@ fn a_duplicate_search_with_nothing_to_show_says_so_in_its_own_words() {
     assert_eq!(said(&searching(true, false, &[])).as_deref(), Some("Checking for duplicate files\u{2026}"));
     assert_eq!(said(&searching(true, true, &[])).as_deref(), Some("No duplicate files found."));
     // The words are the status bar's (dupes.rs keeps them for both).
-    assert_eq!(said(&searching(true, false, &[])).as_deref(), Some(crate::dupes::CHECKING));
-    assert_eq!(said(&searching(true, true, &[])).as_deref(), Some(crate::dupes::NONE_FOUND));
+    assert_eq!(said(&searching(true, false, &[])).as_deref(), Some(crate::search::dupes::CHECKING));
+    assert_eq!(said(&searching(true, true, &[])).as_deref(), Some(crate::search::dupes::NONE_FOUND));
     // A search for names keeps its own.
     assert_eq!(said(&searching(false, false, &[])).as_deref(), Some("Searching\u{2026}"));
     assert_eq!(said(&searching(false, true, &[])).as_deref(), Some("Nothing called \u{201c}report\u{201d} here or in the folders inside."));
@@ -312,8 +312,8 @@ fn home_scrolls() {
     let mut app = AppState::for_tests(crate::settings::Settings::default());
     let names: Vec<String> = (0..65).map(|i| format!("f{i}.txt")).collect();
     let entries = names.iter().map(|n| Entry { rare: crate::folder::Rare::at(format!("C:\\x\\{n}")), ..file(n) }).collect();
-    let parts = crate::recent::Parts { pinned: 6, recent: 6, favorites: 65 };
-    let folder = crate::folder::Folder { path: crate::recent::LOCATION.into(), entries, home: Some(Box::new(parts)), ..Default::default() };
+    let parts = crate::home::recent::Parts { pinned: 6, recent: 6, favorites: 65 };
+    let folder = crate::folder::Folder { path: crate::home::recent::LOCATION.into(), entries, home: Some(Box::new(parts)), ..Default::default() };
     crate::app::apply_listing(&mut app.tabs[0], folder);
     let mut list = ListView::new();
     let ctx = Ctx { hwnd: HWND::default(), scale: 1.0, now: 0.0, maximized: false, active: true };
@@ -423,8 +423,8 @@ fn hovering_home_redraws_only_when_the_spot_changes() {
     let mut app = AppState::for_tests(crate::settings::Settings::default());
     let names: Vec<String> = (0..30).map(|i| format!("f{i}.txt")).collect();
     let entries = names.iter().map(|n| Entry { rare: crate::folder::Rare::at(format!("C:\\x\\{n}")), ..file(n) }).collect();
-    let parts = crate::recent::Parts { pinned: 6, recent: 6, favorites: 30 };
-    let folder = crate::folder::Folder { path: crate::recent::LOCATION.into(), entries, home: Some(Box::new(parts)), ..Default::default() };
+    let parts = crate::home::recent::Parts { pinned: 6, recent: 6, favorites: 30 };
+    let folder = crate::folder::Folder { path: crate::home::recent::LOCATION.into(), entries, home: Some(Box::new(parts)), ..Default::default() };
     crate::app::apply_listing(&mut app.tabs[0], folder);
     let mut list = ListView::new();
     let ctx = Ctx { hwnd: HWND::default(), scale: 1.0, now: 0.0, maximized: false, active: true };
@@ -457,9 +457,9 @@ fn home_clear_search_empties_the_search_bar() {
     let mut app = AppState::for_tests(crate::settings::Settings::default());
     let names: Vec<String> = (0..12).map(|i| format!("f{i} \u{1F600}.txt")).collect();
     let entries = names.iter().map(|n| Entry { rare: crate::folder::Rare::at(format!("C:\\x\\{n}")), ..file(n) }).collect();
-    let parts = crate::recent::Parts { pinned: 6, recent: 6, favorites: 10 };
-    let folder = crate::folder::Folder { path: crate::recent::LOCATION.into(), entries, home: Some(Box::new(parts)), ..Default::default() };
-    app.tabs[0].path = crate::recent::LOCATION.into();
+    let parts = crate::home::recent::Parts { pinned: 6, recent: 6, favorites: 10 };
+    let folder = crate::folder::Folder { path: crate::home::recent::LOCATION.into(), entries, home: Some(Box::new(parts)), ..Default::default() };
+    app.tabs[0].path = crate::home::recent::LOCATION.into();
     crate::app::apply_listing(&mut app.tabs[0], folder);
     let mut list = ListView::new();
     let ctx = Ctx { hwnd: HWND::default(), scale: 1.0, now: 0.0, maximized: false, active: true };
@@ -533,8 +533,8 @@ fn home_keyboard_menu_opens_at_the_item() {
     let mut app = AppState::for_tests(crate::settings::Settings::default());
     let names: Vec<String> = (0..65).map(|i| format!("f{i} \u{1F600}.txt")).collect();
     let entries = names.iter().map(|n| Entry { rare: crate::folder::Rare::at(format!("C:\\x\\{n}")), ..file(n) }).collect();
-    let parts = crate::recent::Parts { pinned: 6, recent: 6, favorites: 65 };
-    let folder = crate::folder::Folder { path: crate::recent::LOCATION.into(), entries, home: Some(Box::new(parts)), ..Default::default() };
+    let parts = crate::home::recent::Parts { pinned: 6, recent: 6, favorites: 65 };
+    let folder = crate::folder::Folder { path: crate::home::recent::LOCATION.into(), entries, home: Some(Box::new(parts)), ..Default::default() };
     crate::app::apply_listing(&mut app.tabs[0], folder);
     let mut list = ListView::new();
     let ctx = Ctx { hwnd: HWND::default(), scale: 1.0, now: 0.0, maximized: false, active: true };

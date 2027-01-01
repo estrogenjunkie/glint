@@ -47,6 +47,11 @@
 //! Explorer. Something dragged over the list goes into the folder row under the mouse (which is
 //! highlighted) or into the folder on screen; near the top or bottom edge the list scrolls.
 
+pub mod foldersize;
+pub mod groups;
+pub mod media;
+pub mod views;
+
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -61,21 +66,20 @@ use crate::ui::{DragOut, DropTarget};
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDRAG, SM_CYDRAG};
 
 use crate::app::{AppState, SortKey, Tab, THIS_PC_NOTE};
-use crate::extraplaces;
+use crate::sidebar::extraplaces;
 use crate::fileops;
-use crate::parts::P;
+use crate::skin::parts::P;
 use crate::home;
 use crate::folder::{self, Entry, EntryKind};
 use crate::frame;
 use crate::icons;
-use crate::media;
-use crate::recycle::{self, BinItem};
-use crate::pathbar::{fill_box_paint, outline_box};
+use crate::fileops::recycle::{self, BinItem};
+use crate::toolbar::pathbar::{fill_box_paint, outline_box};
 use crate::render::{Align, Renderer, TextStyle, WallDraw};
 use crate::settings::{DateFormat, ListSize, SizeFormat, ViewMode};
-use crate::thumbs;
-use crate::views::{Flow, Geometry, Step, Tile, LIST_COLUMN_W, NAME_LINE_H, SCROLL_GUTTER, TILE_PAD, TILE_TEXT_GAP};
-use crate::textbox::{TextBox, TextEvent, TextEventKind};
+use crate::preview::thumbs;
+use views::{Flow, Geometry, Step, Tile, LIST_COLUMN_W, NAME_LINE_H, SCROLL_GUTTER, TILE_PAD, TILE_TEXT_GAP};
+use crate::kit::textbox::{TextBox, TextEvent, TextEventKind};
 use crate::theme::{size, ButtonStyle, Color, Paint, Theme, WallpaperFit};
 use crate::ui::{Anim, Command, Component, Ctx, CursorKind, Effect, Menu, MenuItem, MouseButton, MouseEvent, Point, Rect};
 // The right-click menus (menu.rs) and their keys.
@@ -421,7 +425,7 @@ pub struct ListView {
     page_button: Option<(Rect, Command)>,
     drag: Drag,
     /// The scroll bar's held arrow or track, repeating (an older Windows).
-    repeat: crate::retroctl::Repeat,
+    repeat: crate::retro::retroctl::Repeat,
     anim: Anim,
     /// The tab the running animation belongs to.
     anim_tab: u64,
@@ -560,7 +564,7 @@ impl ListView {
             tip_here: None,
             page_button: None,
             drag: Drag::None,
-            repeat: crate::retroctl::Repeat::default(),
+            repeat: crate::retro::retroctl::Repeat::default(),
             anim: Anim::default(),
             anim_tab: 0,
             // "One screen per notch" comes back as u32::MAX; treat it as a big step.
@@ -630,7 +634,7 @@ impl ListView {
         self.skin_text = app.theme.font_size / size::FONT;
         self.bar_w = app.theme.scrollbar_w;
         self.bar_margin = app.theme.scrollbar_margin();
-        self.arrows = crate::retroctl::arrows(&app.theme);
+        self.arrows = crate::retro::retroctl::arrows(&app.theme);
         self.edge_in = if app.theme.era.classic() && app.theme.bevels { 2.0 } else { 0.0 };
         self.home_on = Self::is_home(app.tab());
         let mode = if self.home_on { ViewMode::Details } else { app.tab().view_mode };
@@ -652,7 +656,7 @@ impl ListView {
 
     /// Whether the tab shows Home's page (home.rs) rather than rows: Home read and on screen.
     fn is_home(tab: &Tab) -> bool {
-        crate::recent::is_recent(&tab.folder.path) && tab.folder.home.is_some() && tab.search.is_none() && !tab.waiting_long()
+        crate::home::recent::is_recent(&tab.folder.path) && tab.folder.home.is_some() && tab.search.is_none() && !tab.waiting_long()
     }
 
     /// Home: the page under a point (in the page's own coordinates).
@@ -692,7 +696,7 @@ impl ListView {
             // (The items' line, lower in the heading: the gap above parts it from the group before.)
             let line = Rect::new(b.x, b.y + b.h - self.row_h.min(b.h), b.w, self.row_h.min(b.h));
             if hovered == Some(gi) {
-                crate::pathbar::paint_row(r, theme, line, false, &theme.hover_paint, theme.select_edge, theme.select_edge_w, 0.0);
+                crate::toolbar::pathbar::paint_row(r, theme, line, false, &theme.hover_paint, theme.select_edge, theme.select_edge_w, 0.0);
             }
             let cy = line.y + line.h / 2.0;
             let arrow_x = line.x + ROW_PAD + 4.0;
@@ -754,7 +758,7 @@ impl ListView {
         if recycle::is_bin(&t.folder.path) {
             return vec![Col::Name, Col::Location, Col::Modified, Col::Size, Col::Type];
         }
-        if crate::recent::is_recent(&t.folder.path) {
+        if crate::home::recent::is_recent(&t.folder.path) {
             return vec![Col::Name, Col::Folder, Col::Modified, Col::Size, Col::Type];
         }
         if extraplaces::is_machines(&t.folder.path) {
@@ -1045,10 +1049,10 @@ impl ListView {
 
     /// The mouse went down on an older Windows' scroll bar arrow or track: the first step now, the
     /// next ones on BAR_REPEAT_TIMER while the button is held.
-    fn press_bar(&mut self, tab: &mut Tab, hold: crate::retroctl::Hold, now: f64) -> Effect {
+    fn press_bar(&mut self, tab: &mut Tab, hold: crate::retro::retroctl::Hold, now: f64) -> Effect {
         self.drag = Drag::Bar;
         let wait = self.repeat.press(hold, now);
-        crate::retroctl::repeat_timer(self.hwnd, BAR_REPEAT_TIMER, Some(wait));
+        crate::retro::retroctl::repeat_timer(self.hwnd, BAR_REPEAT_TIMER, Some(wait));
         match self.bar_step(tab, hold, now) {
             Effect::None => Effect::Redraw,
             e => e,
@@ -1057,15 +1061,15 @@ impl ListView {
 
     /// One step of a held scroll bar arrow (a line) or track (a page, while the thumb hasn't
     /// reached the mouse).
-    fn bar_step(&mut self, tab: &mut Tab, hold: crate::retroctl::Hold, now: f64) -> Effect {
-        use crate::retroctl::Hold;
+    fn bar_step(&mut self, tab: &mut Tab, hold: crate::retro::retroctl::Hold, now: f64) -> Effect {
+        use crate::retro::retroctl::Hold;
         let geo = self.geo(tab);
         let from = self.scroll_target(tab);
         let amount = match hold {
             Hold::Arrow(_) if self.home_on => crate::kit::ARROW_STEP,
             Hold::Arrow(_) => geo.line(),
             Hold::Page(way) => {
-                let on = self.mouse.zip(self.thumb_at(tab, from)).is_some_and(|(p, t)| crate::retroctl::page_on(self.lane(), t, way, p));
+                let on = self.mouse.zip(self.thumb_at(tab, from)).is_some_and(|(p, t)| crate::retro::retroctl::page_on(self.lane(), t, way, p));
                 if !on {
                     return Effect::None;
                 }
@@ -1084,9 +1088,9 @@ impl ListView {
     /// stops at the end.
     pub fn repeat_due(&mut self, ctx: &Ctx, app: &mut AppState) -> Effect {
         let tab = app.tab_mut();
-        let room = crate::retroctl::Room::of(self.scroll_target(tab), self.max_scroll(tab)).toward(self.repeat.hold.way());
+        let room = crate::retro::retroctl::Room::of(self.scroll_target(tab), self.max_scroll(tab)).toward(self.repeat.hold.way());
         let (hold, steps, next) = self.repeat.fire(room, ctx.now);
-        crate::retroctl::repeat_timer(self.hwnd, BAR_REPEAT_TIMER, next);
+        crate::retro::retroctl::repeat_timer(self.hwnd, BAR_REPEAT_TIMER, next);
         let mut effect = Effect::Redraw;
         for _ in 0..steps {
             if let e @ Effect::Animate = self.bar_step(tab, hold, ctx.now) {
@@ -1180,7 +1184,7 @@ impl ListView {
         let tab = app.tab();
         let chosen = tab.selected_entries();
         // Several selected: they're renamed all at once, with a form saying how (app/forms.rs).
-        if chosen.len() > 1 && !crate::recent::is_recent(&tab.folder.path) {
+        if chosen.len() > 1 && !crate::home::recent::is_recent(&tab.folder.path) {
             return Effect::Command(Command::RenameMany);
         }
         let Some(index) = tab.focus.filter(|f| chosen.contains(f)).or(chosen.first().copied()) else { return Effect::None };
@@ -1639,11 +1643,11 @@ impl ListView {
         let tagged = extraplaces::is_tag_page(&tab.folder.path);
         // Home and Duplicates keep an order of their own until a column is clicked: till then no
         // column is the sorted one.
-        let own_order = !tab.column_now && (crate::recent::is_recent(&tab.folder.path) || tab.search.as_ref().is_some_and(|s| s.is_dupes()));
+        let own_order = !tab.column_now && (crate::home::recent::is_recent(&tab.folder.path) || tab.search.as_ref().is_some_and(|s| s.is_dupes()));
         let end = self.rect.right() - self.gutter();
         if theme.era.old() {
             // An older Windows' column titles (retrolist.rs).
-            crate::retrolist::header_band(r, theme, header);
+            crate::retro::retrolist::header_band(r, theme, header);
             let end = end.min(header.right());
             for (i, p) in self.cols.clone().iter().enumerate() {
                 let x = p.x.max(header.x);
@@ -1651,12 +1655,12 @@ impl ListView {
                 if cell.w <= 0.0 {
                     continue;
                 }
-                let label = if tagged && p.col == Col::Folder { "Location" } else { p.col.title(this_pc, bin, crate::recent::is_recent(&tab.folder.path), archive) };
+                let label = if tagged && p.col == Col::Folder { "Location" } else { p.col.title(this_pc, bin, crate::home::recent::is_recent(&tab.folder.path), archive) };
                 let right = p.col.right_aligned();
                 let text_rect = if i == 0 { Rect::new(cell.x + ROW_PAD + 4.0, cell.y, cell.w - ROW_PAD - 16.0, cell.h) } else { cell.inset(10.0, 0.0) };
                 let sorted = p.col.sort_key() == Some(tab.sort) && tab.custom_here().is_none() && !own_order && !(this_pc && p.col == Col::Free && tab.sort != SortKey::Date);
                 let hot = hover_col == Some(p.col) && p.col.sort_key().is_some();
-                crate::retrolist::header_item(r, theme, cell, text_rect, label, right, sorted.then_some(tab.descending), hot);
+                crate::retro::retrolist::header_item(r, theme, cell, text_rect, label, right, sorted.then_some(tab.descending), hot);
             }
             return;
         }
@@ -1667,16 +1671,16 @@ impl ListView {
                 continue;
             }
             if hover_col == Some(p.col) && p.col.sort_key().is_some() {
-                crate::pathbar::fill_solid(r, theme, cell, 0.0, &theme.hover_paint);
+                crate::toolbar::pathbar::fill_solid(r, theme, cell, 0.0, &theme.hover_paint);
             }
             if theme.bevels {
-                crate::pathbar::bevel(r, theme, cell, true, theme.list_header.base());
+                crate::toolbar::pathbar::bevel(r, theme, cell, true, theme.list_header.base());
             }
             if i > 0 {
                 // The line between two column titles (none in most skins).
                 r.fill_rect(Rect::new(cell.x, cell.y, 1.0, cell.h), theme.column_line);
             }
-            let label = if tagged && p.col == Col::Folder { "Location" } else { p.col.title(this_pc, bin, crate::recent::is_recent(&tab.folder.path), archive) };
+            let label = if tagged && p.col == Col::Folder { "Location" } else { p.col.title(this_pc, bin, crate::home::recent::is_recent(&tab.folder.path), archive) };
             let right = p.col.right_aligned();
             let text_rect = if i == 0 { Rect::new(cell.x + ROW_PAD + 4.0, cell.y, cell.w - ROW_PAD - 16.0, cell.h) } else { cell.inset(10.0, 0.0) };
             let mut style = TextStyle::new(theme.list_header_text).align(if right { Align::Right } else { Align::Left });
@@ -1800,7 +1804,7 @@ impl ListView {
                 _ if self.mouse.is_some_and(|p| self.near_track(p)) => ThumbState::Hover,
                 _ => ThumbState::Rest,
             };
-            let room = crate::retroctl::Room::of(tab.scroll, self.max_scroll(tab));
+            let room = crate::retro::retroctl::Room::of(tab.scroll, self.max_scroll(tab));
             paint_scrollbar(r, theme, self.lane(), thumb, state, room);
         }
         self.paint_tip(r, theme);
@@ -1829,7 +1833,7 @@ impl ListView {
             if recycle::is_bin(&tab.path) {
                 return Some(Page { glyph: Glyph::Bin, title: "The Recycle Bin is empty".into(), hint: "Deleted files show up here.", button: None });
             }
-            if crate::recent::is_recent(&tab.path) {
+            if crate::home::recent::is_recent(&tab.path) {
                 return None;
             }
             return Some(Page::of_place(&tab.path).unwrap_or_else(|| Page::empty_folder(&tab.path)));
@@ -1891,14 +1895,14 @@ impl ListView {
             // Find duplicates with nothing to show says what the status bar says (dupes.rs).
             let dupes = s.is_dupes();
             Some(if !s.done {
-                if dupes { crate::dupes::CHECKING } else { "Searching\u{2026}" }.to_string()
+                if dupes { crate::search::dupes::CHECKING } else { "Searching\u{2026}" }.to_string()
             } else if let Some(err) = s.listing.error.as_ref().filter(|_| s.listing.path == tab.path) {
                 err.clone() // the folder itself can't be read (gone, no permission)
             } else if dupes && !tab.folder.entries.is_empty() {
                 // It found some, and the search bar hides them all: said as in any folder.
                 format!("No items match \u{201c}{}\u{201d}.", tab.filter)
             } else if dupes {
-                crate::dupes::NONE_FOUND.to_string()
+                crate::search::dupes::NONE_FOUND.to_string()
             } else if s.query.contains('"') {
                 // Words in quotes (looked for inside files): shown as typed, quotes and all.
                 format!("Nothing found for {} here{}.", s.query.trim(), if s.deep { " or in the folders inside" } else { "" })
@@ -1912,7 +1916,7 @@ impl ListView {
                 return Some(format!("{}.", p.title));
             } else if recycle::is_bin(&tab.path) {
                 "The Recycle Bin is empty."
-            } else if crate::recent::is_recent(&tab.path) {
+            } else if crate::home::recent::is_recent(&tab.path) {
                 "Files you open show up here."
             } else {
                 "This folder is empty."
@@ -2111,22 +2115,22 @@ impl ListView {
             let label_only = theme.era.classic();
             let (lit, label_paint) = self.classic_label(theme);
             // The skin's list-rows: every other row a shade darker (under the selection).
-            if rows_look == crate::parts::ListRows::Stripes && row % 2 == 1 {
+            if rows_look == crate::skin::parts::ListRows::Stripes && row % 2 == 1 {
                 r.fill_rect(line, theme.text.with_alpha(STRIPE_ALPHA));
             }
             if selected {
                 if !label_only {
-                    crate::pathbar::paint_row(r, theme, line, true, &theme.accent_tint_paint, theme.select_edge, theme.select_edge_w, 0.0);
+                    crate::toolbar::pathbar::paint_row(r, theme, line, true, &theme.accent_tint_paint, theme.select_edge, theme.select_edge_w, 0.0);
                 }
             } else if hover == Some(row) || dropping {
-                crate::pathbar::paint_row(r, theme, line, false, &theme.hover_paint, theme.select_edge, theme.select_edge_w, 0.0);
+                crate::toolbar::pathbar::paint_row(r, theme, line, false, &theme.hover_paint, theme.select_edge, theme.select_edge_w, 0.0);
             }
             if dropping {
                 r.stroke_rect(line, 1.0, theme.accent);
             }
             // The skin's list-rows: lines, a thin line under each row; column-lines: a line between
             // the columns, down the rows.
-            if rows_look == crate::parts::ListRows::Lines {
+            if rows_look == crate::skin::parts::ListRows::Lines {
                 r.fill_rect(Rect::new(line.x, line.bottom() - 1.0, line.w, 1.0), theme.line);
             }
             if column_lines {
@@ -2158,7 +2162,7 @@ impl ListView {
             }
             let icon_rect = Rect::new(line.x + ROW_PAD + offset, y + (row_h - self.icon) / 2.0, self.icon, self.icon);
             Self::tint_icon(r, theme, label_only && selected && lit);
-            if !crate::eraicons::draw_entry(r, theme.icons, &tab.folder.path, e, icon_rect) {
+            if !crate::retro::eraicons::draw_entry(r, theme.icons, &tab.folder.path, e, icon_rect) {
                 let icon = if large { app.icons.for_entry_sized(&tab.folder.path, e, true) } else { app.icons.for_entry(&tab.folder.path, e) };
                 r.icon(&app.icons, icon, icon_rect);
             }
@@ -2191,7 +2195,7 @@ impl ListView {
                 let label = Rect::new(r.snap(name_x - 2.0), r.snap(y + 1.0), w + 4.0, (row_h - 2.0).round());
                 r.fill_paint(label, 0.0, &label_paint);
                 if tab.focus == Some(index) && lit {
-                    crate::retroctl::dotted(r, label, theme.selection_text);
+                    crate::retro::retroctl::dotted(r, label, theme.selection_text);
                 }
             }
             r.text(&shown, name_box, &name_style);
@@ -2252,19 +2256,19 @@ impl ListView {
                 let label = Rect::new(r.snap(name_x - 2.0), r.snap(cell.y + 1.0), w.ceil() + 4.0, (cell.h - 2.0).round());
                 r.fill_paint(label, 0.0, &label_paint);
                 if tab.focus == Some(index) && lit {
-                    crate::retroctl::dotted(r, label, theme.selection_text);
+                    crate::retro::retroctl::dotted(r, label, theme.selection_text);
                 }
             } else if selected {
-                crate::pathbar::paint_row(r, theme, item, true, &theme.accent_tint_paint, theme.select_edge, theme.select_edge_w, 0.0);
+                crate::toolbar::pathbar::paint_row(r, theme, item, true, &theme.accent_tint_paint, theme.select_edge, theme.select_edge_w, 0.0);
             } else if hover == Some(row) || dropping {
-                crate::pathbar::paint_row(r, theme, item, false, &theme.hover_paint, theme.select_edge, theme.select_edge_w, 0.0);
+                crate::toolbar::pathbar::paint_row(r, theme, item, false, &theme.hover_paint, theme.select_edge, theme.select_edge_w, 0.0);
             }
             if dropping {
                 r.stroke_rect(item, 1.0, theme.accent);
             }
             let icon_rect = Rect::new(cell.x + ROW_PAD, cell.y + (cell.h - self.icon) / 2.0, self.icon, self.icon);
             Self::tint_icon(r, theme, label_only && selected && lit);
-            if !crate::eraicons::draw_entry(r, theme.icons, &tab.folder.path, e, icon_rect) {
+            if !crate::retro::eraicons::draw_entry(r, theme.icons, &tab.folder.path, e, icon_rect) {
                 let icon = if large { app.icons.for_entry_sized(&tab.folder.path, e, true) } else { app.icons.for_entry(&tab.folder.path, e) };
                 r.icon(&app.icons, icon, icon_rect);
             }
@@ -2305,7 +2309,7 @@ impl ListView {
             } else if hover == Some(row) || dropping {
                 let keep = r.fade();
                 r.set_fade(1.0);
-                crate::pathbar::under_box(r, theme, tile, 0.0, &theme.hover_paint);
+                crate::toolbar::pathbar::under_box(r, theme, tile, 0.0, &theme.hover_paint);
                 fill_box_paint(r, theme, tile, 0.0, &theme.hover_paint);
                 r.set_fade(keep);
             }
@@ -2332,7 +2336,7 @@ impl ListView {
                 let label = Rect::new(r.snap(name.x + (name.w - w) / 2.0 - 2.0), r.snap(name.y), w + 4.0, (lines * NAME_LINE_H + 1.0).round());
                 r.fill_paint(label, 0.0, &label_paint);
                 if tab.focus == Some(index) && lit {
-                    crate::retroctl::dotted(r, label, theme.selection_text);
+                    crate::retro::retroctl::dotted(r, label, theme.selection_text);
                 }
             }
             r.text_wrapped(shown_name(e, hide_ext), name, &style);
@@ -2479,7 +2483,7 @@ pub enum ThumbState {
     Hover,
     Dragged,
     /// An older Windows' arrow button or track held down.
-    Held(crate::retroctl::Hold),
+    Held(crate::retro::retroctl::Hold),
 }
 
 /// An item's picture in the box `b` (see `ListView::paint_picture`); `scale` is the screen's.
@@ -2517,7 +2521,7 @@ pub(crate) fn picture(r: &mut Renderer, theme: &Theme, app: &AppState, dir: &str
     // Not made yet (or Windows has none): the list's own big icon.
     let s = size::ICON_LARGE.min(b.w);
     let at = Rect::new(b.x + (b.w - s) / 2.0, b.y + (b.h - s) / 2.0, s, s);
-    if !crate::eraicons::draw_entry(r, theme.icons, dir, e, at) {
+    if !crate::retro::eraicons::draw_entry(r, theme.icons, dir, e, at) {
         let icon = app.icons.for_entry_sized(dir, e, true);
         r.icon(&app.icons, icon, at);
     }
@@ -2551,12 +2555,12 @@ pub fn bar_in_use(while_used: bool, mouse_in: bool, held: bool) -> bool {
     !while_used || mouse_in || held
 }
 
-pub fn paint_scrollbar(r: &mut Renderer, theme: &Theme, lane: Rect, thumb: Rect, state: ThumbState, room: crate::retroctl::Room) {
+pub fn paint_scrollbar(r: &mut Renderer, theme: &Theme, lane: Rect, thumb: Rect, state: ThumbState, room: crate::retro::retroctl::Room) {
     if theme.era.old() {
-        let hold = if let ThumbState::Held(h) = state { h } else { crate::retroctl::Hold::None };
+        let hold = if let ThumbState::Held(h) = state { h } else { crate::retro::retroctl::Hold::None };
         let hot = matches!(state, ThumbState::Hover | ThumbState::Held(_));
-        let look = crate::retroctl::BarLook { hot, dragged: state == ThumbState::Dragged, hold, room };
-        return crate::retroctl::scrollbar(r, theme, lane, thumb, look);
+        let look = crate::retro::retroctl::BarLook { hot, dragged: state == ThumbState::Dragged, hold, room };
+        return crate::retro::retroctl::scrollbar(r, theme, lane, thumb, look);
     }
     let upright = thumb.h >= thumb.w;
     if !theme.scrollbar_track.is_clear() {
@@ -2575,7 +2579,7 @@ pub fn paint_scrollbar(r: &mut Renderer, theme: &Theme, lane: Rect, thumb: Rect,
     };
     r.fill_paint(thumb, radius, &paint);
     if theme.bevels {
-        crate::pathbar::bevel(r, theme, thumb, true, paint.base());
+        crate::toolbar::pathbar::bevel(r, theme, thumb, true, paint.base());
     } else if theme.scrollbar_border.a > 0.0 {
         r.stroke_round_rect(thumb.inset(0.5, 0.5), (radius - 0.5).max(0.0), 1.0, theme.scrollbar_border);
     }
@@ -2675,13 +2679,13 @@ impl ListView {
         // What the listing says about them goes along, so Windows needn't look each one up on disk
         // again (not Home's: its dates are when files were opened; nor a tag's page's, where an item
         // on a drive that didn't answer has none).
-        if !crate::recent::is_recent(&tab.folder.path) && !extraplaces::is_tag_page(&tab.folder.path) {
+        if !crate::home::recent::is_recent(&tab.folder.path) && !extraplaces::is_tag_page(&tab.folder.path) {
             let listed = entries
                 .iter()
                 .zip(&names)
-                .map(|(e, name)| crate::dragdrop::Listed { name: name.clone(), attributes: e.attributes, size: e.size, modified: e.modified, created: e.created })
+                .map(|(e, name)| crate::fileops::dragdrop::Listed { name: name.clone(), attributes: e.attributes, size: e.size, modified: e.modified, created: e.created })
                 .collect();
-            crate::dragdrop::about_to_drag(&folder, listed);
+            crate::fileops::dragdrop::about_to_drag(&folder, listed);
         }
         Some(DragOut { folder, names, right: p.button == MouseButton::Right })
     }
@@ -2862,7 +2866,7 @@ impl Component for ListView {
             r.fill_paint(self.wall_area.unwrap_or(self.rect), 0.0, &theme.panel_paint);
             self.paint_wallpaper(r, theme);
         }
-        if crate::diskspace::is_disk(&tab.path) {
+        if crate::diskpage::diskspace::is_disk(&tab.path) {
             self.disk.paint(r, theme, app, self.rect);
             r.pop_clip();
             return;
@@ -2879,7 +2883,7 @@ impl Component for ListView {
                     _ if self.mouse.is_some_and(|p| self.near_track(p)) => ThumbState::Hover,
                     _ => ThumbState::Rest,
                 };
-                let room = crate::retroctl::Room::of(tab.scroll, self.max_scroll(tab));
+                let room = crate::retro::retroctl::Room::of(tab.scroll, self.max_scroll(tab));
                 paint_scrollbar(r, theme, self.lane(), thumb, state, room);
             }
             r.pop_clip();
@@ -2893,12 +2897,12 @@ impl Component for ListView {
         r.pop_clip();
         self.painted_hover = self.hover_key(tab);
         if theme.bevels {
-            crate::pathbar::bevel(r, theme, self.rect, false, theme.window);
+            crate::toolbar::pathbar::bevel(r, theme, self.rect, false, theme.window);
         }
     }
 
     fn cursor(&self, p: Point, app: &AppState) -> CursorKind {
-        if crate::diskspace::is_disk(&app.tab().path) {
+        if crate::diskpage::diskspace::is_disk(&app.tab().path) {
             return self.disk.cursor(p);
         }
         if matches!(self.drag, Drag::Column { .. }) || self.edge_at(p).is_some() {
@@ -2915,7 +2919,7 @@ impl Component for ListView {
     }
 
     fn mouse_move(&mut self, ctx: &Ctx, e: &MouseEvent, app: &mut AppState) -> Effect {
-        if crate::diskspace::is_disk(&app.tab().path) {
+        if crate::diskpage::diskspace::is_disk(&app.tab().path) {
             return self.disk.mouse_move(e, crate::kit::Bar::of(&app.theme));
         }
         // (The mouse coming in shows a scroll bar that only shows while it's in use.)
@@ -2991,7 +2995,7 @@ impl Component for ListView {
     fn mouse_leave(&mut self, _ctx: &Ctx, app: &mut AppState) -> Effect {
         self.drop_tip();
         self.tip_wait = None;
-        if crate::diskspace::is_disk(&app.tab().path) {
+        if crate::diskpage::diskspace::is_disk(&app.tab().path) {
             return self.disk.mouse_leave();
         }
         self.mouse = None;
@@ -3000,7 +3004,7 @@ impl Component for ListView {
 
     fn mouse_down(&mut self, ctx: &Ctx, e: &MouseEvent, app: &mut AppState) -> Effect {
         self.drop_tip();
-        if crate::diskspace::is_disk(&app.tab().path) {
+        if crate::diskpage::diskspace::is_disk(&app.tab().path) {
             let done = self.disk.mouse_down(ctx, e, app);
             // (What opened a folder: the second click of a double-click mustn't open what is there.)
             if matches!(done, Effect::Command(_)) {
@@ -3078,8 +3082,8 @@ impl Component for ListView {
             if self.near_track(e.pos) {
                 if let Some(thumb) = self.thumb(tab) {
                     // An older Windows' arrow buttons: a line up or down, again and again while held.
-                    if let Some(held) = crate::retroctl::arrow_at(self.lane(), self.arrows, e.pos) {
-                        return self.press_bar(tab, crate::retroctl::Hold::Arrow(held), ctx.now);
+                    if let Some(held) = crate::retro::retroctl::arrow_at(self.lane(), self.arrows, e.pos) {
+                        return self.press_bar(tab, crate::retro::retroctl::Hold::Arrow(held), ctx.now);
                     }
                     let (pos, start, end) = if sideways && !self.home_on { (e.pos.x, thumb.x, thumb.right()) } else { (e.pos.y, thumb.y, thumb.bottom()) };
                     if pos >= start && pos < end {
@@ -3088,8 +3092,8 @@ impl Component for ListView {
                     }
                     // Its track pages on while held, until the thumb reaches the mouse.
                     if self.arrows > 0.0 {
-                        let way = if pos < start { crate::retroctl::Held::Start } else { crate::retroctl::Held::End };
-                        return self.press_bar(tab, crate::retroctl::Hold::Page(way), ctx.now);
+                        let way = if pos < start { crate::retro::retroctl::Held::Start } else { crate::retro::retroctl::Held::End };
+                        return self.press_bar(tab, crate::retro::retroctl::Hold::Page(way), ctx.now);
                     }
                     let from = if self.anim.running() { self.anim.target() } else { tab.scroll };
                     let target = from + if pos < start { -page } else { page };
@@ -3195,13 +3199,13 @@ impl Component for ListView {
     }
 
     fn mouse_up(&mut self, ctx: &Ctx, e: &MouseEvent, app: &mut AppState) -> Effect {
-        if crate::diskspace::is_disk(&app.tab().path) {
+        if crate::diskpage::diskspace::is_disk(&app.tab().path) {
             return self.disk.mouse_up();
         }
         if self.drag != Drag::None {
             self.drag = Drag::None;
             if self.repeat.release() {
-                crate::retroctl::repeat_timer(self.hwnd, BAR_REPEAT_TIMER, None);
+                crate::retro::retroctl::repeat_timer(self.hwnd, BAR_REPEAT_TIMER, None);
             }
             return Effect::Redraw;
         }
@@ -3273,7 +3277,7 @@ impl Component for ListView {
         if self.opened_at.take().is_some_and(|t| ctx.now - t <= double_time + 0.1) {
             return Effect::None;
         }
-        if crate::diskspace::is_disk(&app.tab().path) {
+        if crate::diskpage::diskspace::is_disk(&app.tab().path) {
             return self.disk.double_click(ctx, e, app);
         }
         if e.button != MouseButton::Left || !self.rows_area().contains(e.pos) || self.near_track(e.pos) {
@@ -3305,7 +3309,7 @@ impl Component for ListView {
 
     fn wheel(&mut self, ctx: &Ctx, e: &MouseEvent, app: &mut AppState) -> Effect {
         self.drop_tip();
-        if crate::diskspace::is_disk(&app.tab().path) {
+        if crate::diskpage::diskspace::is_disk(&app.tab().path) {
             return self.disk.wheel(e);
         }
         self.cancel_slow_click();
@@ -3335,7 +3339,7 @@ impl Component for ListView {
 
     fn key_down(&mut self, ctx: &Ctx, vk: u16, mods: crate::ui::Mods, app: &mut AppState) -> Effect {
         self.drop_tip();
-        if crate::diskspace::is_disk(&app.tab().path) {
+        if crate::diskpage::diskspace::is_disk(&app.tab().path) {
             use crate::keymap::Action as A;
             return match crate::keymap::KeyMap::of_settings(&app.settings).find(crate::keymap::Chord::of(vk, mods)) {
                 // (Something deleted here comes back here.)
@@ -3446,7 +3450,7 @@ impl Component for ListView {
         if recycle::is_bin(&tab.path) {
             return Some(DropTarget::RecycleBin);
         }
-        if crate::recent::is_recent(&tab.path) || extraplaces::is_network(&tab.path) || extraplaces::is_tag_page(&tab.path) {
+        if crate::home::recent::is_recent(&tab.path) || extraplaces::is_network(&tab.path) || extraplaces::is_tag_page(&tab.path) {
             return None;
         }
         // A folder that couldn't be read (gone, no permission) takes nothing.
@@ -3501,7 +3505,7 @@ impl Component for ListView {
         if self.rect.w <= 0.0 || self.rect.h <= 0.0 {
             return false;
         }
-        if crate::diskspace::is_disk(&app.tab().path) {
+        if crate::diskpage::diskspace::is_disk(&app.tab().path) {
             return self.disk.tick(now, app);
         }
         self.take_size(app);

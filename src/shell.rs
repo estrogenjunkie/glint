@@ -138,7 +138,7 @@ pub fn work_changed() {
 /// else running at the same time always comes first, and Glint packs and copies on what's left.
 /// Otherwise efficiency mode when hidden, or Windows decides.
 fn set_mode(hidden: bool) {
-    if crate::copyqueue::busy() {
+    if crate::fileops::copyqueue::busy() {
         set_power(Power::Full);
     } else if hidden {
         set_power(Power::Efficiency);

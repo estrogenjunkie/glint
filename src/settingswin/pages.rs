@@ -289,7 +289,7 @@ pub fn after_change(key: &str, before: &Settings, app: &mut AppState) -> Option<
         }
         // The Win+E catcher starts or ends, and its Run value comes or goes (catcher.rs).
         "WinEAfterQuit" => {
-            crate::catcher::sync(crate::catcher::wanted(app.settings.win_e_after_quit));
+            crate::life::catcher::sync(crate::life::catcher::wanted(app.settings.win_e_after_quit));
             None
         }
         // Every tab is sorted again (by the rules, or by its column).

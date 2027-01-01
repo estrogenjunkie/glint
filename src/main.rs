@@ -42,103 +42,41 @@
 
 #![windows_subsystem = "windows"]
 
-mod anim;
-mod waves;
-mod bugreport;
-mod catcher;
-mod testhide;
-mod archive;
-mod lastseen;
-mod fastbin;
-mod fastcopy;
 mod app;
-mod codebox;
-mod complete;
-mod ask;
+mod archive;
 mod details;
-mod eject;
-mod eraicons;
-mod extraplaces;
-mod skinmenu;
-mod dragdrop;
-mod droplist;
 mod diskpage;
-mod diskspace;
-mod directlaunch;
-mod dupes;
 mod fileops;
 mod folder;
-mod foldersize;
-mod form;
 mod frame;
+mod home;
 mod icons;
-mod inuse;
-mod life;
-// "Show in folder" from a browser: the file gets selected.
-mod showinfolder;
 mod keymap;
 mod kit;
-mod home;
-mod highlight;
+mod life;
 mod list;
 mod log;
-mod lucide;
-// The chrome logo in the title bars (its pictures are baked in from res/logo).
-mod logo;
-mod media;
 mod menu;
-mod menuicons;
-mod commandbox;
-mod parts;
-mod pathbar;
-mod peek;
-mod popup;
 mod preview;
-mod recent;
-mod recycle;
-mod retro;
-mod retrotool;
-mod retrolist;
-mod retroctl;
-mod registry;
 mod render;
+mod retro;
+mod rightpane;
 mod search;
-mod searchindex;
 mod settings;
 mod settingswin;
 mod shell;
-mod shellmenu;
+mod sidebar;
 mod skin;
 mod skinwin;
-mod sortrecipe;
 mod sortwin;
-mod rightpane;
-mod sidebar;
-mod sideicons;
 mod status;
 mod tags;
-mod textbox;
 mod theme;
-mod thumbs;
 mod titlebar;
 mod toolbar;
-mod tray;
 mod ui;
-mod undo;
-mod copyqueue;
-mod queuebox;
 mod update;
-mod updatewin;
-// Where the file list puts its items in each view (details, list, icons, tree).
-mod video;
-mod wallgif;
-mod views;
-mod groups;
-mod watch;
 mod window;
-mod winekey;
-mod winutil;
-mod workspaces;
 
 use std::time::{Duration, Instant};
 
@@ -210,7 +148,7 @@ fn main() {
     }
     // "Temp Win+E Fix": only the Win+E catcher, no window (catcher.rs).
     if switches.win_e_catcher {
-        catcher::run();
+        life::catcher::run();
         return;
     }
     // Control Panel, "shell:" places and the like: File Explorer shows them.
@@ -227,7 +165,7 @@ fn main() {
     // this one ends. An extra window (Ctrl+N) and --bench are windows of their own.
     // A browser's "Show in folder" starts Glint with the folder only, then asks which file to
     // select: a stand-in waits for that question (showinfolder.rs), without holding the folder up.
-    let stand_in = if bench || switches.new_window || switches.background { None } else { target.as_ref().and_then(showinfolder::start) };
+    let stand_in = if bench || switches.new_window || switches.background { None } else { target.as_ref().and_then(life::showinfolder::start) };
     let main = if bench || switches.new_window {
         false
     } else {
@@ -313,7 +251,7 @@ fn main() {
         log::line(&format!("first start after updating to {v} automatically"));
     }
     // (Test copies only: every window stays off the screen and leaves the focus alone.)
-    testhide::start();
+    frame::testhide::start();
     let hwnd = match window::create(app, window::Options { bench, started, main, hidden }) {
         Ok(h) => h,
         Err(e) => {

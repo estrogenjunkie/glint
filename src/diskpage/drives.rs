@@ -2,9 +2,9 @@
 //! on it, as big as they are and in their type's colour. A click on one opens its folder.
 
 use super::things::{big_things, box_color, ink_on, percent, squares, Is, Thing, SMALLER};
-use crate::diskspace::{Kind, Look};
+use crate::diskpage::diskspace::{Kind, Look};
 use crate::folder;
-use crate::lucide;
+use crate::menu::lucide;
 use crate::render::{Align, Renderer, TextStyle};
 use crate::theme::{Color, Theme};
 use crate::ui::{Point, Rect};
@@ -152,7 +152,7 @@ impl Drives {
             }
             x += w + GAP;
         }
-        self.kinds = Kind::ALL.iter().map(|&k| (k, kinds[k.index()])).filter(|k| k.1 >= crate::diskspace::SHOWN).collect();
+        self.kinds = Kind::ALL.iter().map(|&k| (k, kinds[k.index()])).filter(|k| k.1 >= crate::diskpage::diskspace::SHOWN).collect();
         self.kinds.sort_by(|a, b| b.1.cmp(&a.1));
         self.key = Some(key);
     }

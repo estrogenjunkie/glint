@@ -2,10 +2,10 @@
 //! the Recycle Bin. Each knows its size, where it opens and its right-click menu, so every view
 //! does the same with it. Also the colours, and boxes laid out by size.
 
-use crate::diskspace::{Kind, Look, Node, What, GAME_FOLDERS};
+use crate::diskpage::diskspace::{Kind, Look, Node, What, GAME_FOLDERS};
 use crate::folder;
-use crate::menuicons::MenuIcon;
-use crate::recycle;
+use crate::menu::menuicons::MenuIcon;
+use crate::fileops::recycle;
 use crate::theme::{Color, Theme};
 use crate::ui::{Command, MenuItem, Rect};
 

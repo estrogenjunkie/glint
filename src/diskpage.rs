@@ -10,6 +10,8 @@
 //! Everything in them opens its real folder in Glint and has a right-click menu
 //! (diskpage/things.rs). The scan itself is diskspace.rs; the app keeps one per drive (app/disk.rs).
 
+pub mod diskspace;
+
 mod drives;
 mod ring;
 mod things;
@@ -23,10 +25,10 @@ use self::things::{kind_color, percent, Is, Thing};
 use self::tree::Tree;
 use crate::app::disk::DiskLook;
 use crate::app::AppState;
-use crate::diskspace::{self, Kind, Look};
+use diskspace::{Kind, Look};
 use crate::folder;
 use crate::kit::{self, Bar, Scroller};
-use crate::lucide;
+use crate::menu::lucide;
 use crate::render::{Align, Renderer, RingPiece, TextStyle};
 use crate::settings::DiskView;
 use crate::theme::{size, Color, Theme};
@@ -485,7 +487,7 @@ impl DiskPage {
             }
             things::PICK_DELETE if t.can_delete() => Effect::Command(Command::DeleteItems(vec![t.path()])),
             things::PICK_PROPERTIES => {
-                if !crate::shellmenu::properties(ctx.hwnd, vec![t.path()]) {
+                if !crate::menu::shellmenu::properties(ctx.hwnd, vec![t.path()]) {
                     app.say("Failed to show the properties. Try again.");
                 }
                 Effect::Redraw
@@ -861,7 +863,7 @@ impl DiskPage {
             return;
         }
         let s = *self.scroller(which);
-        kit::scrollbar(r, theme, place.track, &s, hover, crate::retroctl::Hold::None);
+        kit::scrollbar(r, theme, place.track, &s, hover, crate::retro::retroctl::Hold::None);
         self.spots.push((Spot::Bar(which), Shape::Box(place.lane)));
     }
 

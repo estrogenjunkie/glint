@@ -558,7 +558,7 @@ fn in_use(archive: &Path, e: &io::Error) -> String {
     const ERROR_LOCK_VIOLATION: i32 = 33;
     let name = archive.file_name().unwrap_or_default().to_string_lossy();
     match e.raw_os_error() {
-        Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION) => crate::inuse::open_in(&archive.to_string_lossy()).unwrap_or_else(|| format!("\u{201c}{name}\u{201d} is open in another program. Close it there and try again.")),
+        Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION) => crate::fileops::inuse::open_in(&archive.to_string_lossy()).unwrap_or_else(|| format!("\u{201c}{name}\u{201d} is open in another program. Close it there and try again.")),
         _ if e.kind() == io::ErrorKind::NotFound => format!("\u{201c}{name}\u{201d} isn't there any more."),
         _ if e.kind() == io::ErrorKind::PermissionDenied => format!("Glint isn't allowed to change \u{201c}{name}\u{201d}. It may be open in another program."),
         _ => format!("Failed to change \u{201c}{name}\u{201d} ({e})."),

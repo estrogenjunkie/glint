@@ -10,7 +10,7 @@
 use super::files::AfterJob;
 use super::AppState;
 use crate::fileops::{DropHow, Job};
-use crate::{archive, folder, recycle, watch};
+use crate::{archive, fileops::recycle, folder, folder::watch};
 
 impl AppState {
     /// The tab shown in the other half, while split view is on (never the active tab).
