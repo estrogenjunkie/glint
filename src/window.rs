@@ -1208,7 +1208,8 @@ fn run_files_menu(hwnd: HWND, ptr: *mut Window, part: Part, mut menu: FilesMenu,
         match &built {
             Some(b) => pick = popup::show(hwnd, at, &menu.menu, 0, Some(b), true),
             None => {
-                // Windows' items didn't come in time for the first menu: ask again for the whole one.
+                // Windows wasn't asked for its items (they aren't shown in Glint's menu), or they
+                // didn't come in time: ask for its whole menu now.
                 if let Some(w) = menu.windows.as_mut() {
                     w.full = true;
                 }
@@ -4002,10 +4003,12 @@ impl Window {
     // ------------------------------------------------------------ right-click menus with Windows' items
 
     /// Opens a right-click menu for files: at once without Windows' items, or once the shell
-    /// thread has built them (WM_APP_SHELL_MENU), or after MENU_WAIT_MS without them.
+    /// thread has built them (WM_APP_SHELL_MENU), or after MENU_WAIT_MS without them. They're only
+    /// asked for when they're going to be seen: that takes about a tenth of a second, and one of
+    /// Windows' own add-ons (Work Folders) leaves a thread behind every time.
     fn open_files_menu(&mut self, part: Part, menu: FilesMenu) {
         self.drop_pending_menu();
-        if let Some(req) = menu.windows.clone() {
+        if let Some(req) = menu.windows.clone().filter(|req| req.full || self.app.settings.shell_items_in_menu) {
             let wait = if req.full { WHOLE_MENU_WAIT_MS } else { MENU_WAIT_MS };
             if let Some(session) = shellmenu::request(self.hwnd, req) {
                 // SAFETY: a one-off timer on our own window.
