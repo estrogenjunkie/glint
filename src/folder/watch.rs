@@ -117,6 +117,27 @@ pub fn can_watch(path: &str) -> bool {
 
 // ---------------------------------------------------------------- the app's side
 
+/// Which changes a watch with a filter reports, by the changed item's path below the folder and
+/// whether it has just come there (made, moved or renamed in). The filter sees every change; ("",
+/// true) says that changes may have been missed.
+pub type Filter = Arc<dyn Fn(&str, bool) -> bool + Send + Sync>;
+
+/// What a watch with a filter looks at: the filter, and whether everything below the folder is
+/// watched or only the folder's own items.
+#[derive(Clone)]
+struct Only {
+    below: bool,
+    filter: Filter,
+}
+
+/// Whether the filter wants any of these changes. It is shown all of them.
+fn wanted(filter: &Filter, list: &[(u32, String)]) -> bool {
+    list.iter().fold(false, |any, (action, name)| {
+        let came = *action == FILE_ACTION_ADDED.0 || *action == FILE_ACTION_RENAMED_NEW_NAME.0;
+        filter(name, came) | any
+    })
+}
+
 /// The folder watch of the active tab. Lives in AppState, on the UI thread.
 pub struct Watcher {
     current: Option<Current>,
@@ -127,6 +148,8 @@ pub struct Watcher {
     next_id: u64,
     /// The shortest time between two reports, in ms (see `set_gap`).
     gap_ms: u32,
+    /// Report only some changes (the Git status column's watches, app/git.rs).
+    only: Option<Only>,
 }
 
 /// The watch that is running.
@@ -141,7 +164,15 @@ struct Current {
 impl Watcher {
     pub fn new(hwnd: Arc<AtomicIsize>) -> Watcher {
         let (tx, rx) = channel();
-        Watcher { current: None, tx, rx, hwnd, next_id: 1, gap_ms: 0 }
+        Watcher { current: None, tx, rx, hwnd, next_id: 1, gap_ms: 0, only: None }
+    }
+
+    /// A watch that reports only the changes `filter` picks out, from the folder itself or
+    /// (`below`) from anywhere under it.
+    pub fn only(hwnd: Arc<AtomicIsize>, below: bool, filter: Filter) -> Watcher {
+        let mut w = Watcher::new(hwnd);
+        w.only = Some(Only { below, filter });
+        w
     }
 
     /// Whether this tab's folder is the one being watched (or tried to be: a folder that can't
@@ -174,8 +205,13 @@ impl Watcher {
             failed: AtomicBool::new(false),
             gap_ms: AtomicU32::new(self.gap_ms),
         });
-        let (sh, tx, hwnd, p) = (shared.clone(), self.tx.clone(), self.hwnd.clone(), path.to_string());
-        let started = shared.wake.is_some() && shell::background("watch folder", move || Worker::new(id, p, sh, tx, hwnd).run());
+        let (sh, tx, hwnd, p, only) = (shared.clone(), self.tx.clone(), self.hwnd.clone(), path.to_string(), self.only.clone());
+        let started = shared.wake.is_some()
+            && shell::background("watch folder", move || {
+                let mut worker = Worker::new(id, p, sh, tx, hwnd);
+                worker.only = only;
+                worker.run();
+            });
         if !started {
             // No event or thread to be had (Windows is out of resources): not watched (F5 tries
             // again), and nobody waits for it.
@@ -450,13 +486,15 @@ struct DirWatch {
     ov: ManuallyDrop<Box<OVERLAPPED>>,
     buf: ManuallyDrop<Box<[u32]>>,
     filter: FILE_NOTIFY_CHANGE,
+    /// Changes anywhere below the folder too.
+    below: bool,
     /// A request is under way.
     pending: bool,
 }
 
 impl DirWatch {
     /// Opens a folder and asks for its first changes. Err(Windows error) if it can't be watched.
-    fn open(path: &str, filter: FILE_NOTIFY_CHANGE, bytes: usize) -> Result<DirWatch, u32> {
+    fn open(path: &str, filter: FILE_NOTIFY_CHANGE, bytes: usize, below: bool) -> Result<DirWatch, u32> {
         let w = folder::wide_path(path);
         // SAFETY: `w` is NUL-terminated and outlives the call. Sharing read, write and delete means
         // the watch never stands in anyone's way: files can still be changed, and the folder itself
@@ -486,6 +524,7 @@ impl DirWatch {
             ov: ManuallyDrop::new(Box::default()),
             buf: ManuallyDrop::new(vec![0u32; bytes / 4].into_boxed_slice()),
             filter,
+            below,
             pending: false,
         };
         d.ask()?;
@@ -502,7 +541,7 @@ impl DirWatch {
         // request has ended (see Drop).
         let r = unsafe {
             let _ = ResetEvent(self.done.0);
-            ReadDirectoryChangesW(self.handle, buf, len, false, self.filter, None, Some(ov), None)
+            ReadDirectoryChangesW(self.handle, buf, len, self.below, self.filter, None, Some(ov), None)
         };
         self.pending = r.is_ok();
         r.map_err(|e| win32_code(&e))
@@ -642,6 +681,8 @@ struct Worker {
     sh: Arc<Shared>,
     tx: Sender<(u64, Event)>,
     hwnd: Arc<AtomicIsize>,
+    /// Report only some changes (`Watcher::only`).
+    only: Option<Only>,
 }
 
 impl Worker {
@@ -667,6 +708,7 @@ impl Worker {
             sh,
             tx,
             hwnd,
+            only: None,
         }
     }
 
@@ -717,11 +759,13 @@ impl Worker {
     fn open(&mut self) -> Option<u32> {
         let mut error = None;
         if self.me.is_none() {
-            match DirWatch::open(&self.path, FOLDER_CHANGES, FOLDER_BUFFER) {
+            let below = self.only.as_ref().is_some_and(|o| o.below);
+            match DirWatch::open(&self.path, FOLDER_CHANGES, FOLDER_BUFFER, below) {
                 Ok(d) => {
                     self.me = Some(d);
                     self.retry = None;
                     self.sh.failed.store(false, Ordering::SeqCst);
+                    self.missed(); // nothing was seen until now
                 }
                 Err(code) => {
                     self.sh.failed.store(true, Ordering::SeqCst);
@@ -732,10 +776,16 @@ impl Worker {
         }
         if self.up.is_none() {
             if let Some(p) = &self.parent {
-                self.up = DirWatch::open(p, FILE_NOTIFY_CHANGE_DIR_NAME, PARENT_BUFFER).ok();
+                self.up = DirWatch::open(p, FILE_NOTIFY_CHANGE_DIR_NAME, PARENT_BUFFER, false).ok();
             }
         }
         error
+    }
+
+    fn missed(&self) {
+        if let Some(o) = &self.only {
+            (o.filter)("", true);
+        }
     }
 
     /// Closes both handles (DirWatch's Drop cancels and waits), and tries nothing again.
@@ -823,8 +873,15 @@ impl Worker {
         let Some(d) = self.me.as_mut() else { return };
         match d.take() {
             Outcome::NotYet => return,
+            Outcome::Records(list) if self.only.as_ref().is_some_and(|o| !wanted(&o.filter, &list)) => {
+                // Nothing the filter wants: ask again and say nothing.
+                if let Some(Err(code)) = self.me.as_mut().map(DirWatch::ask) {
+                    self.lost_folder(code);
+                }
+                return;
+            }
             Outcome::Records(list) => self.collect_renames(&list),
-            Outcome::Overflow => {}
+            Outcome::Overflow => self.missed(),
             Outcome::Failed(code) => return self.lost_folder(code),
         }
         self.note_change();

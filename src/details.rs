@@ -777,6 +777,24 @@ impl Drop for Hasher {
     }
 }
 
+/// SHA-256 on its own, for touched Git LFS files (folder/gitstatus.rs).
+pub(crate) struct Sha256(Hasher);
+
+impl Sha256 {
+    pub(crate) fn new() -> Option<Sha256> {
+        Hasher::new(Kind::Sha256).map(Sha256)
+    }
+
+    pub(crate) fn add(&mut self, data: &[u8]) -> bool {
+        self.0.add(data)
+    }
+
+    /// The code, in lower-case hex.
+    pub(crate) fn finish(self) -> Option<String> {
+        self.0.finish()
+    }
+}
+
 /// Every kind of code being worked out, each fed the same data.
 struct Hashers([Hasher; 3]);
 

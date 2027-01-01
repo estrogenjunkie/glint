@@ -651,7 +651,7 @@ fn clear_files(dir: &Path) {
 
 /// Glint's own license and those of the parts made by others. They're in glint.exe, so they come
 /// with every copy of it.
-const LICENSES: &str = concat!(include_str!("../LICENSE"), "\n\n", include_str!("../res/licenses/other-projects.txt"), "\n\n", include_str!("../res/licenses/picture-converter.txt"), "\n\n", include_str!("../res/licenses/lucide-icons.txt"));
+const LICENSES: &str = concat!(include_str!("../LICENSE"), "\n\n", include_str!("../res/licenses/other-projects.txt"), "\n\n", include_str!("../res/licenses/picture-converter.txt"), "\n\n", include_str!("../res/licenses/lucide-icons.txt"), "\n\n", include_str!("../res/licenses/rustyfiles.txt"));
 
 /// Writes the licenses to a text file in the cache folder `cache` (Settings > About > Licenses) and
 /// says where. None when it can't be written. Touches the disk: call it on a background thread.
@@ -1305,6 +1305,10 @@ pub struct Settings {
     /// Folders show how big they are in the Size column, worked out in the background
     /// (foldersize.rs).
     pub folder_sizes: bool,
+    /// In a Git folder the list shows what changed (app/git.rs). Off: Git is never started.
+    pub git_status: bool,
+    /// ...in a "Git status" column; off, as a letter after each name.
+    pub git_column: bool,
 
     // ----- the file list (list.rs)
     /// Row and text size: small | medium | large.
@@ -1520,6 +1524,8 @@ impl Default for Settings {
             favorites: Vec::new(),
             workspaces: Vec::new(),
             folder_sizes: true,
+            git_status: true,
+            git_column: true,
             stay_running: true,
             tray_icon: true,
             start_with_windows: false,
@@ -1637,6 +1643,9 @@ const CHOICES: &[&str] = &[
     // The workspaces (app/workspaces.rs), and folder sizes (foldersize.rs).
     "TabSets",
     "FolderSizes",
+    // Git status (app/git.rs).
+    "GitStatus",
+    "GitColumn",
     // How Glint runs (life.rs).
     "StayRunning",
     "TrayIcon",

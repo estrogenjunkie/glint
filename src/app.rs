@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, WM_APP};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, DBT_DEVICEARRIVAL, DBT_DEVICEQUERYREMOVEFAILED, DBT_DEVICEREMOVECOMPLETE, WM_APP};
 
 pub use crate::folder::SortKey;
 use crate::sidebar::extraplaces;
@@ -42,6 +42,7 @@ use crate::folder::watch::{self, Armed, Watcher};
 mod bin;
 pub(crate) mod disk;
 mod files;
+pub mod git;
 // The form box's forms: naming a workspace, renaming many items (form.rs draws them).
 mod forms;
 pub use forms::{Form, Preview};
@@ -171,6 +172,10 @@ pub struct Tab {
     pub folder_views: FolderViews,
     /// The icon sizes picked between the steps in folders, shared the same way.
     pub folder_sizes: FolderSizes,
+    /// The Git repository the folder is in and what Git says of it (app/git.rs), and the folder
+    /// last asked about (None: ask again).
+    pub git: Option<git::TabGit>,
+    pub git_asked: Option<String>,
     /// Group by picked in folders, shared the same way.
     pub folder_groups: FolderGroups,
     /// The icon size shown now when it's between the views' own (Ctrl+wheel, VIEW's Size), in
@@ -251,6 +256,8 @@ impl Tab {
             own_view: ViewMode::Details,
             folder_views: FolderViews::default(),
             folder_sizes: FolderSizes::default(),
+            git: None,
+            git_asked: None,
             folder_groups: FolderGroups::default(),
             icon_px: None,
             tree: Tree::default(),
@@ -763,6 +770,8 @@ pub struct AppState {
     pub split: Option<u64>,
     split_last: u64,
     split_watch: Watcher,
+    /// Git status for the folders on screen (app/git.rs).
+    git: git::GitReads,
     /// The window is hidden in the background (life.rs): nothing is watched until it's back.
     hidden: bool,
     /// Tabs whose subfolder search was stopped when the window went to the background (it could
@@ -870,6 +879,7 @@ impl AppState {
             split: None,
             split_last: 0,
             split_watch: Watcher::new(hwnd.clone()),
+            git: Default::default(),
             hidden: false,
             searches_stopped: Vec::new(),
             question: None,
@@ -963,6 +973,7 @@ impl AppState {
             split: None,
             split_last: 0,
             split_watch: Watcher::new(hwnd.clone()),
+            git: Default::default(),
             question: None,
             next_question: 0,
             cut: None,
@@ -1810,6 +1821,7 @@ impl AppState {
             t.renamed.clear();
         }
         t.stale = false; // this read brings everything (a change seen while it runs sets it again)
+        t.git_asked = None; // and Git is asked again after it (F5)
         // A quiet re-read still under way began before this read: if it came in after it, it would
         // put an older listing back (a file deleted meanwhile showing again). It's dropped.
         t.reloading = None;
@@ -1931,6 +1943,7 @@ impl AppState {
                 Loaded::DiskProgress => changed = true,
                 Loaded::Ejected { root, name, done } => {
                     self.ejecting.retain(|r| *r != root);
+                    self.git_ejected(!done);
                     self.say(if done { format!("{name} can be taken out now.") } else { format!("Failed to eject {name}. Something on it is still in use.") });
                     self.refresh_drives();
                     changed = true;
@@ -1995,6 +2008,7 @@ impl AppState {
                     let different = merge_listing(t, folder, &renamed, row_height(self.settings.size, self.theme.row_h));
                     changed |= different;
                     if different {
+                        Self::git_appeared(t);
                         files::rename_appeared(t); // made by Windows' "New ›"
                     }
                     if watch::verbose() {
@@ -2170,6 +2184,8 @@ impl AppState {
         }
         // ...and from the watches of the folders open in the tree view.
         self.branch_news();
+        // ...and from Git.
+        changed |= self.git_news();
         // Read again what changed, or changed while it was being read - once per tab, and only
         // when no read of it is under way.
         for i in 0..self.tabs.len() {
@@ -2197,6 +2213,7 @@ impl AppState {
         // view (app/tree.rs).
         self.sync_bin_watch();
         self.sync_branch_watch();
+        self.sync_git();
         let t = &self.tabs[i];
         if self.hidden || !watch::can_watch(&t.path) {
             self.watcher.stop(); // This PC
@@ -2389,6 +2406,7 @@ impl AppState {
         let mut ejecting: Vec<String> = Vec::new();
         ejecting.extend(self.watcher.device_event(event, data));
         ejecting.extend(self.split_watch.device_event(event, data));
+        ejecting.extend(self.git.device_event(event, data));
         // Folders open in the tree view let go of an ejected drive too.
         for w in &self.branch_watch {
             ejecting.extend(w.device_event(event, data));
@@ -2412,8 +2430,14 @@ impl AppState {
                 }
             }
             self.cancel_disk_looks(&drives);
+            // And a Git that is reading there.
+            self.git_let_go(&drives);
+        }
+        if event == DBT_DEVICEQUERYREMOVEFAILED {
+            self.git_ejected(true);
         }
         if matches!(event, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE) {
+            self.git_ejected(false);
             // Disk space's finished looks there may be of another disk now, and that disk of
             // another kind.
             search::forget_drives(&watch::volume_letters(data));

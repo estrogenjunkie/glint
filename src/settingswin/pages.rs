@@ -105,6 +105,8 @@ pub const LIVE: &[&str] = &[
     "ShowSystem",
     "HideKnownExtensions",
     "Columns",
+    "GitStatus",
+    "GitColumn",
     "DateFormat",
     "SizeFormat",
     "FoldersFirst",
@@ -371,6 +373,11 @@ pub fn after_change(key: &str, before: &Settings, app: &mut AppState) -> Option<
         "View" => {
             let view = app.settings.view;
             app.set_view_everywhere(view);
+            None
+        }
+        // Git is asked, or ended, at once (app/git.rs).
+        "GitStatus" => {
+            app.sync_git();
             None
         }
         "FoldersFirst" => {
@@ -806,6 +813,7 @@ fn files(f: &Facts) -> Vec<Item> {
             toggle("ShowHidden", "Hidden files", None),
             toggle("ShowSystem", "Protected system files", None).indent().needs("ShowHidden"),
             Row::new("HideKnownExtensions", "File extensions", None, Ctl::ToggleNot("HideKnownExtensions")),
+            toggle("GitStatus", "Git status", None),
         ]),
         Item::Heading("Columns"),
         Item::Card(vec![
@@ -817,6 +825,7 @@ fn files(f: &Facts) -> Vec<Item> {
             column("size", "Size"),
             column("dimensions", "Image dimensions"),
             column("length", "Duration"),
+            toggle("GitColumn", "Git status", None).needs("GitStatus").more(),
             Row::new("DateFormat", "Date format", None, Ctl::Choice("DateFormat", dates.to_vec())).more(),
             Row::new("SizeFormat", "Size format", None, Ctl::Choice("SizeFormat", sizes.to_vec())).more(),
         ]),
@@ -1192,8 +1201,10 @@ mod tests {
         let Item::Card(columns) = &items[at + 1] else { panic!() };
         assert_eq!((columns[0].title.as_str(), columns[0].note.as_deref(), &columns[0].ctl, columns[0].more), ("", Some(DEFAULT_COLUMNS), &Ctl::None, true));
         let titles: Vec<&str> = columns[1..].iter().map(|r| r.title.as_str()).collect();
-        assert_eq!(titles, ["Date modified", "Date created", "Type", "Size", "Image dimensions", "Duration", "Date format", "Size format"], "how they look, right under them");
+        assert_eq!(titles, ["Date modified", "Date created", "Type", "Size", "Image dimensions", "Duration", "Git status", "Date format", "Size format"], "how they look, right under them");
         assert!(columns[1..7].iter().all(|r| matches!(r.ctl, Ctl::ToggleIn("Columns", _)) && r.more));
+        // Git status has its own switch, so people with saved columns get it too.
+        assert_eq!((&columns[7].ctl, columns[7].needs, columns[7].more), (&Ctl::Toggle("GitColumn"), Some("GitStatus"), true));
         assert!(!findable(&Settings::default()).iter().any(|(t, _)| t.is_empty()), "a line of words isn't a setting to find");
         // Folder rules: one name for the sort and view rules and their editor.
         assert!(items.contains(&Item::Heading("Folder rules")));

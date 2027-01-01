@@ -7,6 +7,7 @@
 //!
 //! The path "" means "This PC": its entries are the drives.
 
+pub mod gitstatus;
 pub mod lastseen;
 pub mod watch;
 

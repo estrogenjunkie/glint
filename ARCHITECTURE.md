@@ -78,6 +78,7 @@ is the file jobs, and `fileops/` holds what only belongs to them.
 | `home/recent.rs` | Home's items: your folders, pinned folders, files opened lately, and favorites. |
 | `list.rs` | The virtualised file list in every view: header, rows, tiles, tree arrows, selection, keys, scrolling, columns, renaming, dragging. |
 | `list/media.rs` | The Image dimensions and Duration columns: read in the background, kept per folder, and sorted by. |
+| `list/gitmarks.rs` | Git's state colours, readable in any skin, and the letter after a name. |
 | `list/foldersize.rs` | Folder sizes in the Size column, worked out in the background (on several threads on a solid-state drive). |
 | `list/views.rs` | Where items go in each view (rows, columns, tiles) and how the arrow keys move. |
 | `list/filebuttons.rs` | The row of file buttons above the list (New, Cut, Copy, Paste, Rename, Share, Delete); off by default. |
@@ -91,6 +92,7 @@ is the file jobs, and `fileops/` holds what only belongs to them.
 | `app/files.rs` | File commands: copy, cut, paste, delete, rename, new folder and text file; and files dropped onto Glint. |
 | `app/places.rs` | Pinned folders, the Quick access places shown in the sidebar, and its folded headings. |
 | `app/bin.rs` | The Recycle Bin's commands and its watch. |
+| `app/git.rs` | Git status in the app state: what each folder on screen is in, when to ask Git again, and the repository watches. |
 | `app/life.rs` | Hiding in the background, coming back, and folders sent from outside. |
 | `app/tree.rs` | The tree view: open folders in a tab, their items, their watches, switching views. |
 | `app/skins.rs` | Using a skin: picking one, light and dark versions, applying changes. |
@@ -100,6 +102,8 @@ is the file jobs, and `fileops/` holds what only belongs to them.
 | `app/disk.rs` | Disk space in the app state: a look per drive, started when a tab opens it. |
 | `folder.rs` | The disk: reading folders, drives, sorting, the filter's rules, formatting sizes and dates, path helpers. |
 | `folder/lastseen.rs` | What a network folder held the last time it was read, for when the server is off or slow. |
+| `folder/gitstatus.rs` | Reading a repository's status with the installed Git, on background threads, without letting the repository start programs or name other computers. |
+| `folder/gitstatus/sys.rs` | What that asks of Windows: no console window, ending Git with what it started, SHA-256. |
 | `folder/watch.rs` | Watching the folder on screen (ReadDirectoryChangesW), folding bursts of changes into one. |
 | `search.rs` | Searching subfolders for the filter text on a few threads of its own. |
 | `search/searchindex.rs` | The search index: what a search of a whole drive saw, kept in a file so the next one is quicker. |

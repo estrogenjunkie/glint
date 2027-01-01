@@ -739,7 +739,7 @@ fn a_narrow_list_leaves_the_least_useful_columns_out_and_brings_them_back() {
         assert_eq!(cols[0], Col::Name, "at {w}");
         let hidden: Vec<Col> = EVERY.iter().copied().filter(|c| !cols.contains(c)).collect();
         // Always the first few of the order, and the shown ones in their usual order.
-        assert!(DROP_ORDER[..hidden.len()].iter().all(|c| hidden.contains(c)), "at {w}: {hidden:?}");
+        assert!(DROP_ORDER.iter().filter(|c| EVERY.contains(c)).take(hidden.len()).all(|c| hidden.contains(c)), "at {w}: {hidden:?}");
         assert_eq!(cols, EVERY.iter().copied().filter(|c| cols.contains(c)).collect::<Vec<_>>());
         if hidden.len() > went.len() {
             assert_eq!(hidden.len(), went.len() + 1, "one at a time");
@@ -937,4 +937,54 @@ fn the_extra_places_say_so_when_empty_and_have_their_own_columns() {
     assert_eq!(ListView::wanted_columns(&app).last(), Some(&Col::Folder), "a tag's page says where each item is");
     app.tabs[0].folder.path = extraplaces::NETWORK.into();
     assert_eq!(ListView::wanted_columns(&app), [Col::Name, Col::Type]);
+}
+
+/// "Git status" shows by itself in a Git folder, once Git has answered, and nowhere else: not
+/// with the column or Git status off (then letters, or nothing), not in other folders.
+#[test]
+fn the_git_status_column_comes_and_goes_with_the_git_folder() {
+    use crate::app::git::TabGit;
+    use crate::folder::gitstatus::{Repo, State, Status};
+    let mut app = AppState::for_tests(crate::settings::Settings::default());
+    let status = Arc::new(Status::parse(std::path::Path::new("C:\\repo"), b"1 .M N... 1 1 1 a b new.txt\0? sub/loose\0"));
+    let t = app.tab_mut();
+    (t.path, t.folder.path) = ("C:\\repo".into(), "C:\\repo".into());
+    t.folder.entries = vec![file("new.txt"), file("clean.txt")];
+    let shown = |app: &AppState| ListView::wanted_columns(app).contains(&Col::Git);
+    assert!(!shown(&app), "not a Git folder (yet)");
+    let repo = Repo { root: "C:\\repo".into(), git_dir: "C:\\repo\\.git".into() };
+    app.tab_mut().git = Some(TabGit { repo, status: None });
+    assert!(!shown(&app), "Git hasn't answered: the list shows without it");
+    app.tab_mut().git.as_mut().unwrap().status = Some(status);
+    assert!(shown(&app));
+    assert_eq!(ListView::wanted_columns(&app).last(), Some(&Col::Git), "after Duration, though not one of \"Columns\"");
+    let rows = app.tab().git_rows().unwrap();
+    assert_eq!(rows.of(&app.tab().folder.entries[0]), Some(State::Modified));
+    assert_eq!(rows.of(&app.tab().folder.entries[1]), None);
+    // a search result, or an open folder's item in the tree view, is looked up in its own folder
+    let mut found = file("loose");
+    found.set_target("C:\\repo\\sub\\loose".into());
+    assert_eq!(rows.of(&found), Some(State::Untracked));
+    // a narrow list leaves it out, like the others, and comes back to it
+    let mut list = ListView::new();
+    let ctx = Ctx { hwnd: HWND::default(), scale: 1.0, now: 0.0, maximized: false, active: true };
+    list.layout(Rect::new(0.0, 0.0, 900.0, 300.0), &ctx, &app);
+    assert!(list.cols.iter().any(|p| p.col == Col::Git));
+    list.layout(Rect::new(0.0, 0.0, 300.0, 300.0), &ctx, &app);
+    assert!(!list.cols.iter().any(|p| p.col == Col::Git));
+    // a dragged width is kept by name
+    list.set_column_widths(&[("git".to_string(), 140.0)].into());
+    assert_eq!(list.column_widths().get("git"), Some(&140.0));
+    app.settings.git_column = false;
+    assert!(!shown(&app) && app.tab().git_rows().is_some(), "letters instead");
+    app.settings.git_column = true;
+    app.settings.git_status = false;
+    assert!(!shown(&app));
+    app.settings.git_status = true;
+    // Home, the Recycle Bin, another folder, This PC: nothing there
+    for path in [crate::home::recent::LOCATION, recycle::LOCATION, "D:\\else", ""] {
+        let t = app.tab_mut();
+        (t.path, t.folder.path) = (path.into(), path.into());
+        assert!(!shown(&app), "{path}");
+    }
 }

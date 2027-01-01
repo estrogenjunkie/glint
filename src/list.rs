@@ -21,6 +21,8 @@
 //! - which columns show next to Name ("Columns": Date modified, Date created, Type, Size, and Image
 //!   dimensions and Duration, which media.rs reads in the background), plus a Folder column while
 //!   subfolders are searched (search.rs);
+//! - in a Git folder, the "Git status" column ("GitColumn"; app/git.rs), or with it off or not
+//!   shown, a small coloured letter after each changed name ("GitStatus" off: neither);
 //! - folders above files or mixed with them ("FoldersFirst");
 //! - how dates and sizes look ("DateFormat", "SizeFormat"; folder.rs formats them);
 //! - the row and text size ("Size": small, medium with more room, large with bigger text and
@@ -49,6 +51,7 @@
 
 pub mod filebuttons;
 pub mod foldersize;
+mod gitmarks;
 pub mod groups;
 pub mod media;
 pub mod views;
@@ -137,6 +140,7 @@ const HEAD_TYPE: u32 = 3;
 const HEAD_SIZE: u32 = 4;
 const HEAD_DIMENSIONS: u32 = 5;
 const HEAD_LENGTH: u32 = 6;
+const HEAD_GIT: u32 = 7;
 const HEAD_FOLDERS_FIRST: u32 = 10;
 const HEAD_EXTENSIONS: u32 = 11;
 const HEAD_FOLDER_SIZES: u32 = 12;
@@ -161,6 +165,8 @@ enum Col {
     Dimensions,
     /// How long a video or a song plays (media.rs).
     Length,
+    /// What Git says of the item, in a Git folder (app/git.rs).
+    Git,
     /// Where a search result is, below the folder searched.
     Folder,
     /// This PC: a drive's free space.
@@ -180,6 +186,7 @@ impl Col {
             Col::Size => "size",
             Col::Dimensions => "dimensions",
             Col::Length => "length",
+            Col::Git => "git",
             Col::Folder => "folder",
             Col::Free => "free",
             Col::Location => "location",
@@ -191,6 +198,7 @@ impl Col {
             Col::Size => 90.0,
             Col::Dimensions => DIMENSIONS_W,
             Col::Length => 80.0,
+            Col::Git => 110.0,
             Col::Free => 110.0,
             Col::Folder => 220.0,
             Col::Location => 260.0,
@@ -214,6 +222,7 @@ impl Col {
             Col::Size => "Size",
             Col::Dimensions => "Image dimensions",
             Col::Length => "Duration",
+            Col::Git => "Git status",
             Col::Folder => "Folder",
             Col::Free => "Free space",
             Col::Location => "Original location",
@@ -232,7 +241,8 @@ impl Col {
             Col::Dimensions => SortKey::Dimensions,
             Col::Length => SortKey::Length,
             Col::Folder => SortKey::Folder,
-            Col::Location => return None,
+            // (As in Rusty Files, Git status doesn't sort.)
+            Col::Location | Col::Git => return None,
         })
     }
 
@@ -247,7 +257,7 @@ const OPTIONAL: [Col; 6] = [Col::Modified, Col::Created, Col::Type, Col::Size, C
 /// The columns a list too narrow for all of them leaves out (`place_columns`), the least useful
 /// first. Name never goes, nor does a column that isn't one of these (the Folder of a search
 /// result, the Recycle Bin's Original location, This PC's Free space).
-const DROP_ORDER: [Col; 6] = [Col::Created, Col::Dimensions, Col::Length, Col::Type, Col::Size, Col::Modified];
+const DROP_ORDER: [Col; 7] = [Col::Created, Col::Dimensions, Col::Length, Col::Git, Col::Type, Col::Size, Col::Modified];
 
 /// The columns next to Name (each with its width) that show when `room` is all the width they
 /// can have: while they're wider than that together, one more is left out, in `DROP_ORDER`.
@@ -557,7 +567,7 @@ impl ListView {
         unsafe {
             let _ = SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, Some(&mut lines as *mut u32 as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
         }
-        let all = [Col::Modified, Col::Created, Col::Type, Col::Size, Col::Dimensions, Col::Length, Col::Folder, Col::Free, Col::Location];
+        let all = [Col::Modified, Col::Created, Col::Type, Col::Size, Col::Dimensions, Col::Length, Col::Git, Col::Folder, Col::Free, Col::Location];
         ListView {
             rect: Rect::default(),
             wanted: all.iter().map(|c| (c.key(), c.default_width())).collect(),
@@ -789,6 +799,10 @@ impl ListView {
         };
         let mut cols = vec![Col::Name];
         cols.extend(OPTIONAL.iter().copied().filter(|c| app.settings.shows_column(c.key()) && here(c)));
+        // "Git status" only in a Git folder. (Its own switch, not one of "Columns".)
+        if app.settings.git_status && app.settings.git_column && t.git_rows().is_some() {
+            cols.push(Col::Git);
+        }
         if t.is_searching() || extraplaces::is_tag_page(&t.folder.path) {
             cols.push(Col::Folder);
         }
@@ -1492,6 +1506,7 @@ impl ListView {
             col(HEAD_SIZE, "Size", "size"),
             col(HEAD_DIMENSIONS, "Image dimensions", "dimensions"),
             col(HEAD_LENGTH, "Duration", "length"),
+            MenuItem::new(HEAD_GIT, "Git status").checked(s.git_status && s.git_column).disabled(!s.git_status),
             MenuItem::separator(),
             MenuItem::new(HEAD_FOLDERS_FIRST, "Folders first").checked(s.folders_first),
             MenuItem::new(HEAD_EXTENSIONS, "File extensions").checked(!s.hide_known_extensions),
@@ -1533,6 +1548,14 @@ impl ListView {
                     HEAD_DIMENSIONS if on && !here.dims => app.say("Image dimensions show in folders with pictures or videos."),
                     HEAD_LENGTH if on && !here.length => app.say("Duration shows in folders with videos or songs."),
                     _ => {}
+                }
+            }
+            HEAD_GIT => {
+                let on = !app.settings.git_column;
+                app.settings.git_column = on;
+                // Turned on where it can't show: say where it does.
+                if on && app.tab().git_rows().is_none() {
+                    app.say("Git status shows in Git folders.");
                 }
             }
             HEAD_FOLDERS_FIRST => {
@@ -1757,7 +1780,8 @@ impl ListView {
         let s = &app.settings;
         let drive = e.kind == EntryKind::Drive;
         match col {
-            Col::Name => String::new(),
+            // (Drawn in its state's colour: paint_lines.)
+            Col::Name | Col::Git => String::new(),
             Col::Modified if !drive => folder::format_date_as(e.modified, s.date_format),
             Col::Created if !drive => folder::format_date_as(e.created, s.date_format),
             Col::Modified | Col::Created => String::new(),
@@ -2145,6 +2169,9 @@ impl ListView {
         let dupes = tab.search.as_ref().is_some_and(|s| s.is_dupes()) && !tab.column_now;
         // Colour tags: a dot after the name (tags.rs).
         let mut tags = app.tags.lookup(&tab.folder.path);
+        // Git: in its column, or as a letter after the name where there's none.
+        let git = tab.git_rows().filter(|_| app.settings.git_status);
+        let git_column = cols.iter().any(|p| p.col == Col::Git);
         let rows_look = theme.parts.list_rows();
         let column_lines = theme.parts.on(P::ColumnLines);
         // A row stops at the scrollbar's lane, so its box never shows under or beside the bar.
@@ -2231,7 +2258,9 @@ impl ListView {
             let name_right = self.name_right();
             let name_style = Self::name_weight(TextStyle::new(name_color).size(self.font), theme, e, selected);
             let tag = tags.of(e);
-            let name_box = Rect::new(name_x, y, name_right - name_x - 8.0 - crate::tags::room(tag), row_h);
+            let state = git.as_ref().and_then(|g| g.of(e));
+            let letter = state.filter(|_| !git_column);
+            let name_box = Rect::new(name_x, y, name_right - name_x - 8.0 - crate::tags::room(tag) - gitmarks::room(letter, self.font), row_h);
             // A name too long for its box: cut in the middle, so its end still shows; its whole name
             // shows over it when the mouse rests on it (`paint_tip`).
             let full = shown_name(e, hide_ext);
@@ -2250,6 +2279,12 @@ impl ListView {
             }
             r.text(&shown, name_box, &name_style);
             crate::tags::after_name(r, theme, tag, &shown, &name_style, name_box, selected);
+            // (98 / 2000 mark only the name: what comes after it is on the list's own background.)
+            let marked = selected && !label_only;
+            if let Some(state) = letter {
+                let after = name_x + r.measure(&shown, &name_style).min(name_box.w.max(0.0)) + crate::tags::room(tag);
+                gitmarks::letter(r, theme, state, after, y, row_h, self.font, marked);
+            }
             let detail = TextStyle::new(if selected && !label_only { theme.selection_details } else { theme.muted }).size(self.font);
             let facts = media.iter().find(|(at, _)| *at == row).map(|(_, f)| f);
             for p in cols.iter().skip(1) {
@@ -2259,6 +2294,13 @@ impl ListView {
                 }
                 let text = Self::cell_text(p.col, e, &tab.folder.path, app, bin.and_then(|b| b.items.get(index)), facts);
                 let style = if p.col.right_aligned() { detail.align(Align::Right) } else { detail };
+                if p.col == Col::Git {
+                    if let Some(state) = state {
+                        let ink = gitmarks::color(theme, state, marked);
+                        r.text(state.label(), Rect::new(p.x + 10.0, y, w, row_h), &TextStyle::new(ink).size(self.font));
+                    }
+                    continue;
+                }
                 r.text(&text, Rect::new(p.x + 10.0, y, w, row_h), &style);
             }
         }
@@ -2274,6 +2316,7 @@ impl ListView {
         let area = self.rows_area();
         self.list_hit.clear();
         let mut tags = app.tags.lookup(&tab.folder.path);
+        let git = tab.git_rows().filter(|_| app.settings.git_status);
         for row in geo.visible(scroll) {
             let Some(index) = tab.index_at(row) else { continue };
             let e = &tab.folder.entries[index];
@@ -2291,7 +2334,9 @@ impl ListView {
             let name_x = cell.x + ROW_PAD + self.icon + 8.0;
             // (A colour tag's dot goes after the name, in the item: tags.rs.)
             let tag = tags.of(e);
-            let room = (cell.right() - name_x - 10.0 - crate::tags::room(tag)).max(0.0);
+            let letter = git.as_ref().and_then(|g| g.of(e));
+            let marks = crate::tags::room(tag) + gitmarks::room(letter, self.font);
+            let room = (cell.right() - name_x - 10.0 - marks).max(0.0);
             // Too long: cut in the middle, the whole name over it on a rest of the mouse (as Details).
             let name = r.middle_of(full, room, &style);
             if hover == Some(row) && name != full {
@@ -2299,7 +2344,7 @@ impl ListView {
             }
             let name = name.as_str();
             let w = r.measure(name, &style).min(room);
-            let item = Rect::new(cell.x + 4.0, cell.y + 1.0, name_x + w + 6.0 + crate::tags::room(tag) - (cell.x + 4.0), cell.h - 2.0);
+            let item = Rect::new(cell.x + 4.0, cell.y + 1.0, name_x + w + 6.0 + marks - (cell.x + 4.0), cell.h - 2.0);
             self.list_hit.push((row, item.right() - cell.x));
             let dropping = self.drop_row.as_deref().is_some_and(|d| e.is_container() && e.path_in(&tab.folder.path).to_lowercase() == d);
             if selected && label_only {
@@ -2328,6 +2373,9 @@ impl ListView {
             }
             r.text(name, Rect::new(name_x, cell.y, room, cell.h), &style);
             crate::tags::after_name(r, theme, tag, name, &style, Rect::new(name_x, cell.y, room, cell.h), selected);
+            if let Some(state) = letter {
+                gitmarks::letter(r, theme, state, name_x + w + crate::tags::room(tag), cell.y, cell.h, self.font, selected && !label_only);
+            }
         }
     }
 
@@ -2338,6 +2386,7 @@ impl ListView {
         let hide_ext = app.settings.hide_known_extensions;
         let side = self.tile.picture;
         let mut tags = app.tags.lookup(&tab.folder.path);
+        let git = tab.git_rows().filter(|_| app.settings.git_status);
         for row in geo.visible(scroll) {
             let Some(index) = tab.index_at(row) else { continue };
             let e = &tab.folder.entries[index];
@@ -2389,12 +2438,18 @@ impl ListView {
             }
             // A colour tag's dot, by the picture and over the outline (tags.rs).
             crate::tags::on_tile(r, theme, tags.of(e), drawn, tile, selected);
-            let name = Rect::new(tile.x + 4.0, pic.bottom() + TILE_TEXT_GAP, tile.w - 8.0, self.tile.lines as f32 * NAME_LINE_H + 1.0);
+            let mut name = Rect::new(tile.x + 4.0, pic.bottom() + TILE_TEXT_GAP, tile.w - 8.0, self.tile.lines as f32 * NAME_LINE_H + 1.0);
+            // The Git letter goes after the name, which makes room for it on both sides (it stays
+            // centred).
+            let letter = git.as_ref().and_then(|g| g.of(e));
+            let letter_room = gitmarks::room(letter, size::FONT);
+            name = name.inset(letter_room, 0.0);
             let style = Self::name_weight(TextStyle::new(Self::name_color(theme, e, selected && (lit || !label_only), is_cut)).align(Align::Center), theme, e, selected);
             if selected && !boxed {
                 // Behind the name's lines: as wide as the name (or the box, when it wraps).
                 let full = r.measure(shown_name(e, hide_ext), &style).ceil();
                 let (w, lines) = if full <= name.w { (full, 1.0) } else { (name.w, self.tile.lines as f32) };
+                let w = w + 2.0 * letter_room;
                 let side = if label_only { 2.0 } else { 6.0_f32.min((tile.w - w) / 2.0) };
                 let label = Rect::new(r.snap(name.x + (name.w - w) / 2.0 - side), r.snap(name.y), w + 2.0 * side, (lines * NAME_LINE_H + 1.0).round());
                 if label_only {
@@ -2408,6 +2463,12 @@ impl ListView {
                 }
             }
             r.text_wrapped(shown_name(e, hide_ext), name, &style);
+            if let Some(state) = letter {
+                // Right after a name that fits one line, else at the end of the last one.
+                let full = r.measure(shown_name(e, hide_ext), &style).ceil();
+                let (after, line) = if full <= name.w { (name.x + (name.w + full) / 2.0, 0) } else { (name.right(), self.tile.lines - 1) };
+                gitmarks::letter(r, theme, state, after, name.y + line as f32 * NAME_LINE_H, NAME_LINE_H, size::FONT, false);
+            }
         }
     }
 

@@ -1613,6 +1613,8 @@ impl SettingsWindow {
         for page in pages {
             let mut heading = "";
             let mut found = Vec::new();
+            // (each one's heading)
+            let mut under = Vec::new();
             for item in self.page_items(page) {
                 match item {
                     Item::Heading(h) => heading = h,
@@ -1622,8 +1624,16 @@ impl SettingsWindow {
                         if r.title.is_empty() && r.ctl != Ctl::Folder {
                             r.title = heading.to_string();
                         }
+                        under.push(heading);
                         r
                     })),
+                }
+            }
+            // Two of one name (Git status, and its column) say where they are.
+            let names: Vec<String> = found.iter().map(|r: &Row| r.title.clone()).collect();
+            for (r, heading) in found.iter_mut().zip(under) {
+                if !r.title.is_empty() && names.iter().filter(|n| **n == r.title).count() > 1 {
+                    r.title = format!("{} \u{b7} {heading}", r.title);
                 }
             }
             // The fixed shortcuts found (Ctrl+1 finds Go to tab) are listed as the Keyboard shortcuts page

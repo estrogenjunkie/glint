@@ -20,6 +20,7 @@ impl AppState {
         self.bin_watch = None; // the Recycle Bin's watch too (app/bin.rs)
         self.skins.pause(); // and the skins folder's (app/skins.rs)
         self.branch_watch.clear(); // and those of folders open in the tree view (app/tree.rs)
+        self.sync_git(); // Git is ended and its repositories are let go of (app/git.rs)
         self.searches_stopped.clear();
         for i in 0..self.tabs.len() {
             if let Some(s) = self.tabs[i].search.as_ref().filter(|s| !s.done) {

@@ -2731,6 +2731,7 @@ impl Window {
             ));
             log::line(&format!("first frame, ms per step: {}; graphics warm-up: {}", marks.summary(), crate::render::warm_up_report()));
             crate::render::warm_up_done();
+            self.app.git_start();
             self.warm_shell_menu();
             self.invalidate(); // once more, so the status bar shows the start-up time
         }
@@ -3261,8 +3262,12 @@ impl Window {
             }
             // Minimised: nothing to show, so keep everything as it is (shrinking the drawing
             // surface to nothing and back again is wasted work, and confuses Wine).
-            WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => Some(LRESULT(0)),
+            WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => {
+                self.app.git_minimized(true);
+                Some(LRESULT(0))
+            }
             WM_SIZE => {
+                self.app.git_minimized(false);
                 self.ring.close();
                 // (Minimised keeps `maximized` as it was: that's how the window comes back.)
                 self.maximized = wparam.0 == SIZE_MAXIMIZED as usize;
