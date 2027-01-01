@@ -148,6 +148,20 @@ pub fn fixed_drive_of(path: &str) -> Option<FixedDrive> {
     Some(FixedDrive { root, system: String::from_utf16_lossy(&system[..len]), streams })
 }
 
+/// The user's own folders (Documents, the desktop, their whole folder) and Windows' own.
+pub fn own_folders() -> Vec<String> {
+    let windows = ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "PUBLIC"].iter().filter_map(|v| std::env::var(v).ok());
+    crate::shell::known_folders().into_iter().map(|k| k.path).chain(windows).filter(|p| !p.is_empty()).collect()
+}
+
+/// Whether `path` is one of these folders or has one in it, or is a folder that is set up as
+/// something special (Windows marks those read-only or system): more goes with moving or deleting
+/// one than its files, and Windows' way knows what.
+pub fn is_own_folder(path: &str, own: &[String]) -> bool {
+    let Some(attrs) = fileops::attributes(path) else { return true };
+    attrs & 0x10 != 0 && (attrs & (1 | 4) != 0 || own.iter().any(|f| fileops::is_same_or_inside(f, path)))
+}
+
 /// Whether drive `root`'s bin can take items the fast way: your bin folder is there (Windows
 /// makes it, with the right permissions, the first time something is deleted there), and the drive
 /// isn't set to "Don't move files to the Recycle Bin".

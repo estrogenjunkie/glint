@@ -7,8 +7,8 @@
 //!   and its own messages for read-only discs, missing permission or a full disk;
 //! - the change lands on Explorer's undo list, so Ctrl+Z in File Explorer can undo it.
 //!
-//! A copy of many files between this PC's own drives goes a faster way when nothing is in the
-//! way of it (fastcopy.rs); it isn't on Explorer's undo list, only on Glint's.
+//! A copy of many files, or a move of them to another drive, goes a faster way between this PC's
+//! own drives (fastcopy.rs); it isn't on Explorer's undo list, only on Glint's.
 //!
 //! Each job runs on its own background thread with COM in a single-threaded apartment (which the
 //! copy engine needs), so the window never waits for the disk. When the job is done, the `done`
@@ -427,12 +427,16 @@ fn transfer_with(sources: &[String], dest: &str, moving: bool, same_folder: bool
     // was merged into, replaced or skipped - it isn't what this job made or moved, for Ctrl+Z.
     let there: HashSet<String> = sources.iter().map(|s| file_name(s)).filter(|n| exists(&join(dest, n))).map(str::to_lowercase).collect();
     let was_there = |p: &str| parent(p).is_some_and(|d| same_path(&d, dest)) && there.contains(&file_name(p).to_lowercase());
-    // Many files on this PC's own drives: several at once (fastcopy.rs). What it couldn't copy is
+    // Many files on this PC's own drives: several at once (fastcopy.rs). What it couldn't do is
     // Windows' engine's; when nothing goes the fast way, that does the copy as always.
-    let fast = if queue && !moving && !same_folder && there.is_empty() { crate::fastcopy::copy(&sources, dest) } else { None };
+    let fast = match queue && !same_folder && there.is_empty() {
+        true if moving => crate::fastcopy::move_over(&sources, dest),
+        true => crate::fastcopy::copy(&sources, dest),
+        false => None,
+    };
     let (done, made) = match fast.map(Err).unwrap_or_else(|| Ok(Engine::new(flags))) {
         Err(copied) => {
-            let done = after_fast(copied, moving, flags);
+            let done = after_fast(&copied, moving, flags);
             let made = names_in_folder(&done.made, dest);
             (done, made)
         }
@@ -538,13 +542,16 @@ fn transfer_with(sources: &[String], dest: &str, moving: bool, same_folder: bool
 
 /// What the fast way ([`crate::fastcopy`]) did, with Windows' engine for what it left: each of those
 /// goes into its own folder, with Windows' questions and messages. One result for both.
-fn after_fast(fast: crate::fastcopy::Copied, moving: bool, flags: FILEOPERATION_FLAGS) -> Done {
-    let mut done = Done { aborted: fast.cancelled, made: fast.made, ..Default::default() };
+fn after_fast(fast: &crate::fastcopy::Copied, moving: bool, flags: FILEOPERATION_FLAGS) -> Done {
+    let mut done = Done { aborted: fast.cancelled, made: fast.made.clone(), ..Default::default() };
     if !fast.left.is_empty() {
         crate::copyqueue::rest_follows();
         let rest = into_folders(&fast.left, moving, flags);
         done.made.extend(rest.made);
         done = Done { made: done.made, aborted: done.aborted || rest.aborted, ..rest };
+    }
+    if moving {
+        crate::fastcopy::finish_move(fast);
     }
     done
 }
@@ -3237,7 +3244,7 @@ mod tests {
         std::fs::create_dir(&dest).unwrap();
         let loose = put(&s.0, "loose.txt", "loose");
         let held: Vec<_> = [join(&from, "3\\33.txt"), loose.clone()].iter().map(|p| std::fs::OpenOptions::new().read(true).share_mode(0).open(p).unwrap()).collect();
-        let fast = crate::fastcopy::copy_anywhere(&[from.clone(), loose.clone()], &dest).expect("the rest is copied");
+        let fast = crate::fastcopy::anywhere(&[from.clone(), loose.clone()], &dest, false).expect("the rest is copied");
         assert!(!fast.cancelled);
         assert_eq!(fast.made, [join(&dest, "from")], "the file in the way isn't there yet");
         let mut left = fast.left.clone();
@@ -3245,13 +3252,12 @@ mod tests {
         assert_eq!(left, [(join(&from, "3\\33.txt"), join(&dest, "from\\3")), (loose.clone(), dest.clone())]);
         assert_eq!(files_below(&dest), 60);
         // Still held: Windows can't either, and says so. What was copied stays.
-        let again = crate::fastcopy::Copied { made: fast.made.clone(), cancelled: false, left: fast.left.clone() };
-        let done = after_fast(again, false, COPY_FLAGS);
+        let done = after_fast(&fast, false, COPY_FLAGS);
         assert!(!done.ok(), "{done:?}");
         assert_eq!(files_below(&dest), 60);
         // Let go of: it goes to its own place, and counts as part of the same copy.
         drop(held);
-        let done = after_fast(fast, false, COPY_FLAGS);
+        let done = after_fast(&fast, false, COPY_FLAGS);
         assert!(done.ok(), "{done:?}");
         assert_eq!(read(&join(&dest, "from\\3\\33.txt")), "text 33");
         assert_eq!(read(&join(&dest, "loose.txt")), "loose");
@@ -3260,6 +3266,35 @@ mod tests {
         assert_eq!(names, ["from", "loose.txt"]);
         assert_eq!(files_below(&dest), 62);
         assert_eq!(read(&loose), "loose", "a copy: the first is still there");
+    }
+
+    #[test]
+    fn a_fast_move_with_a_file_in_the_way_is_one_move_and_goes_all_the_way_back() {
+        use crate::undo::Step;
+        use std::os::windows::fs::OpenOptionsExt;
+        let _com = ComGuard::init();
+        let s = Scratch::new("fast-move");
+        let from = small_files(&s, "from", 60);
+        let dest = s.at("dest");
+        std::fs::create_dir(&dest).unwrap();
+        // One that can't even be read, and one that can be but not deleted.
+        let hold = |name: &str, share: u32| std::fs::OpenOptions::new().read(true).share_mode(share).open(join(&from, name)).unwrap();
+        let held = [hold("2\\12.txt", 0), hold("4\\14.txt", 1)];
+        let fast = crate::fastcopy::anywhere(std::slice::from_ref(&from), &dest, true).expect("the rest goes");
+        assert_eq!(fast.left.len(), 2, "{:?}", fast.left);
+        assert_eq!((files_below(&from), files_below(&dest)), (2, 59), "each is in one place");
+        drop(held);
+        let done = after_fast(&fast, true, COPY_FLAGS);
+        assert!(done.ok(), "{done:?}");
+        assert!(!exists(&from), "the old folder went with the last file");
+        let to = join(&dest, "from");
+        assert_eq!(files_below(&to), 61);
+        assert_eq!((read(&join(&to, "2\\12.txt")), read(&join(&to, "4\\14.txt"))), ("text 12".into(), "text 14".into()));
+        // And back.
+        let step = Step::Moved { pairs: vec![(from.clone(), to.clone())] };
+        assert!(run(step.undo_job()).ok);
+        assert_eq!(files_below(&from), 61);
+        assert!(!exists(&to));
     }
 
     #[test]
