@@ -80,6 +80,8 @@ pub fn paint(r: &mut Renderer, theme: &Theme, base: (f32, f32), at: Rect, zoom: 
     let t = &theme;
     r.set_zoomed(base.0 + at.x, base.1 + at.y, zoom);
     let all = Rect::new(0.0, 0.0, at.w / zoom, at.h / zoom);
+    // (98's jagged words can't be read at half their size.)
+    r.set_crisp(t.era.classic() && zoom >= 0.65);
     let clip = Rect::new(r.snap(0.0), r.snap(0.0), r.snap(all.w), r.snap(all.h));
     r.push_clip(clip);
     let keep = r.fade();
@@ -93,7 +95,7 @@ pub fn paint(r: &mut Renderer, theme: &Theme, base: (f32, f32), at: Rect, zoom: 
     }
     if t.wallpaper_behind() {
         r.fill_paint(all, 0.0, &t.panel_paint);
-        wallpaper(r, t, all, with);
+        wallpaper(r, t, all, with.wall, with.real, with.scale);
     }
     waves(r, &t.waves, all);
 
@@ -153,23 +155,24 @@ pub fn paint(r: &mut Renderer, theme: &Theme, base: (f32, f32), at: Rect, zoom: 
     }
     r.set_fade(keep);
     r.pop_clip();
+    r.set_crisp(Renderer::crisp_by_default());
     r.set_origin(base.0, base.1);
     spots.iter_mut().for_each(|(_, s)| *s = Rect::new(at.x + s.x * zoom, at.y + s.y * zoom, s.w * zoom, s.h * zoom));
     spots
 }
 
 /// The wallpaper over `area`, as it lies in the main window.
-fn wallpaper(r: &mut Renderer, t: &Theme, area: Rect, with: &With) {
-    let Some(wall) = with.wall else { return };
+pub fn wallpaper(r: &mut Renderer, t: &Theme, area: Rect, wall: Option<&Wall>, real: (f32, f32), scale: f32) {
+    let Some(wall) = wall else { return };
     if t.wallpaper.is_empty() || t.wallpaper_opacity <= 0.0 {
         return;
     }
     // (At its own size and moved by so much, it's as much smaller as the picture is than the window.)
-    let k = area.w / with.real.0.max(1.0);
+    let k = area.w / real.0.max(1.0);
     let mut t = t.clone();
     t.wallpaper_offset = (t.wallpaper_offset.0 * k, t.wallpaper_offset.1 * k);
     let small = (wall.pic.width() as f32, wall.pic.height() as f32);
-    let dip_per_px = wall.full.0 / small.0.max(1.0) * k / with.scale.max(0.1);
+    let dip_per_px = wall.full.0 / small.0.max(1.0) * k / scale.max(0.1);
     if let Some(how) = list::wallpaper_layout(area, small, &t, dip_per_px) {
         r.push_clip(area);
         r.wallpaper(&wall.pic, how, area, t.wallpaper_opacity, t.wallpaper_fade);
@@ -317,7 +320,7 @@ fn file_list(r: &mut Renderer, t: &Theme, rect: Rect, with: &With) -> (Rect, Rec
     if !t.wallpaper_behind() {
         r.fill_paint(rect, 0.0, &t.panel_paint);
         if t.wallpaper_area != WallpaperArea::Window {
-            wallpaper(r, t, rect, with);
+            wallpaper(r, t, rect, with.wall, with.real, with.scale);
         }
     }
     if t.bevels {

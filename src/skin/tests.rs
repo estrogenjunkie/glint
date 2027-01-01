@@ -1156,14 +1156,14 @@ fn an_imported_skin_brings_its_picture() {
     std::fs::write(&file, "name: Blue Cardigan\ndark: true\nwallpaper: \"sakura.jpg\"\n").unwrap();
     let mut lib = library_of(&skins);
     let (id, said, problem) = import(&mut lib, &file, &skins);
-    assert_eq!((id.as_str(), said.as_str(), problem), ("file:Blue Cardigan", "Imported Blue Cardigan", false));
+    assert_eq!((id.as_str(), said.as_str(), problem), ("file:Blue Cardigan", "Imported Blue Cardigan.", false));
     assert_eq!(files_in(&skins), ["Blue Cardigan.glint", "sakura.jpg"]);
     assert_eq!(std::fs::read_to_string(skins.join("sakura.jpg")).unwrap(), "a picture");
     assert_eq!(lib.theme(&id, true).wallpaper, skins.join("sakura.jpg").to_string_lossy());
     assert!(lib.notes(&id).is_empty(), "{:?}", lib.notes(&id));
     // Again: a skin of its own with a number, the very same picture serving both.
     let (id2, said, problem) = import(&mut lib, &file, &skins);
-    assert_eq!((id2.as_str(), said.as_str(), problem), ("file:Blue Cardigan 2", "Imported Blue Cardigan 2", false));
+    assert_eq!((id2.as_str(), said.as_str(), problem), ("file:Blue Cardigan 2", "Imported Blue Cardigan 2.", false));
     assert_eq!(files_in(&skins), ["Blue Cardigan 2.glint", "Blue Cardigan.glint", "sakura.jpg"]);
     // A different picture of that name: never written over, the new one numbered.
     std::fs::write(from.join("sakura.jpg"), "another picture").unwrap();
@@ -1181,7 +1181,7 @@ fn an_imported_skin_brings_its_picture() {
     let moss = from.join("Moss.glint");
     std::fs::write(&moss, "name: Moss\nwallpaper: pics\\moss.png\n").unwrap();
     let (id, said, _) = import(&mut lib, &moss, &skins);
-    assert_eq!(said, "Imported Moss");
+    assert_eq!(said, "Imported Moss.");
     assert_eq!(value_in(&lib.find(&id).unwrap().text, "wallpaper").as_deref(), Some("moss.png"));
     assert_eq!(std::fs::read_to_string(skins.join("moss.png")).unwrap(), "moss");
     let _ = std::fs::remove_dir_all(&base);
@@ -1203,7 +1203,7 @@ fn a_skin_in_its_own_folder_comes_as_a_folder_with_its_other_half() {
     std::fs::write(own.join(format!("{f} Blue #1 (Light).glint")), format!("name: {f} Blue #1 (Light)\ndark: false\nwallpaper: day.png\n")).unwrap();
     let mut lib = library_of(&skins);
     let (id, said, problem) = import(&mut lib, &dark, &skins);
-    assert_eq!(said, format!("Imported {f} Blue #1 and {f} Blue #1 (Light)"));
+    assert_eq!(said, format!("Imported {f} Blue #1 and {f} Blue #1 (Light)."));
     assert!(!problem);
     let folder = skins.join(format!("{f} Blue #1 Cardigan"));
     assert_eq!(files_in(&skins), [format!("{f} Blue #1 Cardigan")]);
@@ -1224,14 +1224,14 @@ fn a_skin_in_its_own_folder_comes_as_a_folder_with_its_other_half() {
     assert_eq!(listed.theme(&light, false).wallpaper, folder.join("day.png").to_string_lossy());
     // Again: a folder of its own with a number, the two still a pair.
     let (id2, said, _) = import(&mut lib, &dark, &skins);
-    assert_eq!(said, format!("Imported {f} Blue #1 2 and {f} Blue #1 2 (Light)"));
+    assert_eq!(said, format!("Imported {f} Blue #1 2 and {f} Blue #1 2 (Light)."));
     let folder2 = skins.join(format!("{f} Blue #1 Cardigan 2"));
     assert_eq!(files_in(&folder2).len(), 4);
     assert_eq!(lib.twin(&id2, false), format!("file:{f} Blue #1 Cardigan 2\\{f} Blue #1 2 (Light)"));
     assert_eq!(lib.twin(&id, false), light, "the first pair stays a pair");
     // Picking the light half brings the dark one.
     let (id3, said, _) = import(&mut lib, &own.join(format!("{f} Blue #1 (Light).glint")), &skins);
-    assert_eq!(said, format!("Imported {f} Blue #1 3 (Light) and {f} Blue #1 3"));
+    assert_eq!(said, format!("Imported {f} Blue #1 3 (Light) and {f} Blue #1 3."));
     assert_eq!(lib.twin(&id3, true), format!("file:{f} Blue #1 Cardigan 3\\{f} Blue #1 3"));
     // Listed again, every id is as it was given.
     let listed = library_of(&skins);
@@ -1253,13 +1253,13 @@ fn a_twin_named_by_its_twin_line_comes_too_and_still_pairs_with_numbers() {
     std::fs::write(from.join("other.glint"), "name: Other\ndark: false\n").unwrap();
     let mut lib = library_of(&skins);
     let (id, said, problem) = import(&mut lib, &night, &skins);
-    assert_eq!((said.as_str(), problem), ("Imported Night and Morning", false));
+    assert_eq!((said.as_str(), problem), ("Imported Night and Morning.", false));
     // Its file is called after its name now: the `twin` line says the name.
     assert_eq!(lib.twin(&id, false), "file:Morning");
     assert_eq!(lib.twin("file:Morning", true), id);
     assert_eq!(files_in(&skins), ["Morning.glint", "Night.glint", "shared.png"]);
     let (id2, said, _) = import(&mut lib, &night, &skins);
-    assert_eq!(said, "Imported Night 2 and Morning 2");
+    assert_eq!(said, "Imported Night 2 and Morning 2.");
     assert_eq!(lib.twin(&id2, false), "file:Morning 2");
     assert_eq!(lib.twin("file:Morning 2", true), id2);
     assert_eq!(lib.twin(&id, false), "file:Morning");
@@ -1277,20 +1277,20 @@ fn what_an_imported_skin_needs_and_lacks_is_said() {
     let file = from.join("Lonely.glint");
     std::fs::write(&file, format!("name: Lonely\nwallpaper: {gone}\n")).unwrap();
     let (id, said, problem) = import(&mut lib, &file, &skins);
-    assert_eq!(said, format!("Imported Lonely, but its picture {gone} wasn't found"));
+    assert_eq!(said, format!("Imported Lonely, but its picture {gone} wasn't found."));
     assert!(problem);
     assert_eq!(value_in(&lib.find(&id).unwrap().text, "wallpaper").as_deref(), Some(gone.as_str()), "the line stays, for the picture put there later");
     // Its other half isn't there either.
     let file = from.join("Dusk.glint");
     std::fs::write(&file, format!("name: Dusk\ndark: true\ntwin: Dusk morning\nwallpaper: {gone}\nsparkle: 1\n")).unwrap();
     let (_, said, problem) = import(&mut lib, &file, &skins);
-    assert_eq!(said, format!("Imported Dusk, but its picture {gone} wasn't found, and its light version \u{201c}Dusk morning\u{201d} wasn't found. 1 line has a mistake: see Show as text"));
+    assert_eq!(said, format!("Imported Dusk, but its picture {gone} wasn't found, and its light version \u{201c}Dusk morning\u{201d} wasn't found. 1 line has a mistake: see Show as text."));
     assert!(problem);
     // An other half that is one of the skins already (a built-in one) is fine.
     let file = from.join("Steel.glint");
     std::fs::write(&file, "name: Steel\ndark: true\ntwin: chrome\n").unwrap();
     let (id, said, problem) = import(&mut lib, &file, &skins);
-    assert_eq!((said.as_str(), problem), ("Imported Steel", false));
+    assert_eq!((said.as_str(), problem), ("Imported Steel.", false));
     assert_eq!(lib.twin(&id, false), "chrome");
     // A full path: left as it is when it's there (nothing copied), said when it isn't.
     let pic = base.join("far away.png");
@@ -1299,18 +1299,18 @@ fn what_an_imported_skin_needs_and_lacks_is_said() {
     std::fs::write(&file, format!("name: Far\nwallpaper: {}\n", pic.display())).unwrap();
     let before = files_in(&skins);
     let (id, said, problem) = import(&mut lib, &file, &skins);
-    assert_eq!((said.as_str(), problem), ("Imported Far", false));
+    assert_eq!((said.as_str(), problem), ("Imported Far.", false));
     assert_eq!(lib.theme(&id, true).wallpaper, pic.to_string_lossy());
     assert_eq!(files_in(&skins).len(), before.len() + 1, "only the skin");
     let file = from.join("Farther.glint");
     std::fs::write(&file, format!("name: Farther\nwallpaper: {}\n", base.join("nowhere.png").display())).unwrap();
     let (_, said, _) = import(&mut lib, &file, &skins);
-    assert_eq!(said, "Imported Farther, but its picture nowhere.png wasn't found");
+    assert_eq!(said, "Imported Farther, but its picture nowhere.png wasn't found.");
     // A picture put in the skins folder before is found there: nothing to say.
     std::fs::write(skins.join("already.png"), "here").unwrap();
     let file = from.join("Ready.glint");
     std::fs::write(&file, "name: Ready\nwallpaper: already.png\n").unwrap();
-    assert_eq!(import(&mut lib, &file, &skins).1, "Imported Ready");
+    assert_eq!(import(&mut lib, &file, &skins).1, "Imported Ready.");
     // A skin that can't be read isn't imported.
     assert!(prepare_import(&from.join("no such.glint"), &skins).is_err());
     let _ = std::fs::remove_dir_all(&base);
@@ -1324,7 +1324,7 @@ fn a_skin_imported_from_the_skins_folder_is_copied_next_to_itself() {
     std::fs::write(&file, "name: Blue Cardigan\ndark: true\nwallpaper: sakura.jpg\n").unwrap();
     let mut lib = library_of(&skins);
     let (id, said, problem) = import(&mut lib, &file, &skins);
-    assert_eq!((id.as_str(), said.as_str(), problem), ("file:Blue Cardigan 2", "Imported Blue Cardigan 2", false));
+    assert_eq!((id.as_str(), said.as_str(), problem), ("file:Blue Cardigan 2", "Imported Blue Cardigan 2.", false));
     assert_eq!(files_in(&skins), ["Blue Cardigan 2.glint", "Blue Cardigan.glint", "sakura.jpg"]);
     assert_eq!(lib.theme(&id, true).wallpaper, skins.join("sakura.jpg").to_string_lossy());
     // In a folder of its own there (with its other half): the copies go next to them.
@@ -1335,7 +1335,7 @@ fn a_skin_imported_from_the_skins_folder_is_copied_next_to_itself() {
     std::fs::write(pack.join("Leaf (Light).glint"), "name: Leaf (Light)\ndark: false\nwallpaper: leaf.png\n").unwrap();
     let mut lib = library_of(&skins);
     let (id, said, _) = import(&mut lib, &pack.join("Leaf.glint"), &skins);
-    assert_eq!(said, "Imported Leaf 2 and Leaf 2 (Light)");
+    assert_eq!(said, "Imported Leaf 2 and Leaf 2 (Light).");
     assert_eq!(files_in(&skins), ["Blue Cardigan 2.glint", "Blue Cardigan.glint", "Pack", "sakura.jpg"]);
     assert_eq!(files_in(&pack), ["Leaf (Light).glint", "Leaf 2 (Light).glint", "Leaf 2.glint", "Leaf.glint", "leaf.png"]);
     assert_eq!(id, "file:Pack\\Leaf 2");

@@ -71,13 +71,30 @@ fn pictured(theme: &Theme) -> bool {
     !theme.wallpaper.is_empty() && theme.wallpaper_opacity > 0.0
 }
 
-/// The quieter words: the skin's own - over a wallpaper, where those get lost, nearly the text's.
+/// The quieter words: the skin's own - nearly the text's where those get lost: over a wallpaper, and
+/// in a skin that chose them for its files and not for its window's colour.
 pub fn quiet(theme: &Theme) -> Color {
-    if pictured(theme) {
+    if pictured(theme) || crate::tags::contrast(theme.muted, theme.window) < 3.0 {
         theme.text.with_alpha(theme.text.a * 0.78)
     } else {
         theme.muted
     }
+}
+
+/// `theme` for a window's own words on `ground`: where the skin's text would be lost there, in white
+/// or black instead - a window that edits skins must be readable with any of them.
+pub fn readable(theme: &Theme, ground: Color) -> Theme {
+    let mut t = theme.clone();
+    let apart = |c: Color| crate::tags::contrast(ground.mix(c.with_alpha(1.0), c.a), ground);
+    let (white, black) = (Color::hex(0xffffff), Color::hex(0x000000));
+    let best = if apart(white) > apart(black) { white } else { black };
+    for ink in [&mut t.text, &mut t.text_strong] {
+        if apart(*ink) < 3.0 {
+            *ink = best;
+        }
+    }
+    t.muted = quiet(&t);
+    t
 }
 
 /// The words of a choice that isn't picked. In 98 and 2000, grey words are for what can't be clicked.

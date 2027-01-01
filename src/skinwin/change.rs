@@ -374,6 +374,12 @@ impl SkinWindow {
         }
         let mut changes = values::word_changes(row.key, word, &app.theme);
         if row.key == "dark" {
+            // (Turned and turned straight back: exactly the colours from before.)
+            let id = &app.settings.skin;
+            let before = self.undo.iter().rev().find(|s| s.0 == *id).map(|s| s.1.clone());
+            if let Some(before) = before.filter(|t| values::turned_text(t, *word != "true") == self.text) {
+                return self.change_text(app, |_| before.clone());
+            }
             changes.extend(values::turned(&self.text, &self.colours, *word == "true"));
         }
         self.change(app, &changes)
@@ -630,7 +636,10 @@ impl SkinWindow {
                 let title = row.key == "title-font";
                 let now = first_font(if title { &t.title_font } else { &t.font });
                 let same = title.then(|| item(0, SAME_FONT, t.title_font.is_empty()));
-                same.into_iter().chain(self.fonts.iter().enumerate().map(|(n, f)| item(n + usize::from(title), f, f.eq_ignore_ascii_case(now)).font(f))).collect()
+                same.into_iter().chain(self.fonts.iter().enumerate().map(|(n, (f, signs))| {
+                    let it = item(n + usize::from(title), f, f.eq_ignore_ascii_case(now));
+                    if *signs { it } else { it.font(f) }
+                })).collect()
             }
             Kind::Partner => {
                 let written = skin::value_in(&self.text, "twin").is_some_and(|v| !v.trim().is_empty());
@@ -656,7 +665,7 @@ impl SkinWindow {
         let written = match row.kind {
             Kind::Font if row.key == "title-font" && n == 0 => None,
             Kind::Font => match self.fonts.get(if row.key == "title-font" { n - 1 } else { n }) {
-                Some(f) => Some(f.clone()),
+                Some((f, _)) => Some(f.clone()),
                 None => return Vec::new(),
             },
             Kind::Partner if n == 0 => None,
@@ -788,7 +797,11 @@ impl SkinWindow {
             _ => "",
         });
         self.typing_for = match &what {
-            Typing::Rename(id) | Typing::Author(id) => app.skins.find(id).map(|e| (e.id.clone(), e.text.clone())),
+            Typing::Rename(id) | Typing::Author(id) => {
+                // (Its card, if it's out of sight.)
+                self.show_card(app, id);
+                app.skins.find(id).map(|e| (e.id.clone(), e.text.clone()))
+            }
             _ => app.skins.find(&app.settings.skin).map(|e| (e.id.clone(), e.text.clone())),
         };
         self.typing = Some(what);
@@ -916,7 +929,8 @@ impl SkinWindow {
             } else {
                 app.apply_skin();
             }
-            self.say(format!("Renamed to {name}."), false);
+            let end = if name.ends_with(['.', '!', '?']) { "" } else { "." };
+            self.say(format!("Renamed to {name}{end}"), false);
             self.show_card(app, &new);
         }
         self.lay_out_again();

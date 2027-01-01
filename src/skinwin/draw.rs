@@ -128,7 +128,7 @@ impl SkinWindow {
             }
             return;
         }
-        let theme = app.theme.clone();
+        let theme = options::readable(&app.theme, super::ground(&app.theme));
         // (As see-through as the file list.)
         theme.set_place(Place::List);
         self.paint_ground(&theme);
@@ -183,6 +183,9 @@ impl SkinWindow {
         let all = Rect::new(0.0, 0.0, self.size.0 + 2.0 * b, self.size.1 + 2.0 * b);
         let scale = self.scale();
         let wall = crate::list::Wallpaper::of(theme, all, scale);
+        // (While a big one is being read, the small one the picture of Glint has.)
+        let small = if wall.is_none() && !theme.wallpaper.is_empty() { self.wall_of(&theme.wallpaper, SIDE, theme) } else { None };
+        let real = self.real;
         let r = &mut self.renderer;
         r.set_origin(0.0, 0.0);
         let plain = |r: &mut Renderer| {
@@ -202,7 +205,15 @@ impl SkinWindow {
         let draw = |r: &mut Renderer| {
             plain(r);
             r.fill_paint(all, 0.0, &theme.panel_paint);
-            wall.as_ref().is_none_or(|w| w.paint(r, theme, all))
+            if let Some(w) = &small {
+                mini::wallpaper(r, theme, all, Some(w), real, scale);
+            }
+            let whole = wall.as_ref().is_none_or(|w| w.paint(r, theme, all));
+            // (Where the skin's words would be lost on the picture, its panels' colour goes over it.)
+            if let Some(veil) = wall.as_ref().map_or_else(|| small.as_ref().and_then(|w| crate::list::veil_over(w.pic.average(), theme)), |w| w.veil(theme)) {
+                r.fill_rect(all, veil);
+            }
+            whole
         };
         // (The processor keeps a copy of it, software.rs.)
         match &wall {
@@ -266,7 +277,8 @@ impl SkinWindow {
     // ------------------------------------------------------------ "Edit"
 
     fn paint_edit(&mut self, theme: &Theme, app: &AppState) {
-        self.paint_picture(theme, app);
+        // (As the skin really is.)
+        self.paint_picture(&app.theme, app);
         for s in self.page.spots.clone().into_iter().filter(|s| !s.scrolls) {
             let (look, on) = (self.look(s.hot, app), self.is_on(s.hot, app));
             match s.hot {
@@ -380,7 +392,8 @@ impl SkinWindow {
         }
         debug_assert!(line.name.iter().all(|l| l.1.h == NAME_H) && line.note.iter().all(|l| l.1.h == NOTE_H));
         put(self, &line.name, TextStyle::new(faded(theme.text, look)));
-        put(self, &line.note, TextStyle::new(faded(options::quiet(theme), look)).size(ksize::NOTE_FONT));
+        // (Never greyed: in a row that waits, the note says for what.)
+        put(self, &line.note, TextStyle::new(options::quiet(theme)).size(ksize::NOTE_FONT));
         if let Some(s) = line.strip {
             let s = self.on_page(s);
             options::strip(&mut self.renderer, theme, s, works);

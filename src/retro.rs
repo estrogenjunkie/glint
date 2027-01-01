@@ -140,14 +140,17 @@ pub fn title(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, active: bo
         Era::Win7 => TextStyle::new(color).size(12.0).title_font(),
     };
     if theme.era == Era::Win7 {
-        // The glow: a soft white cloud behind the words, then a white rim round each letter.
+        // The glow: a soft white cloud behind the words, then a white rim round each letter (black
+        // for a dark skin's light words, which white would hide).
+        let light = crate::tags::contrast(color, Color::hex(0xffffff)) < 3.0;
+        let glow = if light { Color::hex(0x000000) } else { Color::hex(0xffffff) };
         let w = r.measure(text, &style).min(rect.w);
         let mid = rect.y + rect.h / 2.0;
         for (grow, alpha) in [(9.0, 0.16), (6.0, 0.22), (3.0, 0.3)] {
             let cloud = Rect::new(rect.x - grow, mid - 8.0 - grow * 0.4, w + 2.0 * grow, 16.0 + grow * 0.8);
-            r.fill_round_rect(cloud, 8.0, Color::rgba(255, 255, 255, alpha));
+            r.fill_round_rect(cloud, 8.0, glow.with_alpha(alpha));
         }
-        let rim = style.color(Color::rgba(255, 255, 255, 0.55));
+        let rim = style.color(glow.with_alpha(0.55));
         for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
             r.text(text, Rect::new(rect.x + dx, rect.y + dy, rect.w, rect.h), &rim);
         }
@@ -157,6 +160,37 @@ pub fn title(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, active: bo
         r.text(text, Rect::new(rect.x + 1.0, rect.y + 1.0, rect.w, rect.h), &style.color(shadow));
     }
     r.text(text, rect, &style);
+}
+
+/// The black of an older Windows' arrows and outlines on `face` - or `words`, a dark skin's own
+/// colour for words there, where black would be lost.
+pub fn black_on(face: Color, words: Color) -> Color {
+    if crate::tags::contrast(Color::hex(0x000000), face) < 3.0 {
+        words
+    } else {
+        Color::hex(0x000000)
+    }
+}
+
+/// What can't be clicked, pressed into `face`: the colour a pixel down and right, and the one over
+/// it. Pale under grey - on a dark face, where that grey is lost, the skin's own grey over a shadow.
+pub fn embossed(theme: &Theme, face: Color) -> (Color, Color) {
+    let (hl, _, sh, dk) = bevel_colours(theme, face);
+    if black_on(face, theme.text) == Color::hex(0x000000) {
+        (hl, sh)
+    } else {
+        (dk, theme.disabled)
+    }
+}
+
+/// Words in `ink` on a control an older Windows always drew pale, whatever the skin: black where a
+/// dark skin's light words would be lost.
+pub fn ink_on_pale(ink: Color) -> Color {
+    if crate::tags::contrast(ink, Color::hex(0xececec)) < 3.0 {
+        Color::hex(0x000000)
+    } else {
+        ink
+    }
 }
 
 /// A window's own title bar `bar` in the skin's paint (the inactive one while the window isn't

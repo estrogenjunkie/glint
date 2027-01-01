@@ -316,7 +316,7 @@ impl SkinWindow {
     fn lay_settings(&mut self, page: &mut Page, t: &Theme, app: &AppState) {
         let lane = self.bar.place(page.view).lane.w;
         let x = page.view.x + PAD;
-        let room = (page.view.w - PAD - lane.max(PAD)).max(200.0);
+        let room = (page.view.w - PAD - (lane + 6.0).max(PAD)).max(200.0);
         let groups = self.groups(app);
         let mut y = 6.0;
         if groups.is_empty() {

@@ -289,7 +289,7 @@ impl PathBar {
             crate::retro::retrotool::place_icon(r, theme, &app.tab().path, self.icon_rect());
             if self.style == Crumbs::Seven {
                 let at = self.icon_rect();
-                crate::retro::retrotool::triangle_right(r, Point::new(at.right() + 9.0, at.y + at.h / 2.0), 7.0, Color::hex(0));
+                crate::retro::retrotool::triangle_right(r, Point::new(at.right() + 9.0, at.y + at.h / 2.0), 7.0, crate::retro::black_on(theme.input, theme.text));
             }
             if editing {
                 return;
@@ -384,6 +384,9 @@ impl PathBar {
             crate::theme::Era::Xp => Color::hex(0x000080),
             _ => theme.accent,
         };
+        // (Navy is lost on a dark skin's box.)
+        let lost = |c: Color| crate::tags::contrast(c, theme.input) < 3.0;
+        let hot_color = [hot_color, theme.accent].into_iter().find(|c| !lost(*c)).unwrap_or(theme.text);
         let style = TextStyle::new(theme.text);
         r.push_clip(self.rect);
         let count = self.crumbs.len();
@@ -400,9 +403,11 @@ impl PathBar {
                         r.fill_rect(Rect::new(c.rect.right(), c.rect.y + 1.0, 1.0, c.rect.h - 2.0), Color::hex(0x3c7fb1));
                     }
                 }
-                r.text(name, Rect::new(c.rect.x + 6.0, c.rect.y, (c.rect.w - 12.0).max(0.0), c.rect.h), &style);
+                r.text(name, Rect::new(c.rect.x + 6.0, c.rect.y, (c.rect.w - 12.0).max(0.0), c.rect.h), &if hot { style.color(crate::retro::ink_on_pale(theme.text)) } else { style });
                 if i + 1 < count {
-                    crate::retro::retrotool::triangle_right(r, Point::new(c.rect.right() + 8.0, c.rect.y + c.rect.h / 2.0), 7.0, Color::hex(0));
+                    // (On its box, always pale.)
+                    let ink = if hot { Color::hex(0) } else { crate::retro::black_on(theme.input, theme.text) };
+                    crate::retro::retrotool::triangle_right(r, Point::new(c.rect.right() + 8.0, c.rect.y + c.rect.h / 2.0), 7.0, ink);
                 }
             } else {
                 let color = if hot { hot_color } else { theme.text };

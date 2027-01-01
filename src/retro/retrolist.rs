@@ -55,6 +55,7 @@ pub fn header_band(r: &mut Renderer, theme: &Theme, rect: Rect) {
 pub fn header_item(r: &mut Renderer, theme: &Theme, cell: Rect, text: Rect, label: &str, right: bool, sort: Option<bool>, hot: bool) {
     let style = TextStyle::new(match theme.era {
         Era::Win7 => c(0x4c607a),
+        Era::Xp => retro::ink_on_pale(theme.list_header_text),
         _ => theme.list_header_text,
     })
     .align(if right { Align::Right } else { Align::Left });
@@ -163,7 +164,7 @@ pub fn fold(r: &mut Renderer, theme: &Theme, m: Point, open: bool, hot: bool) {
             }
         }
         Era::Win7 => {
-            let ink = c(if hot { 0x3c7fb1 } else { 0x1e395b });
+            let ink = if hot { c(0x3c7fb1) } else { retrotool::seven_ink(theme) };
             if open {
                 retrotool::triangle_down(r, m, 7.0, ink);
             } else {
@@ -181,7 +182,7 @@ pub fn section_title(r: &mut Renderer, theme: &Theme, row: Rect, text: Rect, tit
     let (color, style) = match theme.era {
         Era::Win98 | Era::Win2000 => (theme.text, TextStyle::new(theme.text).size(size).bold()),
         Era::Xp => (theme.panel_header_text, TextStyle::new(theme.panel_header_text).size(size).bold()),
-        _ => (c(0x1e395b), TextStyle::new(c(0x1e395b)).size(size + 3.0)),
+        _ => (retrotool::seven_ink(theme), TextStyle::new(retrotool::seven_ink(theme)).size(size + 3.0)),
     };
     r.text(title, text, &style.color(color));
     let w = r.measure(title, &style).ceil();
@@ -251,7 +252,11 @@ pub fn list_switch(r: &mut Renderer, theme: &Theme, b: Rect, label: &str, on: bo
     let dx = if theme.era == Era::Xp { 0.0 } else { shift };
     let pic = Rect::new(b.x + 6.0 + dx, b.y + (b.h - 16.0) / 2.0 + shift, 16.0, 16.0);
     picture(r, pic);
-    let ink = if theme.era == Era::Win7 { c(0x1e395b) } else { theme.text };
+    let ink = match theme.era {
+        Era::Win7 if on || hot => c(0x1e395b),
+        Era::Win7 => retrotool::seven_ink(theme),
+        _ => theme.text,
+    };
     r.text(label, Rect::new(pic.right() + 5.0, b.y + shift, (b.right() - pic.right() - 6.0).max(0.0), b.h), &TextStyle::new(ink));
 }
 

@@ -121,6 +121,8 @@ pub struct Picture {
     height: u32,
     /// The pixels until the renderer has made its own copy (`take_pixels`).
     pixels: Mutex<Option<Vec<u8>>>,
+    /// See `average`.
+    average: [f32; 4],
     /// The renderer had no copy any more and the pixels were gone (the graphics device was lost):
     /// the picture has to be made again.
     lost: AtomicBool,
@@ -138,6 +140,24 @@ pub struct Picture {
     shared: AtomicBool,
 }
 
+/// The average colour of premultiplied BGRA `pixels`, looking at some 600 of them spread evenly.
+fn average_of(pixels: &[u8]) -> [f32; 4] {
+    // (An odd step, so it doesn't go down a column of a picture with an even width.)
+    let step = (pixels.len() / 4 / 600).max(1) | 1;
+    let (mut sum, mut n) = ([0.0_f32; 4], 0.0_f32);
+    for p in pixels.as_chunks::<4>().0.iter().step_by(step) {
+        for (s, v) in sum.iter_mut().zip([p[2], p[1], p[0], p[3]]) {
+            *s += f32::from(v);
+        }
+        n += 1.0;
+    }
+    let alpha = sum[3];
+    if alpha <= 0.0 {
+        return [0.0; 4];
+    }
+    [sum[0] / alpha, sum[1] / alpha, sum[2] / alpha, alpha / (n * 255.0)]
+}
+
 impl Picture {
     /// A picture from premultiplied BGRA rows, top-down. None when the size and the pixels don't
     /// match.
@@ -149,7 +169,9 @@ impl Picture {
     }
 
     fn make(width: u32, height: u32, pixels: Vec<u8>, icon: bool, frame: bool) -> Picture {
+        let average = if frame { [0.0; 4] } else { average_of(&pixels) };
         Picture {
+            average,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             width,
             height,
@@ -161,6 +183,13 @@ impl Picture {
             spare: Mutex::new(None),
             shared: AtomicBool::new(false),
         }
+    }
+
+    /// Its colour all in all (red, green, blue and how solid, 0 to 1), from a few hundred of its
+    /// pixels. Nothing for a video's frame.
+    pub fn average(&self) -> crate::theme::Color {
+        let [r, g, b, a] = self.average;
+        crate::theme::Color { r, g, b, a }
     }
 
     /// A video's frame, `width` x `height`, filled by `fill` (handed a buffer of exactly

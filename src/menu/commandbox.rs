@@ -280,6 +280,7 @@ pub fn actions(app: &AppState) -> Vec<Item> {
     }
     v.push(Item::new("Light/dark mode", "Ctrl+Shift+L", Run(Command::ToggleTheme)).guide(G::View, "Switches between the light and dark look"));
     v.push(Item::new("Change skin", "", Action::Fill("skin ")).guide(G::Glint, "Type skin to pick a different look"));
+    v.push(Item::new("Edit skins", "", Run(Command::OpenSkinEditor)).guide(G::Glint, "Opens the skin editor"));
     v.push(Item::new("Settings", "Ctrl+,", Run(Command::OpenSettings(None))).guide(G::Glint, "Opens Glint's settings"));
     v.push(Item::new("Exit Glint", "Ctrl+Q", Run(Command::Quit)).guide(G::Glint, "Closes Glint completely"));
     v.push(Item::new("Help", "", Action::Fill("?")));

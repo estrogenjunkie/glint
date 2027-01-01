@@ -592,6 +592,40 @@ fn a_drag_is_one_step_and_esc_puts_it_back() {
     assert_eq!(text_of(&app), before);
 }
 
+/// Light and straight back to dark is the skin from before, to the last shade.
+#[test]
+fn turned_light_and_back_is_exactly_the_same() {
+    let start = "name: Mine\ndark: true\nbackground: #141317\ntext: #e3e0ea\nsidebar: #1b1920\n";
+    let (mut w, mut app) = editor(start);
+    let at = row("dark");
+    let n = |word: &str| choices(rows::get(at)).iter().position(|c| c.0 == word).unwrap();
+    for _ in 0..2 {
+        w.choose(at, n("false"), &mut app);
+        assert!(text_of(&app).contains("dark: false") && !text_of(&app).contains("#141317"));
+        w.layout(&app);
+        w.choose(at, n("true"), &mut app);
+        assert_eq!(text_of(&app), start);
+        w.layout(&app);
+    }
+    // With a change in between, that change stays.
+    w.choose(at, n("false"), &mut app);
+    w.change_text(&mut app, |t| skin::with_value(t, "radius", "9"));
+    w.layout(&app);
+    w.choose(at, n("true"), &mut app);
+    assert!(text_of(&app).contains("radius: 9") && text_of(&app).contains("dark: true"));
+}
+
+/// Words lost on a wallpaper get the panels' colour under them, and no more of it than they need.
+#[test]
+fn a_wallpaper_the_words_are_lost_on_gets_a_veil() {
+    let c = Color::hex;
+    let t = theme("name: Mine\ndark: true\nbackground: #141317\npanel: #141317\ntext: #e3e0ea\nwallpaper: sea.jpg\nwallpaper-opacity: 100%\n");
+    assert!(crate::list::veil_over(c(0x101020), &t).is_none());
+    let veil = crate::list::veil_over(c(0xf0f0f0), &t).unwrap();
+    assert!(veil.a < 1.0);
+    assert!(crate::tags::contrast(t.text, c(0xf0f0f0).mix(veil.with_alpha(1.0), veil.a)) >= 4.5);
+}
+
 /// Tab goes through everything and comes round; choices side by side are one stop.
 #[test]
 fn tab_reaches_every_setting() {
@@ -710,4 +744,75 @@ fn the_editor_opens_simple() {
     assert!(!Settings::default().skins_all);
     let old: Settings = serde_json::from_str(r#"{"SkinsPopped":true,"SkinsWindow":"wide"}"#).unwrap();
     assert!(!old.skins_all);
+}
+
+/// A new wallpaper is read once, not again and again, while the main window doesn't draw.
+#[test]
+fn a_new_wallpaper_settles_without_the_main_window() {
+    let dir = std::env::temp_dir().join(format!("glint-wall-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("wall.bmp");
+    let (pw, ph) = (1600_u32, 900_u32);
+    let mut bmp = b"BM".to_vec();
+    for v in [54 + pw * ph * 4, 0, 54, 40, pw, ph, 1 | (32 << 16), 0, pw * ph * 4, 0, 0, 0, 0] {
+        bmp.extend_from_slice(&v.to_le_bytes());
+    }
+    bmp.extend(std::iter::repeat_n([0x60_u8, 0x90, 0xd0, 0xff], (pw * ph) as usize).flatten());
+    std::fs::write(&file, bmp).unwrap();
+    crate::render::set_wallpaper_twice(true);
+    let (mut w, mut app) = editor(&format!("name: Mine\ndark: true\nwallpaper: {}\nwallpaper-area: window\n", file.display()));
+    let mut drawn = Vec::new();
+    let mut idle = 0;
+    for _ in 0..200 {
+        w.paint(&mut app);
+        let id = w.renderer.wallpaper_drawn();
+        idle = if id != 0 && drawn.last() == Some(&id) { idle + 1 } else { 0 };
+        if id != 0 && !drawn.contains(&id) {
+            drawn.push(id);
+        }
+        if idle > 20 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(drawn.len() == 1 && idle > 20, "read again and again: {drawn:?}");
+}
+
+/// The wallpaper drawn big and then small by one window is still there for the next window.
+#[test]
+fn a_wallpaper_is_there_for_the_next_window_after_a_small_one() {
+    use crate::preview::thumbs::Picture;
+    use crate::render::WallDraw;
+    crate::render::set_wallpaper_twice(false);
+    let picture = |side: u32| Picture::new(side, side, vec![0x80; (side * side * 4) as usize], false).unwrap();
+    let (big, small) = (picture(64), picture(16));
+    let text = "name: Mine\ndark: true\n";
+    let ((mut a, _a), (mut b, _b)) = (editor(text), editor(text));
+    let area = Rect::new(0.0, 0.0, 64.0, 64.0);
+    let once = |p: &Picture| WallDraw::Once { dest: area, src: Rect::new(0.0, 0.0, p.width() as f32, p.height() as f32) };
+    assert!(a.renderer.begin());
+    assert!(a.renderer.wallpaper(&big, once(&big), area, 1.0, 0.0));
+    assert!(a.renderer.wallpaper(&small, once(&small), area, 1.0, 0.0));
+    a.renderer.end();
+    assert!(b.renderer.begin());
+    let drawn = b.renderer.wallpaper(&big, once(&big), area, 1.0, 0.0);
+    b.renderer.end();
+    // (Wine can't read a copy back.)
+    assert!(crate::frame::is_wine() || drawn && !big.is_lost(), "the big one was lost");
+}
+
+/// Text too dark to read in the skin is still readable in the editor; a skin's good colours stay.
+#[test]
+fn the_editors_own_words_can_always_be_read() {
+    let t = theme("name: Mine\ndark: true\nbackground: #1a191f\npanel: #1a191f\ntext: #47434f\nmuted: #3a3742\n");
+    let own = options::readable(&t, ground(&t));
+    for ink in [own.text, own.muted] {
+        let seen = ground(&t).mix(ink.with_alpha(1.0), ink.a);
+        assert!(crate::tags::contrast(seen, ground(&t)) >= 4.5);
+    }
+    let lib = skin::Library::new();
+    let lilac = theme(&lib.find(skin::DEFAULT).unwrap().text);
+    let same = options::readable(&lilac, ground(&lilac));
+    assert!(same.text == lilac.text && same.muted == lilac.muted && same.text_strong == lilac.text_strong);
 }

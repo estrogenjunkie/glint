@@ -428,6 +428,12 @@ pub fn turned(text: &str, colours: &[Shown], dark: bool) -> Vec<(&'static str, S
     out
 }
 
+/// The text of a skin turned light or dark with the switch.
+pub fn turned_text(text: &str, dark: bool) -> String {
+    let flag = ("dark", if dark { "true" } else { "false" }.to_string());
+    std::iter::once(flag).chain(turned(text, &colours(text), dark)).fold(text.to_string(), |t, (key, value)| skin::with_value(&t, key, &value))
+}
+
 /// What was typed for colour `key`, tidied ("#E3262D " is "#e3262d"), if a skin may write it there and
 /// Glint understands all of it: a colour, "none", another colour's name ("accent 16%") or a gradient.
 /// None otherwise (half typed, say).

@@ -130,7 +130,7 @@ pub fn push_button(r: &mut Renderer, theme: &Theme, rect: Rect, label: &str, loo
     let rect = Rect::new(r.snap(rect.x), r.snap(rect.y), r.snap(rect.w), r.snap(rect.h));
     let shift = if down { 1.0 } else { 0.0 };
     let text_rect = Rect::new(rect.x + shift, rect.y + shift, rect.w, rect.h);
-    let style = TextStyle::new(theme.button_text).align(Align::Center);
+    let style = TextStyle::new(if theme.era.classic() { theme.button_text } else { retro::ink_on_pale(theme.button_text) }).align(Align::Center);
     match theme.era {
         Era::Win98 | Era::Win2000 => {
             let face = theme.toolbar;
@@ -155,7 +155,7 @@ pub fn push_button(r: &mut Renderer, theme: &Theme, rect: Rect, label: &str, loo
                 r.text(label, rect, &style.color(theme.disabled));
             }
             if look.focused {
-                dotted(r, rect.inset(4.0, 4.0), c(0x000000));
+                dotted(r, rect.inset(4.0, 4.0), retro::black_on(face, theme.button_text));
             }
             return;
         }
@@ -226,7 +226,7 @@ pub fn combo(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, look: Look
         Era::Win7 => {
             // 7: a drop-down list that can't be typed in looks like a push button.
             push_button(r, theme, rect, "", Look { focused: false, ..look }, false);
-            r.text(text, Rect::new(rect.x + 6.0, rect.y, (rect.w - 26.0).max(0.0), rect.h), &TextStyle::new(ink));
+            r.text(text, Rect::new(rect.x + 6.0, rect.y, (rect.w - 26.0).max(0.0), rect.h), &TextStyle::new(retro::ink_on_pale(ink)));
             retrotool::triangle_down(r, Point::new(rect.right() - 10.0, rect.y + rect.h / 2.0), 7.0, if look.enabled { c(0x000000) } else { c(0x838383) });
         }
         _ => {
@@ -237,7 +237,20 @@ pub fn combo(r: &mut Renderer, theme: &Theme, rect: Rect, text: &str, look: Look
                 // Held down: a flat frame instead of the raised one.
                 r.fill_rect(arrow, theme.toolbar);
                 retro::edge(r, theme, arrow, Edge::Frame, theme.toolbar);
-                retrotool::triangle_down(r, Point::new(arrow.x + arrow.w / 2.0 + 1.0, arrow.y + arrow.h / 2.0 + 1.0), 7.0, c(0x000000));
+                retrotool::triangle_down(r, Point::new(arrow.x + arrow.w / 2.0 + 1.0, arrow.y + arrow.h / 2.0 + 1.0), 7.0, retro::black_on(theme.toolbar, theme.button_text));
+            }
+            if !look.enabled && theme.era == Era::Xp {
+                r.fill_paint(arrow, 1.5, &Paint::Flat(c(0xf5f4ea)));
+                r.stroke_round_rect(arrow.inset(0.5, 0.5), 1.5, 1.0, c(0xc9c7ba));
+                let m = Point::new(arrow.x + arrow.w / 2.0, arrow.y + arrow.h / 2.0 + 0.5);
+                r.polyline(&[Point::new(m.x - 3.5, m.y - 2.0), Point::new(m.x, m.y + 1.5), Point::new(m.x + 3.5, m.y - 2.0)], 1.8, c(0xaca899));
+            } else if !look.enabled {
+                r.fill_rect(arrow, theme.toolbar);
+                retro::edge(r, theme, arrow, Edge::RaisedWindow, theme.toolbar);
+                let (under, over) = retro::embossed(theme, theme.toolbar);
+                let m = Point::new(arrow.x + arrow.w / 2.0, arrow.y + arrow.h / 2.0);
+                retrotool::triangle_down(r, Point::new(m.x + 1.0, m.y + 1.0), 7.0, under);
+                retrotool::triangle_down(r, m, 7.0, over);
             }
             let text_rect = Rect::new(rect.x + 5.0, rect.y, (arrow.x - rect.x - 7.0).max(0.0), rect.h);
             r.text(text, text_rect, &TextStyle::new(ink));
@@ -254,6 +267,11 @@ pub fn group_box(r: &mut Renderer, theme: &Theme, rect: Rect) {
     let rect = Rect::new(r.snap(rect.x), r.snap(rect.y), r.snap(rect.w), r.snap(rect.h));
     match theme.era {
         Era::Win98 | Era::Win2000 => retro::edge(r, theme, rect, Edge::Etched, theme.toolbar),
+        // (Their white and pale blue are for light skins; a dark one has its own lines.)
+        Era::Xp | Era::Win7 if theme.dark => {
+            r.fill_paint(rect.inset(1.0, 1.0), 3.0, &Paint::Flat(theme.text.with_alpha(0.04)));
+            r.stroke_round_rect(rect.inset(0.5, 0.5), 3.5, 1.0, theme.line);
+        }
         Era::Xp => {
             r.fill_paint(rect.inset(1.0, 1.0), 3.0, &Paint::Flat(Color::rgba(255, 255, 255, 0.55)));
             r.stroke_round_rect(rect.inset(0.5, 0.5), 3.5, 1.0, c(if silver(theme) { 0xbfbfc6 } else { 0xd0d0bf }));
@@ -591,13 +609,13 @@ fn arrow_button(r: &mut Renderer, theme: &Theme, b: Rect, dir: Dir, pressed: boo
             r.fill_rect(b, face);
             retro::edge(r, theme, b, if pressed { Edge::Frame } else { Edge::RaisedWindow }, face);
             if !enabled {
-                let (hl, _, sh, _) = retro::bevel_colours(theme, face);
+                let (hl, sh) = retro::embossed(theme, face);
                 triangle(r, b, dir, 1.0, hl);
                 triangle(r, b, dir, 0.0, sh);
                 return;
             }
             let shift = if pressed { 1.0 } else { 0.0 };
-            triangle(r, b, dir, shift, c(0x000000));
+            triangle(r, b, dir, shift, retro::black_on(face, theme.button_text));
         }
         Era::Xp => {
             let t = b.inset(1.0, 1.0);

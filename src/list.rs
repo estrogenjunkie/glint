@@ -3768,10 +3768,28 @@ impl Wallpaper {
         r.wallpaper(&self.pic, self.how, area, theme.wallpaper_opacity, theme.wallpaper_fade)
     }
 
+    /// What to lay over it where the skin's words have to be read on it as settings are: the panels'
+    /// colour, just strong enough. None when they read well on the picture as it is.
+    pub(crate) fn veil(&self, theme: &Theme) -> Option<Color> {
+        veil_over(self.pic.average(), theme)
+    }
+
     /// Everything that decides how it looks over `area` (for a kept copy, `Renderer::backdrop`).
     pub(crate) fn key(&self, theme: &Theme, area: Rect) -> String {
-        format!("{} {:?} {area:?} {} {}", self.pic.id(), self.how, theme.wallpaper_opacity, theme.wallpaper_fade)
+        format!("{} {:?} {area:?} {} {} {:?}", self.pic.id(), self.how, theme.wallpaper_opacity, theme.wallpaper_fade, self.veil(theme))
     }
+}
+
+/// See `Wallpaper::veil`; `picture`: its average colour.
+pub(crate) fn veil_over(picture: Color, theme: &Theme) -> Option<Color> {
+    let contrast = crate::tags::contrast;
+    let panel = theme.window.mix(theme.panel.with_alpha(1.0), theme.panel.a);
+    let back = panel.mix(picture.with_alpha(1.0), picture.a * theme.wallpaper_opacity);
+    if contrast(theme.text, back) >= 4.0 || contrast(theme.text, panel) <= contrast(theme.text, back) {
+        return None;
+    }
+    let a = (1..=8).map(|n| n as f32 / 10.0).find(|a| contrast(theme.text, back.mix(panel, *a)) >= 5.0).unwrap_or(0.8);
+    Some(panel.with_alpha(a))
 }
 
 /// How big the skin's wallpaper is drawn at most, for reading it no bigger (thumbs.rs

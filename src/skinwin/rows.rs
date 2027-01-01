@@ -102,7 +102,7 @@ pub const PARTS: [Part; 12] = [
             sl("Corner roundness", "radius", 0.0, 16.0, "").when("shape", "rounded"),
             sl("Slant", "slant", 0.0, 16.0, "Slant amount").when("shape", "slanted"),
             row("Font", "font", Kind::Font, ""),
-            row("Text size", "font-size", Kind::Slider(8.0, 12.0, 0.5), ""),
+            row("Text size", "font-size", Kind::Slider(8.0, 14.0, 0.5), ""),
             row(
                 "Icons",
                 "icons",

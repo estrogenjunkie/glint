@@ -891,18 +891,26 @@ impl Toolbar {
             retrotool::seven_socket(r, Rect::new(back.x, back.y, forward.right() - back.x, back.h));
         }
         let xp = era == Era::Xp;
+        // (XP's frame under the mouse is always pale: dark words and arrows on it in a dark skin too.)
+        let mut on_frame = theme.clone();
+        on_frame.button_text = crate::retro::ink_on_pale(theme.button_text);
+        let lit = |main: Part, drop: Part| self.enabled(main, app) && (self.hover == Some(main) || self.hover == Some(drop));
         if xp {
             // Back and Forward with their drop arrows: under the mouse, one frame round both
             // parts with a line between them.
             for (main, drop) in [(Part::Back, Part::BackMenu), (Part::Forward, Part::ForwardMenu)] {
                 let (m, d) = (self.rect_of(main), self.rect_of(drop));
                 let enabled = self.enabled(main, app);
-                if enabled && (self.hover == Some(main) || self.hover == Some(drop)) {
+                if lit(main, drop) {
                     let pressed = self.hover == Some(main) && self.pressed == Some(main);
                     retrotool::xp_frame(r, theme, Rect::new(m.x, m.y, d.right() - m.x, m.h).inset(1.0, 1.0), Look { enabled, hot: true, pressed, checked: false });
                     r.fill_rect(Rect::new(d.x, d.y + 4.0, 1.0, d.h - 8.0), Color::rgba(0, 0, 0, 0.2));
                 }
-                let ink = if enabled { theme.button_text } else { theme.disabled };
+                let ink = match enabled {
+                    true if lit(main, drop) => on_frame.button_text,
+                    true => theme.button_text,
+                    false => theme.disabled,
+                };
                 retrotool::triangle_down(r, Point::new(d.x + d.w / 2.0 - 1.0, d.y + d.h / 2.0), 5.0, ink);
             }
         }
@@ -922,7 +930,8 @@ impl Toolbar {
                 Part::Up => Tool::Up,
                 _ => Tool::Refresh,
             };
-            retrotool::nav_button(r, theme, self.rect_of(part), tool, look);
+            let framed = xp && (part == Part::Back && lit(part, Part::BackMenu) || part == Part::Forward && lit(part, Part::ForwardMenu));
+            retrotool::nav_button(r, if framed { &on_frame } else { theme }, self.rect_of(part), tool, look);
         }
         if !seven {
             // A separator between the buttons and the address.
@@ -1036,10 +1045,10 @@ pub(crate) fn sample(r: &mut Renderer, theme: &Theme, rect: Rect, title_h: f32, 
             // (Old Windows' own buttons are as wide as the real toolbar's.)
             _ if old && part != Part::Commands => {
                 let words = if part == Part::Sort { SORT_W } else { VIEW_W };
-                match era_show {
-                    Some(ToolButtons::Icons) => ICON_ONLY_W,
-                    Some(ToolButtons::Both) => words + ICON_ROOM,
-                    _ => words,
+                match if old { era_show.unwrap_or(ToolButtons::Words) } else { show } {
+                    ToolButtons::Icons => ICON_ONLY_W,
+                    ToolButtons::Both => words + ICON_ROOM,
+                    ToolButtons::Words => words,
                 }
             }
             ToolButtons::Icons => side,

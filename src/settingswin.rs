@@ -1542,6 +1542,13 @@ impl SettingsWindow {
         let pictured = !theme.wallpaper.is_empty() && theme.wallpaper_opacity > 0.0;
         let waves = theme.waves.mode != crate::theme::WaveMode::None;
         let wall = crate::list::Wallpaper::of(theme, if theme.wallpaper_behind() { all } else { picture.unwrap_or(page) }, scale);
+        // (Where the skin's words would be lost on the picture, its panels' colour goes over it.)
+        let veiled = |r: &mut Renderer, w: &crate::list::Wallpaper, area: Rect| {
+            if let Some(veil) = w.veil(theme) {
+                r.fill_rect(area, veil);
+            }
+            true
+        };
         let r = &mut self.renderer;
         r.set_origin(-at.x, -at.y);
         let plain = |r: &mut Renderer| {
@@ -1554,7 +1561,7 @@ impl SettingsWindow {
             let draw = |r: &mut Renderer| {
                 plain(r);
                 r.fill_paint(all, 0.0, &theme.panel_paint);
-                wall.as_ref().is_none_or(|w| w.paint(r, theme, all))
+                wall.as_ref().is_none_or(|w| w.paint(r, theme, all) && veiled(r, w, all))
             };
             // (The processor keeps a copy of it, software.rs.)
             match &wall {
@@ -1586,7 +1593,7 @@ impl SettingsWindow {
             let draw = |r: &mut Renderer| {
                 r.push_clip(page);
                 r.fill_paint(page, 0.0, &theme.panel_paint);
-                let whole = wall.as_ref().is_none_or(|w| w.paint(r, theme, area));
+                let whole = wall.as_ref().is_none_or(|w| w.paint(r, theme, area) && veiled(r, w, area));
                 r.pop_clip();
                 whole
             };

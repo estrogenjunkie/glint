@@ -122,6 +122,8 @@ pub fn nav_button(r: &mut Renderer, theme: &Theme, b: Rect, tool: Tool, look: Lo
             xp_picture(r, tool, Rect::new(at.x + shift, at.y + shift, at.w, at.h), look);
             if let Some(word) = word {
                 let ink = if look.enabled { theme.button_text } else { theme.disabled };
+                // (On its frame, always pale.)
+                let ink = if look.enabled && (look.pressed || look.checked || look.hot) { retro::ink_on_pale(ink) } else { ink };
                 let text = Rect::new(at.right() + 4.0 + shift, b.y + shift, (b.right() - at.right() - 4.0).max(0.0), b.h);
                 r.text(word, text, &TextStyle::new(ink).align(Align::Left));
             }
@@ -258,13 +260,15 @@ pub fn seven_socket(r: &mut Renderer, both: Rect) {
 fn classic_picture(r: &mut Renderer, theme: &Theme, tool: Tool, at: Rect, look: Look) {
     r.set_aliased(true);
     if !look.enabled {
-        let (hl, _, sh, _) = retro::bevel_colours(theme, theme.toolbar);
-        classic_glyph(r, tool, Rect::new(at.x + 1.0, at.y + 1.0, at.w, at.h), Ink::Flat(hl), false);
-        classic_glyph(r, tool, at, Ink::Flat(sh), false);
+        let (hl, sh) = retro::embossed(theme, theme.toolbar);
+        classic_glyph(r, tool, Rect::new(at.x + 1.0, at.y + 1.0, at.w, at.h), Ink::Flat(hl), hl);
+        classic_glyph(r, tool, at, Ink::Flat(sh), sh);
     } else {
         let lit = look.hot || look.pressed || look.checked;
         let ink = if theme.era == Era::Win98 && !lit { Ink::Grey } else { Ink::Colour };
-        classic_glyph(r, tool, at, ink, look.hot);
+        // (Its outlines are on the bar itself: seen on a dark one too.)
+        let black = retro::black_on(theme.toolbar, theme.button_text);
+        classic_glyph(r, tool, at, ink, black);
     }
     r.set_aliased(false);
 }
@@ -286,9 +290,8 @@ fn classic_folder(r: &mut Renderer, p: &Pen, ink: Ink, x: f32, y: f32, w: f32, h
     ei::hline(r, p, x + 1.0, y + h, w, ink.of(0x000000));
 }
 
-fn classic_glyph(r: &mut Renderer, tool: Tool, at: Rect, ink: Ink, hot: bool) {
+fn classic_glyph(r: &mut Renderer, tool: Tool, at: Rect, ink: Ink, black: Color) {
     let p = &Pen::over(r, at, 20.0);
-    let black = ink.of(0x000000);
     match tool {
         Tool::Back | Tool::Forward => {
             let s = |x: f32| if tool == Tool::Back { x } else { 20.0 - x };
@@ -324,7 +327,6 @@ fn classic_glyph(r: &mut Renderer, tool: Tool, at: Rect, ink: Ink, hot: bool) {
         }
         Tool::Go => {
             // Internet Explorer 5's Go: a green arrow pointing right, lit along its top.
-            let _ = hot;
             let arrow = [(2.0, 7.0), (10.0, 7.0), (10.0, 3.0), (18.0, 10.0), (10.0, 17.0), (10.0, 13.0), (2.0, 13.0)];
             poly_g(r, p, &arrow, &ink.paint(&[(0.0, 0x99ff99), (0.35, 0x33cc33), (0.7, 0x009900), (1.0, 0x006600)]), (0.0, 3.0), (0.0, 17.0));
             stroke(r, p, &[(3.0, 8.0), (10.5, 8.0)], 0.0, ink.of(0xccffcc));
@@ -528,12 +530,14 @@ pub fn field(r: &mut Renderer, theme: &Theme, rect: Rect, hot: bool) {
         }
         Era::Win7 => {
             r.fill_paint(rect, 1.0, &paint);
-            if hot {
+            // (A dark skin's box stays dark: its words are light.)
+            let pale = retro::black_on(theme.input, theme.text) == c(0);
+            if hot && pale {
                 r.fill_rect(rect.inset(1.0, 1.0), ca(0xffffff, 0.6));
             }
             let x = rect.inset(0.5, 0.5);
             r.fill_rect(Rect::new(rect.x, rect.y, rect.w, 1.0), if hot { c(0x3d7bad) } else { ca(0x555b62, 0.8) });
-            r.fill_rect(Rect::new(rect.x + 1.0, rect.y + 1.0, rect.w - 2.0, 1.0), c(0xfbfdff));
+            r.fill_rect(Rect::new(rect.x + 1.0, rect.y + 1.0, rect.w - 2.0, 1.0), if pale { c(0xfbfdff) } else { ca(0xffffff, 0.12) });
             r.fill_rect(Rect::new(rect.x, x.y, 1.0, rect.h - 1.0), c(0x8e9baa));
             r.fill_rect(Rect::new(rect.right() - 1.0, x.y, 1.0, rect.h - 1.0), c(0x8e9baa));
             r.fill_rect(Rect::new(rect.x + 1.0, rect.bottom() - 1.0, rect.w - 2.0, 1.0), c(0xaab7c4));
@@ -559,7 +563,7 @@ fn drop_arrow_now(r: &mut Renderer, theme: &Theme, rect: Rect, hot: bool) -> Rec
             let b = Rect::new(rect.right() - 2.0 - 16.0, rect.y + 2.0, 16.0, rect.h - 4.0);
             r.fill_rect(b, theme.toolbar);
             retro::edge(r, theme, b, Edge::RaisedWindow, theme.toolbar);
-            triangle_down(r, Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0), 7.0, Color::hex(0));
+            triangle_down(r, Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0), 7.0, retro::black_on(theme.toolbar, theme.button_text));
             b
         }
         Era::Xp => {
@@ -583,7 +587,8 @@ fn drop_arrow_now(r: &mut Renderer, theme: &Theme, rect: Rect, hot: bool) -> Rec
             } else {
                 r.fill_rect(Rect::new(b.x, b.y + 1.0, 1.0, b.h - 2.0), c(0xa8b3bf));
             }
-            triangle_down(r, Point::new(b.x + b.w / 2.0 + 0.5, b.y + b.h / 2.0), 7.0, Color::hex(0));
+            let ink = if hot { Color::hex(0) } else { retro::black_on(theme.input, theme.text) };
+            triangle_down(r, Point::new(b.x + b.w / 2.0 + 0.5, b.y + b.h / 2.0), 7.0, ink);
             b
         }
         Era::None => rect,
@@ -606,7 +611,7 @@ pub fn triangle_right(r: &mut Renderer, m: Point, h: f32, color: Color) {
 
 /// The word "Address" before the address box, in the band's text colour (XP: its grey).
 pub fn address_label(r: &mut Renderer, theme: &Theme, rect: Rect) {
-    let color = if theme.era == Era::Xp { c(0x716f64) } else { theme.text };
+    let color = if theme.era == Era::Xp && !theme.dark { c(0x716f64) } else if theme.era == Era::Xp { theme.muted } else { theme.text };
     r.text("Address", Rect::new(rect.x + 4.0, rect.y, rect.w - 4.0, rect.h), &TextStyle::new(color));
 }
 
@@ -619,7 +624,7 @@ pub fn go_button(r: &mut Renderer, theme: &Theme, b: Rect, look: Look) {
         Era::Win98 | Era::Win2000 => {
             classic_frame(r, theme, b, look, theme.toolbar);
             r.set_aliased(true);
-            classic_glyph(r, Tool::Go, pic.inset(-2.0, -2.0), if theme.era == Era::Win98 && !look.hot { Ink::Grey } else { Ink::Colour }, look.hot);
+            classic_glyph(r, Tool::Go, pic.inset(-2.0, -2.0), if theme.era == Era::Win98 && !look.hot { Ink::Grey } else { Ink::Colour }, Color::hex(0));
             r.set_aliased(false);
         }
         Era::Xp => {
@@ -630,7 +635,9 @@ pub fn go_button(r: &mut Renderer, theme: &Theme, b: Rect, look: Look) {
         _ => {}
     }
     let text = Rect::new(pic.right() + 3.0, b.y + shift, (b.right() - pic.right() - 3.0).max(0.0), b.h);
-    r.text("Go", text, &TextStyle::new(theme.text));
+    // (XP's frame is always pale.)
+    let ink = if theme.era == Era::Xp && (look.hot || look.pressed) { retro::ink_on_pale(theme.text) } else { theme.text };
+    r.text("Go", text, &TextStyle::new(ink));
 }
 
 /// SORT or VIEW as the era's button, its word in title case ("Sort"): 98 / 2000's raised
@@ -668,7 +675,14 @@ pub fn word_button(r: &mut Renderer, theme: &Theme, b: Rect, word: &str, hot: bo
             r.fill_rect(b, face);
             retro::edge(r, theme, b, Edge::Raised, face);
             // Its small picture, in colour (98: grey until the mouse is over it, as its toolbars).
-            let ink = if theme.era == Era::Win98 && !hot { Ink::Grey } else { Ink::Colour };
+            // (On a dark bar its black and navy would be lost: one colour then, the words'.)
+            let ink = if retro::black_on(face, theme.button_text) != c(0x000000) && word.eq_ignore_ascii_case("sort") {
+                Ink::Flat(theme.button_text)
+            } else if theme.era == Era::Win98 && !hot {
+                Ink::Grey
+            } else {
+                Ink::Colour
+            };
             show_face(r, b, theme.button_text, 5.0, 4.0, &|r: &mut Renderer, at: Rect| {
                 r.set_aliased(true);
                 classic_word_picture(r, word, at, ink);
@@ -679,17 +693,27 @@ pub fn word_button(r: &mut Renderer, theme: &Theme, b: Rect, word: &str, hot: bo
             let b = b.inset(1.0, 1.0);
             let radius = theme.parts.get(crate::skin::parts::P::ButtonRadius).unwrap_or_else(|| theme.era_corner(b.h, 3.0));
             xp_frame_round(r, theme, b, Look { enabled: true, hot, ..Look::default() }, radius);
-            show_face(r, b, theme.button_text, 5.0, 5.0, &|r: &mut Renderer, at: Rect| xp_word_picture(r, word, at));
+            show_face(r, b, if hot { retro::ink_on_pale(theme.button_text) } else { theme.button_text }, 5.0, 5.0, &|r: &mut Renderer, at: Rect| xp_word_picture(r, word, at));
         }
         Era::Win7 => {
             let b = b.center(b.w - 4.0, 24.0);
             if hot {
                 seven_box(r, b, false);
             }
-            let ink = c(0x1e395b);
+            let ink = if hot { c(0x1e395b) } else { seven_ink(theme) };
             show_face(r, b, ink, 7.0, 6.0, &|r: &mut Renderer, at: Rect| crate::toolbar::Toolbar::word_glyph(r, word, Point::new(at.x + 8.0, at.y + 8.0), ink));
         }
         Era::None => {}
+    }
+}
+
+/// 7's dark blue for words on its bars and pages: a dark skin's own text, where that blue would be
+/// lost.
+pub fn seven_ink(theme: &Theme) -> Color {
+    if theme.dark {
+        theme.text
+    } else {
+        c(0x1e395b)
     }
 }
 
@@ -706,12 +730,15 @@ pub fn commands_button(r: &mut Renderer, theme: &Theme, b: Rect, hot: bool) {
             let b = b.inset(1.0, 1.0);
             let radius = theme.parts.get(crate::skin::parts::P::ButtonRadius).unwrap_or_else(|| theme.era_corner(b.h, 3.0));
             xp_frame_round(r, theme, b, Look { enabled: true, hot, ..Look::default() }, radius);
+            if hot {
+                ink = retro::ink_on_pale(ink);
+            }
         }
         _ => {
             if hot {
                 seven_box(r, b.center(b.w - 4.0, 24.0), false);
             }
-            ink = c(0x1e395b);
+            ink = if hot { c(0x1e395b) } else { seven_ink(theme) };
         }
     }
     crate::toolbar::Toolbar::word_glyph(r, "commands", Point::new(b.x + b.w / 2.0, b.y + b.h / 2.0), ink);

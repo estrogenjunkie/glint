@@ -729,18 +729,8 @@ impl Renderer {
         unsafe {
             t.rt.BeginDraw();
             t.rt.SetTransform(&windows_numerics::Matrix3x2::identity());
-            // 98 / 2000 drew their words crisp, without smoothing (`set_text_aliased`). On a
-            // see-through window, plain smoothing: ClearType's coloured edges need a solid
-            // background behind them.
-            let crisp = TEXT_ALIASED.with(std::cell::Cell::get);
-            t.rt.SetTextAntialiasMode(if crisp {
-                D2D1_TEXT_ANTIALIAS_MODE_ALIASED
-            } else if self.glass.on > 0 {
-                D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
-            } else {
-                D2D1_TEXT_ANTIALIAS_MODE_DEFAULT
-            });
         }
+        self.set_crisp(TEXT_ALIASED.with(std::cell::Cell::get));
         if self.glass.on > 0 {
             let s = self.scale();
             self.glass.solid = crate::frame::caption_buttons(self.hwnd)
@@ -904,6 +894,28 @@ impl Renderer {
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
+    }
+
+    /// Whether the words drawn from now on are crisp, without smoothing, as 98 / 2000 drew them: every
+    /// frame starts as `set_text_aliased` says, and a small picture of another skin has its own.
+    pub fn set_crisp(&mut self, crisp: bool) {
+        let Some(t) = &self.target else { return };
+        // On a see-through window and in a round clip, plain smoothing: ClearType's coloured edges
+        // need a solid background behind them.
+        let mode = if crisp {
+            D2D1_TEXT_ANTIALIAS_MODE_ALIASED
+        } else if self.glass.on > 0 || !self.round_clips.is_empty() {
+            D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+        } else {
+            D2D1_TEXT_ANTIALIAS_MODE_DEFAULT
+        };
+        // SAFETY: a plain setter on a live render target.
+        unsafe { t.rt.SetTextAntialiasMode(mode) };
+    }
+
+    /// Whether this thread's windows draw crisp words (`set_text_aliased`).
+    pub fn crisp_by_default() -> bool {
+        TEXT_ALIASED.with(std::cell::Cell::get)
     }
 
     /// Moves everything drawn from now on by (`x`, `y`) DIPs, until the next call or frame (a
@@ -2602,9 +2614,10 @@ fn pick_font_family(dwrite: &IDWriteFactory) -> &'static str {
     FONT_FAMILIES.iter().find(|name| family_in(&collection, name)).copied().unwrap_or(FONT_FAMILIES[1])
 }
 
-/// Every font family installed, by its English name (or its first), A to Z: the skin editor's
+/// Every font family installed, by its English name (or its first), A to Z, and whether it's a font of
+/// signs: the skin editor's
 /// font drop-down.
-pub fn system_fonts() -> Vec<String> {
+pub fn system_fonts() -> Vec<(String, bool)> {
     // SAFETY: DirectWrite's shared factory and its system collection; every out-pointer is valid,
     // and each name is read into a buffer of the length DirectWrite gave.
     unsafe {
@@ -2619,16 +2632,18 @@ pub fn system_fonts() -> Vec<String> {
         for i in 0..collection.GetFontFamilyCount() {
             let Ok(names) = collection.GetFontFamily(i).and_then(|f| f.GetFamilyNames()) else { continue };
             let (mut at, mut exists) = (0u32, BOOL(0));
+            // (A font of signs says its name in signs: nobody could read it.)
+            let signs = collection.GetFontFamily(i).and_then(|f| f.GetFont(0)).is_ok_and(|f| f.IsSymbolFont().as_bool());
             if names.FindLocaleName(PCWSTR(english.as_ptr()), &mut at, &mut exists).is_err() || !exists.as_bool() {
                 at = 0;
             }
             let Ok(len) = names.GetStringLength(at) else { continue };
             let mut name = vec![0u16; len as usize + 1];
             if names.GetString(at, &mut name).is_ok() {
-                fonts.push(String::from_utf16_lossy(&name[..len as usize]));
+                fonts.push((String::from_utf16_lossy(&name[..len as usize]), signs));
             }
         }
-        fonts.sort_by_key(|f| f.to_lowercase());
+        fonts.sort_by_key(|(f, _)| f.to_lowercase());
         fonts.dedup();
         fonts
     }

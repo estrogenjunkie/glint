@@ -2204,7 +2204,7 @@ impl Library {
             }
             ids.push(self.add_in(&import.dir, import.pack.as_deref(), name, &text));
         }
-        let (Some(first), Some(id)) = (import.skins.first(), ids.first().cloned()) else { return (String::new(), "There was no skin to import".into(), true) };
+        let (Some(first), Some(id)) = (import.skins.first(), ids.first().cloned()) else { return (String::new(), "There was no skin to import.".into(), true) };
         let mut said = format!("Imported {}", names[0]);
         if pair {
             said.push_str(&format!(" and {}", names[1]));
@@ -2237,6 +2237,9 @@ impl Library {
         if skipped > 0 {
             let lines = if skipped == 1 { "1 line has a mistake".to_string() } else { format!("{skipped} lines have mistakes") };
             said.push_str(&format!(". {lines}: see Show as text"));
+        }
+        if !said.ends_with(['.', '!', '?']) {
+            said.push('.');
         }
         (id, said, !problems.is_empty() || skipped > 0)
     }

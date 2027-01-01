@@ -290,8 +290,8 @@ pub struct SkinWindow {
     status: Option<(String, bool)>,
     status_mine: bool,
     menu_for: Option<MenuFor>,
-    /// The fonts installed (read when a font's list first opens).
-    fonts: Vec<String>,
+    /// The fonts installed, and which are fonts of signs (read when a font's list first opens).
+    fonts: Vec<(String, bool)>,
     partners: Vec<Partner>,
     /// The skin a file dialog was opened for (the one in use can change meanwhile).
     dialog_for: Option<String>,
@@ -607,6 +607,7 @@ impl SkinWindow {
 
     /// The skin changed (or the window was just made): its colours and font here too.
     pub fn apply_theme(&mut self, theme: &Theme) {
+        let theme = &options::readable(theme, ground(theme));
         self.renderer.set_font(&theme.font, 1.0);
         self.renderer.set_title_font(&theme.title_font);
         self.bar = kit::Bar::of(theme);
