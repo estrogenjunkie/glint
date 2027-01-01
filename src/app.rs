@@ -1737,6 +1737,7 @@ impl AppState {
         }
         let t = self.tabs.remove(i);
         self.closed.push(ClosedTab::of(i, &t));
+        let_go(t.folder);
         if self.closed.len() > CLOSED_TABS_KEPT {
             self.closed.remove(0);
         }
@@ -2799,7 +2800,7 @@ impl AppState {
             .filter(|e| fileops::same_path(folder::result_folder(e), &s.root))
             .map(|e| e.lower.to_string())
             .collect();
-        t.folder = std::mem::take(&mut s.listing);
+        let_go(std::mem::replace(&mut t.folder, std::mem::take(&mut s.listing)));
         t.selected = vec![false; t.folder.entries.len()];
         (t.focus, t.anchor) = (None, None);
         if t.sort == SortKey::Folder {
@@ -3084,7 +3085,7 @@ fn update_results(t: &mut Tab, changed: Vec<Entry>, gone: &[String]) {
 
 /// No search results (yet).
 fn clear_results(t: &mut Tab) {
-    t.folder.entries.clear();
+    let_go(Folder { entries: std::mem::take(&mut t.folder.entries), ..Default::default() });
     t.selected.clear();
     (t.focus, t.anchor) = (None, None);
     t.rebuild_view();
@@ -3102,6 +3103,40 @@ fn take_early(t: &mut Tab, mut folder: Folder, row_h: f32) {
     let waits = (t.select_after_load.take(), t.pending_select.take(), t.appear.take());
     apply_listing(t, folder);
     (t.select_after_load, t.pending_select, t.appear) = waits;
+}
+
+/// From this many items on, a list that isn't shown any more is let go of on a thread of its own.
+const LET_GO_FROM: usize = 5_000;
+
+/// Lets go of a list that isn't shown any more. (Giving back the memory of 100,000 items one by
+/// one takes a while: the window doesn't wait for it.)
+fn let_go(old: Folder) {
+    if old.entries.len() >= LET_GO_FROM {
+        shell::background("old list", move || drop(old));
+    }
+}
+
+/// The items to find again in a new listing by their keys (lower case, `Entry::key`), and where
+/// they are in it. Only they are looked up, so with nothing to find the listing isn't gone through -
+/// and never once per item: with 10,000 files selected of 10,000 that would freeze the window for
+/// seconds.
+struct Wanted<'a>(HashMap<&'a str, Option<usize>>);
+
+impl<'a> Wanted<'a> {
+    fn new(keys: impl IntoIterator<Item = &'a str>) -> Wanted<'a> {
+        Wanted(keys.into_iter().map(|k| (k, None)).collect())
+    }
+
+    /// Item `i` goes by `key` too. (`last`: it takes the place of one before it that does.)
+    fn see(&mut self, key: &str, i: usize, last: bool) {
+        if let Some(at) = self.0.get_mut(key).filter(|at| last || at.is_none()) {
+            *at = Some(i);
+        }
+    }
+
+    fn at(&self, key: &str) -> Option<usize> {
+        self.0.get(key).copied().flatten()
+    }
 }
 
 /// Puts a freshly read folder into its tab, keeping selection and scroll on a refresh.
@@ -3128,7 +3163,7 @@ pub(crate) fn apply_listing(t: &mut Tab, folder: Folder) {
             t.lines = None; // (a step means something else in another view)
         }
     }
-    t.folder = folder;
+    let_go(std::mem::replace(&mut t.folder, folder));
     t.sizes_asked = false;
     // The folders open in the tree view: their items come after the folder's own again.
     tree::graft_entries(&mut t.tree, &mut t.folder);
@@ -3139,34 +3174,38 @@ pub(crate) fn apply_listing(t: &mut Tab, folder: Folder) {
         t.scroll = 0.0;
     }
     t.rebuild_sorted();
-    // Names are found again through one index of the new listing (lower-case name, or a drive's
-    // root, -> entry). Searching the listing once per name would freeze the window for seconds
-    // when 10,000 selected files are refreshed: 10,000 x 10,000 comparisons.
-    let mut index: HashMap<String, usize> = HashMap::new();
-    if !keep.is_empty() || focus_name.is_some() || t.select_after_load.is_some() {
-        index.reserve(t.folder.entries.len());
+    // What is to be found in the new listing: by name, or by where it really is (a drive's root).
+    let names = t.select_after_load.take();
+    let lower = names.as_ref().map(|n| n.to_lowercase()).unwrap_or_default();
+    let chosen = names.iter().flat_map(|_| std::iter::once(lower.as_str()).chain(lower.split(crate::life::SELECT_SEP)));
+    let mut wanted = Wanted::new(keep.iter().chain(&focus_name).map(String::as_str).chain(chosen));
+    if !wanted.0.is_empty() {
         for (i, e) in t.folder.entries.iter().enumerate() {
-            index.entry(e.lower.to_string()).or_insert(i);
+            // (In the tree view an item of an open folder goes by its path only: one of the folder's
+            // own that is gone isn't mistaken for it.)
+            if e.target().is_none() || !t.tree.is_open() {
+                wanted.see(&e.lower, i, false);
+            }
             if let Some(target) = e.target() {
-                index.entry(target.to_lowercase()).or_insert(i);
+                wanted.see(&target.to_lowercase(), i, false);
             }
         }
     }
-    let find = |name: &str| index.get(&name.to_lowercase()).copied();
+    let find = |name: &str| wanted.at(name).or_else(|| wanted.at(&name.to_lowercase()));
     for name in &keep {
         if let Some(i) = find(name) {
             t.selected[i] = true;
         }
     }
-    if let Some(name) = focus_name {
-        t.focus = find(&name);
+    if let Some(name) = &focus_name {
+        t.focus = find(name);
         t.anchor = t.focus;
     }
-    if let Some(names) = t.select_after_load.take() {
+    if let Some(names) = &names {
         // (Several, from "Show in folder" for several files: each is selected, the first focused.)
         let mut first = true;
         // (A whole name that is there is one name, "|" and all: an item in a zip made elsewhere.)
-        let several: Vec<&str> = if find(&names).is_some() { vec![names.as_str()] } else { names.split(crate::life::SELECT_SEP).collect() };
+        let several: Vec<&str> = if find(names).is_some() { vec![names.as_str()] } else { names.split(crate::life::SELECT_SEP).collect() };
         for name in several {
             if let Some(i) = find(name) {
                 t.selected[i] = true;
@@ -3194,12 +3233,13 @@ pub(crate) fn apply_listing(t: &mut Tab, folder: Folder) {
 ///
 /// Returns false when nothing in the list changed (only the free space, say). `row_h`: the list's
 /// row height (the "Size" setting).
-fn merge_listing(t: &mut Tab, folder: Folder, renamed: &[(String, String)], row_h: f32) -> bool {
+fn merge_listing(t: &mut Tab, mut folder: Folder, renamed: &[(String, String)], row_h: f32) -> bool {
     // (Only the folder's own items count: the tree view's open folders have watches of their own.)
     let same = if t.tree.is_open() { tree::same_own_listing(&t.folder, &folder) } else { same_listing(&t.folder, &folder) };
     if same {
-        t.folder.space = folder.space;
+        t.folder.space = folder.space.take();
         t.folder.read_ms = folder.read_ms;
+        let_go(folder);
         return false;
     }
     // What to find again: drives by their root ("e:\" keeps its place when the stick's label
@@ -3217,7 +3257,7 @@ fn merge_listing(t: &mut Tab, folder: Folder, renamed: &[(String, String)], row_
     let offset = t.scroll - top_line as f32 * row_h;
     let top = if t.scroll > 0.0 { t.index_at(top_line * per_line).and_then(key_of) } else { None };
 
-    t.folder = folder;
+    let_go(std::mem::replace(&mut t.folder, folder));
     t.sizes_asked = false;
     tree::graft_entries(&mut t.tree, &mut t.folder);
     t.selected = vec![false; t.folder.entries.len()];
@@ -3225,13 +3265,22 @@ fn merge_listing(t: &mut Tab, folder: Folder, renamed: &[(String, String)], row_
     t.anchor = None;
     t.rebuild_sorted();
 
-    // One index of the new listing (see apply_listing for why).
-    let index: HashMap<String, usize> = t.folder.entries.iter().enumerate().map(|(i, e)| (key(e), i)).collect();
+    let old = || selected.iter().chain(&focus).chain(&anchor).chain(&top).map(String::as_str);
+    if old().next().is_none() {
+        return true; // nothing to find again
+    }
+    let mut wanted = Wanted::new(old().chain(renamed.iter().map(|(_, new)| new.as_str())));
+    for (i, e) in t.folder.entries.iter().enumerate() {
+        match e.target() {
+            None => wanted.see(&e.lower, i, true),
+            Some(target) => wanted.see(&target.to_lowercase(), i, true),
+        }
+    }
     let find = |name: &str| -> Option<usize> {
         // The name itself, or else where renames took it (a -> b -> c), never round in circles.
         let mut name = name;
         for _ in 0..=renamed.len().min(64) {
-            if let Some(&i) = index.get(name) {
+            if let Some(i) = wanted.at(name) {
                 return Some(i);
             }
             name = renamed.iter().rev().find(|(old, _)| old == name).map(|(_, new)| new.as_str())?;
@@ -3351,6 +3400,36 @@ mod tests {
             plain.rebuild_view();
             assert!(t.view == plain.view && t.folder.order.is_none());
         }
+    }
+
+    /// A big folder that changes: the same with nothing to find again as with much, and long lists
+    /// that are let go of on another thread change nothing.
+    #[test]
+    fn a_big_folder_that_changes_keeps_its_place() {
+        let names: Vec<String> = (0..6_000).map(|i| format!("f{i}.txt")).collect();
+        let all = |more: &[&str]| listing(&names.iter().map(String::as_str).chain(more.iter().copied()).collect::<Vec<_>>());
+        let mut t = Tab::new(1, "C:\\x".into());
+        apply_listing(&mut t, all(&[]));
+        assert!(merge_listing(&mut t, all(&["a.txt"]), &[], 20.0));
+        assert!(t.view.len() == 6_001 && t.selected_entries().is_empty() && t.focus.is_none() && t.anchor.is_none() && t.scroll == 0.0);
+        // Scrolled, nothing selected: the row at the top stays there as one comes above it.
+        t.scroll = 100.0 * 20.0 + 5.0;
+        let at_top = t.entry_at(100).unwrap().name.clone();
+        assert!(merge_listing(&mut t, all(&["a.txt", "b.txt"]), &[], 20.0));
+        assert_eq!((t.scroll, t.entry_at(101).unwrap().name.clone()), (101.0 * 20.0 + 5.0, at_top));
+        // Everything selected: everything that is still there stays so, and the cursor too.
+        t.select_all();
+        t.focus = t.index_at(5_000);
+        let on = t.entry_at(5_000).unwrap().name.clone();
+        assert!(merge_listing(&mut t, all(&["b.txt", "c.txt"]), &[], 20.0));
+        assert_eq!(t.selected_entries().len(), 6_001, "c.txt is new");
+        assert_eq!(t.focus.map(|i| t.folder.entries[i].name.clone()), Some(on.clone()));
+        apply_listing(&mut t, all(&["c.txt", "D.txt"]));
+        assert_eq!(t.selected_entries().len(), 6_000, "F5: b.txt is gone, and D.txt new");
+        assert_eq!(t.focus.map(|i| t.folder.entries[i].name.clone()), Some(on));
+        t.select_after_load = Some("d.TXT|f7.txt".into());
+        apply_listing(&mut t, all(&["c.txt", "D.txt"]));
+        assert_eq!(t.selected_entries().iter().map(|&i| &*t.folder.entries[i].name).collect::<Vec<_>>(), ["D.txt", "f7.txt"]);
     }
 
     /// A folder still being read shows its first items; the rest joins them and nothing jumps.

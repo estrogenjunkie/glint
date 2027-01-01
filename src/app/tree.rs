@@ -743,6 +743,29 @@ mod tests {
         assert!(!t.tree.is_open());
     }
 
+    /// F5: a selected file that is gone since isn't mistaken for one of the same name in an open
+    /// folder, and one selected in there is still selected.
+    #[test]
+    fn a_file_that_is_gone_isnt_mistaken_for_its_namesake() {
+        let selected = |t: &Tab| t.selected_entries().iter().map(|&i| t.folder.entries[i].path_in("C:\\x")).collect::<Vec<_>>();
+        let mut t = tab();
+        open(&mut t, "C:\\x\\src", &["a.txt", "main.rs"]);
+        let own = t.folder.entries.iter().position(|e| e.name == "a.txt".into() && e.target().is_none()).unwrap();
+        t.select_only_row(t.row_of(own).unwrap());
+        apply_listing(&mut t, listing("C:\\x", &["b.txt", "src/", "a.txt"]));
+        assert_eq!(selected(&t), ["C:\\x\\a.txt"]);
+        apply_listing(&mut t, listing("C:\\x", &["b.txt", "src/"]));
+        assert_eq!(shown(&t), ["src", "  a.txt", "  main.rs", "b.txt"]);
+        assert!(selected(&t).is_empty() && t.focus.is_none());
+        let theirs = t.folder.entries.iter().position(|e| e.name == "a.txt".into()).unwrap();
+        t.select_only_row(t.row_of(theirs).unwrap());
+        apply_listing(&mut t, listing("C:\\x", &["a.txt", "b.txt", "src/"]));
+        assert_eq!(selected(&t), ["C:\\x\\src\\a.txt"]);
+        // (And merged in, as the folder watch does.)
+        merge_listing(&mut t, listing("C:\\x", &["a.txt", "src/"]), &[], size::ROW_H);
+        assert_eq!(selected(&t), ["C:\\x\\src\\a.txt"]);
+    }
+
     /// A view picked with VIEW in a folder its view rule shows another way is just for now, and
     /// the note says so; without a rule the folder keeps it.
     #[test]
