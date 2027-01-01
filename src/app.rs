@@ -2024,7 +2024,8 @@ impl AppState {
                     changed = true;
                 }
                 Loaded::Search { tab_id, generation, batch } => {
-                    let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) else { continue };
+                    let Some(i) = self.tabs.iter().position(|t| t.id == tab_id) else { continue };
+                    let t = &mut self.tabs[i];
                     if t.search.as_ref().is_some_and(|s| s.generation == generation) {
                         let done = batch.done;
                         take_results(t, batch);
@@ -2032,12 +2033,17 @@ impl AppState {
                         if let Some(s) = t.search.as_ref().filter(|_| done) {
                             log::line(&format!(
                                 "search for \u{201c}{}\u{201d} in \"{}\": {} result(s){}, {:.0} ms after asking",
-                                s.query,
+                                s.walked,
                                 s.root,
                                 t.folder.entries.len(),
                                 if s.capped { " (the most it shows)" } else { "" },
                                 s.started.elapsed().as_secs_f64() * 1000.0
                             ));
+                            // It stopped at the most it shows, and the filter has been narrowed down
+                            // since: what it left out may be what is looked for now.
+                            if s.capped && !s.is_dupes() && s.query != s.walked {
+                                self.start_search(i, true);
+                            }
                         }
                     }
                 }
@@ -2606,7 +2612,8 @@ impl AppState {
 
     /// The search bar changed: the list shows only what matches, the first match selected (if
     /// nothing else is). With Subfolders on, the subfolders are searched too
-    /// (after a short pause, so each key typed doesn't start a new search).
+    /// (after a short pause, so each key typed doesn't start a new search; and not again while the
+    /// text only narrows down what is searched for already).
     pub fn set_filter(&mut self, text: String) {
         let i = self.active;
         let t = &mut self.tabs[i];
@@ -2619,7 +2626,9 @@ impl AppState {
         if self.tabs[i].search.as_ref().is_some_and(|s| s.is_dupes()) {
             // Duplicates on screen: the filter only narrows them down.
         } else if self.search_wanted(i) {
-            self.start_search(i, true);
+            if !self.narrow_search(i) {
+                self.start_search(i, true);
+            }
         } else if self.tabs[i].is_searching() {
             self.end_search(i, true);
         }
@@ -2628,6 +2637,15 @@ impl AppState {
             t.select_only_row(0);
             t.reveal_focus = true;
         }
+    }
+
+    /// Whether the search tab `i` has already covers its filter text too, so that filtering its
+    /// results (done as they are shown) is all it takes (search.rs `narrow`).
+    fn narrow_search(&mut self, i: usize) -> bool {
+        let show = (self.settings.show_hidden, self.settings.show_system);
+        let t = &mut self.tabs[i];
+        let deep = self.subfolders || t.path.is_empty();
+        t.search.as_mut().is_some_and(|s| s.narrow(&t.filter, &t.path, deep, show))
     }
 
     /// Whether tab `i` should show search results: Subfolders is on, something is typed in the
@@ -3387,6 +3405,89 @@ pub(crate) fn wake(hwnd: &AtomicIsize) {
 mod tests {
     use super::*;
     use crate::folder::EntryKind;
+
+    /// With Subfolders on: typing more of a word only filters what the search finds, typing less
+    /// brings the wider results back, and anything else goes through the disk again.
+    #[test]
+    fn typing_more_of_a_word_doesnt_search_again() {
+        let dir = std::env::temp_dir().join(format!("glint-app-test-narrow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for f in ["report a.txt", "replay.txt", "other.txt", "sub\\report b.txt", "sub\\rest.txt"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        let mut a = AppState::for_tests(Settings::default());
+        a.hidden = true; // (no folder watch in a test)
+        a.subfolders = true;
+        let path = dir.to_string_lossy().into_owned();
+        a.tabs[0].path = path.clone();
+        apply_listing(&mut a.tabs[0], folder::read(&path));
+        fn found(a: &AppState) -> Vec<String> {
+            let mut names: Vec<String> = a.tab().view.iter().map(|&i| a.tab().folder.entries[i as usize].name.to_string()).collect();
+            names.sort();
+            names
+        }
+        let search = |a: &AppState| a.tab().search.as_ref().map(|s| (s.generation, s.query.clone(), s.walked.clone())).unwrap();
+        let wait = |a: &mut AppState, what: &str| {
+            for _ in 0..1000 {
+                a.receive();
+                if a.tab().search.as_ref().is_some_and(|s| s.done) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("{what} didn't end in time");
+        };
+        a.set_filter("r".into());
+        let first = search(&a).0;
+        // (At once, so the first one is still waiting for the typing to pause.)
+        a.set_filter("rep".into());
+        let (walk, _, walked) = search(&a);
+        assert!(walk != first && walked == "rep", "started over");
+        wait(&mut a, "the search");
+        assert_eq!(found(&a), ["replay.txt", "report a.txt", "report b.txt"]);
+        for (typed, names) in [
+            ("repo", vec!["report a.txt", "report b.txt"]),
+            ("report B", vec!["report b.txt"]),
+            ("report bz", vec![]),
+            ("repl", vec!["replay.txt"]),
+            ("rep", vec!["replay.txt", "report a.txt", "report b.txt"]),
+        ] {
+            a.set_filter(typed.into());
+            assert_eq!(search(&a), (walk, typed.to_string(), "rep".to_string()), "{typed}: filtered only");
+            assert_eq!(found(&a), names, "{typed}");
+            assert_eq!(a.tab().selected_entries().is_empty(), names.is_empty(), "{typed}: something to act on");
+        }
+        // Wider than what was searched for: searched again.
+        a.set_filter("re".into());
+        let wider = search(&a);
+        assert!(wider.0 != walk && wider.2 == "re");
+        wait(&mut a, "the wider search");
+        assert_eq!(found(&a), ["replay.txt", "report a.txt", "report b.txt", "rest.txt"]);
+        // A pattern isn't a word.
+        a.set_filter("rep*.txt".into());
+        assert_ne!(search(&a).0, wider.0);
+        wait(&mut a, "the search for a pattern");
+        assert_eq!(found(&a).len(), 3);
+        // Narrowed while the search still runs, and then that one stops at the most it shows: what is
+        // typed now is searched for on its own.
+        a.set_filter("re".into());
+        wait(&mut a, "the search once more");
+        let id = a.tab().id;
+        let (generation, ..) = search(&a);
+        a.tab_mut().search.as_mut().unwrap().done = false;
+        a.set_filter("rest".into());
+        assert_eq!(search(&a), (generation, "rest".into(), "re".into()));
+        let batch = search::Batch { done: true, capped: true, ..Default::default() };
+        a.tx.send(Loaded::Search { tab_id: id, generation, batch }).unwrap();
+        a.receive();
+        let last = search(&a);
+        assert!(last.0 != generation && last.2 == "rest", "{last:?}");
+        wait(&mut a, "the last search");
+        assert_eq!(found(&a), ["rest.txt"]);
+        drop(a);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The search bar and a folder sorted while it was read show what sorting from the start would.
     #[test]

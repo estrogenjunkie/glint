@@ -15,9 +15,12 @@
 //!
 //! The search runs on threads of its own: a few list folders at the same time (up to 8 on a
 //! solid-state drive, which answers several at once faster than one by one, and 2 on any other),
-//! and one gathers what they find. Results go to the window in batches a few times a second (app.rs takes them in, the
-//! list shows them with a Folder column), so the window never waits and isn't flooded either. Each search has a cancel flag: typing more, switching Subfolders off,
-//! leaving the folder or closing the tab stops it at once (dropping the [`Search`] does it).
+//! and one gathers what they find. Results go to the window in batches a few times a second
+//! (app.rs takes them in, the list shows them with a Folder column), so the window never waits and
+//! isn't flooded either. Each search has a cancel flag: typing something else, switching Subfolders
+//! off, leaving the folder or closing the tab stops it at once (dropping the [`Search`] does it).
+//! Typing more of the same words ("rep", then "report") doesn't start over: the search goes on (or
+//! is done already), and the list only shows fewer of its results ([`Search::narrow`]).
 //!
 //! A search of a whole drive (from its root, or This PC) answers from the drive's index first
 //! (searchindex.rs), at once, and the walk then runs as usual: what it finds again replaces the
@@ -55,6 +58,9 @@ const MAX_QUICK_THREADS: usize = 8;
 const SLOW_THREADS: usize = 2;
 /// Results go to the window at most this often while a search runs.
 const BATCH_EVERY: Duration = Duration::from_millis(100);
+/// How long after it was asked for a search's results are still filtered further, before the disk is
+/// gone through again: files change meanwhile.
+const GOOD_FOR: Duration = Duration::from_secs(30);
 /// A search started by typing waits this long first, so each key doesn't start a new walk through
 /// the disk.
 pub const TYPING_PAUSE: Duration = Duration::from_millis(250);
@@ -71,6 +77,13 @@ pub struct Search {
     pub root: String,
     /// What it looks for (the filter text).
     pub query: String,
+    /// What the walk itself goes by: `query`, or an earlier, wider text that `query` only narrows
+    /// (`narrow`). The list then shows just those of its results that the filter keeps.
+    pub walked: String,
+    /// Hidden items too, and protected operating-system files.
+    show: (bool, bool),
+    /// The wait for a pause in the typing is over, and the walk has begun.
+    begun: Arc<AtomicBool>,
     /// Tells this search's results from an older one's.
     pub generation: u64,
     cancel: Arc<AtomicBool>,
@@ -108,6 +121,32 @@ impl Search {
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
     }
+
+    /// The filter text is `query` now. True when this search has (or will have) everything that
+    /// finds, so that the list only needs to be filtered: the text narrows down the one it walks
+    /// by, and it is a search of the same place (`root`, `deep`) with the same items shown (`show`:
+    /// hidden ones, protected ones). Not when it stopped at LIMIT (what it left out may be just what is looked
+    /// for now), still waits for the typing to pause (nothing is lost by starting over), was stopped,
+    /// or is too old to go by.
+    pub fn narrow(&mut self, query: &str, root: &str, deep: bool, show: (bool, bool)) -> bool {
+        let same = !self.is_dupes() && self.root == root && self.deep == deep && self.show == show;
+        let good = self.begun.load(Ordering::SeqCst) && !self.capped && !self.cancel.load(Ordering::SeqCst) && self.started.elapsed() < GOOD_FOR;
+        let keeps = same && good && narrows(&self.walked, query);
+        if keeps {
+            self.query = query.trim().to_string();
+        }
+        keeps
+    }
+}
+
+/// Whether every name that `new` finds is one that `old` finds too: both are plain words, and each
+/// word of `old` is part of one of `new`'s. Not said of texts with quotes, patterns (`*`, `?`),
+/// words left out (`-draft`) or words with a colon (`size:`, `tag:`, `regex:`...).
+fn narrows(old: &str, new: &str) -> bool {
+    // (In lower case, the way names are compared: folder.rs `NameFilter`.)
+    let (old, new) = (old.to_lowercase(), new.to_lowercase());
+    let plain = |text: &str| !text.contains(['"', '*', '?', ':']) && !text.split_whitespace().any(|w| w.starts_with('-'));
+    !old.trim().is_empty() && plain(&old) && plain(&new) && old.split_whitespace().all(|o| new.split_whitespace().any(|n| n.contains(o)))
 }
 
 impl Drop for Search {
@@ -122,6 +161,9 @@ pub fn test_search(root: &str) -> Search {
     Search {
         root: root.to_string(),
         query: String::new(),
+        walked: String::new(),
+        show: (false, false),
+        begun: Arc::new(AtomicBool::new(true)),
         generation: 1,
         cancel: Arc::new(AtomicBool::new(false)),
         fresh: false,
@@ -195,7 +237,27 @@ pub struct Ask {
 pub fn start(ask: Ask, listing: Folder, mut send: impl FnMut(Batch) -> bool + Send + 'static) -> Result<Search, Folder> {
     let Ask { root, query, generation, show_hidden, show_system, pause, dupes, deep } = ask;
     let cancel = Arc::new(AtomicBool::new(false));
+    let begun = Arc::new(AtomicBool::new(false));
     let (flag, dir, text) = (cancel.clone(), root.clone(), query.clone());
+    let show = (show_hidden, show_system);
+    // (The search to keep, once its threads are started.)
+    let search = |listing: Folder, begun: Arc<AtomicBool>, dupes: Option<crate::dupes::Summary>| Search {
+        root,
+        walked: query.clone(),
+        query,
+        show,
+        begun,
+        generation,
+        cancel: cancel.clone(),
+        fresh: false,
+        done: false,
+        capped: false,
+        started: Instant::now(),
+        listing,
+        dupes,
+        deep,
+        refresh: None,
+    };
     if dupes {
         // One thread looks for the sets, and another sends them to the window at most every
         // BATCH_EVERY, like a name search's results: each batch has the window rebuild its whole
@@ -251,13 +313,14 @@ pub fn start(ask: Ask, listing: Folder, mut send: impl FnMut(Batch) -> bool + Se
         if !started {
             return Err(listing);
         }
-        let found = Some(crate::dupes::Summary::default());
-        return Ok(Search { root, query, generation, cancel, fresh: false, done: false, capped: false, started: Instant::now(), listing, dupes: found, deep, refresh: None });
+        return Ok(search(listing, begun, Some(crate::dupes::Summary::default())));
     }
+    let walking = begun.clone();
     let started = shell::steady_background("search subfolders", move || {
         if pause && !wait(&flag, TYPING_PAUSE) {
             return;
         }
+        walking.store(true, Ordering::SeqCst);
         let roots = if dir.is_empty() { drive_roots() } else { vec![dir] };
         let filter = NameFilter::new(&text);
         // A whole drive (or This PC): its index answers first (not for words in quotes, which are
@@ -318,7 +381,7 @@ pub fn start(ask: Ask, listing: Folder, mut send: impl FnMut(Batch) -> bool + Se
     if !started {
         return Err(listing);
     }
-    Ok(Search { root, query, generation, cancel, fresh: false, done: false, capped: false, started: Instant::now(), listing, dupes: None, deep, refresh: None })
+    Ok(search(listing, begun, None))
 }
 
 /// What the index gave that the walk didn't find again (`left`): gone since. When the walk
@@ -1224,6 +1287,69 @@ mod tests {
         let mut want: Vec<String> = files.iter().filter(|f| f.ends_with(".log")).map(|f| format!("{root}\\{}", f.replace('/', "\\"))).collect();
         want.sort();
         assert_eq!(found, want);
+    }
+
+    /// Which texts only narrow an earlier one down, so its results have all of theirs.
+    #[test]
+    fn a_text_narrows_another_when_it_has_all_its_words_in_it() {
+        for (old, new) in [("rep", "report"), ("rep", "rep"), ("rep", " REPORT "), ("a", "b a"), ("rep 20", "2024 report"), ("port", "report"), ("a a", "a"), ("\u{c6}r", "\u{e6}rlig"), ("a", "a-b"), ("-", "x")] {
+            let is = !old.starts_with('-');
+            assert_eq!(narrows(old, new), is, "{old:?}, then {new:?}");
+            // And it is so: every name the new text finds, the old one finds.
+            let (old_rule, new_rule) = (NameFilter::new(old), NameFilter::new(new));
+            for name in ["report 2024.txt", "a-b.txt", "\u{e6}rlig talt", "b", "rep", "2024", "ba", "airport"] {
+                assert!(!is || !new_rule.keeps(name, String::new) || old_rule.keeps(name, String::new), "{name}: {old:?}, then {new:?}");
+            }
+        }
+        for (old, new) in [
+            ("report", "rep"),
+            ("rep", "re port"),
+            ("rep", "xyz"),
+            ("", "a"),
+            ("rep", ""),
+            ("rep", "rep*"),
+            ("*rep", "*rep"),
+            ("rep", "report?"),
+            ("rep", "rep -draft"),
+            ("rep -dra", "rep -draft"),
+            ("rep", "rep size:>1mb"),
+            ("tag:re", "tag:red"),
+            ("rep", "regex:rep"),
+            ("rep", "\"rep\""),
+            ("\"rep", "\"report"),
+        ] {
+            assert!(!narrows(old, new), "{old:?}, then {new:?}");
+        }
+    }
+
+    /// When a search can go on with a narrower text, and when the disk has to be gone through again.
+    #[test]
+    fn a_search_is_only_narrowed_while_it_is_good() {
+        let with = |change: &dyn Fn(&mut Search)| {
+            let mut s = test_search("C:\\x");
+            (s.query, s.walked) = ("rep".into(), "rep".into());
+            change(&mut s);
+            s
+        };
+        let narrow = |s: &mut Search| s.narrow("report", "C:\\x", true, (false, false));
+        let mut s = with(&|_| {});
+        assert!(narrow(&mut s));
+        assert_eq!((s.query.as_str(), s.walked.as_str()), ("report", "rep"), "the list says what is typed now");
+        assert!(s.narrow("rep", "C:\\x", true, (false, false)), "back to the text it walks by");
+        assert_eq!(s.query, "rep");
+        assert!(!s.narrow("re", "C:\\x", true, (false, false)), "wider than that");
+        assert_eq!(s.query, "rep");
+        assert!(narrow(&mut with(&|s| s.done = true)), "done: its results are all there");
+        assert!(!narrow(&mut with(&|s| s.capped = true)));
+        assert!(!narrow(&mut with(&|s| s.begun.store(false, Ordering::SeqCst))), "still waits for the typing to pause");
+        assert!(!narrow(&mut with(&|s| s.cancel())));
+        assert!(!narrow(&mut with(&|s| s.started = Instant::now().checked_sub(GOOD_FOR).unwrap())), "too old");
+        assert!(!narrow(&mut with(&|s| s.dupes = Some(Default::default()))));
+        // Asked elsewhere, or otherwise.
+        assert!(!s.narrow("report", "C:\\y", true, (false, false)));
+        assert!(!s.narrow("report", "C:\\x", false, (false, false)));
+        assert!(!s.narrow("report", "C:\\x", true, (true, false)));
+        assert!(!s.narrow("report", "C:\\x", true, (false, true)));
     }
 
     /// Any number of threads, on one drive or several, finds each item once: exactly those that going
