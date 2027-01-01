@@ -3200,7 +3200,10 @@ fn a_rars_files_are_unpacked_at_once() {
         let unpacked = |workers: usize| {
             let out = t.dir(&format!("{name} {workers}"));
             at_a_time(workers, || extract_all(&rar, &s(&out), &mut Vec::new())).unwrap_or_else(|e| panic!("{name}, {workers} at once: {e}"));
-            all_under(&out)
+            // (Folders the rar doesn't list have the time they were made.)
+            let mut all = all_under(&out);
+            all.retain(|_, (data, _)| data.is_some());
+            all
         };
         let one = unpacked(1);
         assert!(!one.is_empty());
@@ -3258,4 +3261,66 @@ fn a_rars_dictionary_and_room_say_how_many_threads() {
         assert!((1..=most).contains(&set.unpackers(8, &files)), "{name}");
         assert_eq!(set.unpackers(1, &files), 1);
     }
+}
+
+/// Small files of a solid block are written by other threads: all of them are there at the end, and
+/// no more than so much of them is ever held.
+#[test]
+fn small_files_wait_their_turn_and_all_get_written() {
+    let meter = Meter::new(0);
+    let item = Item { path: "x".into(), is_dir: false, size: 0, modified: 0, locked: false, index: 0, hidden: None };
+    let out = Path::new("x");
+    let outbox = Outbox::default();
+    let most = AtomicU64::new(0);
+    let written = std::thread::scope(|s| {
+        let writers: Vec<_> = (0..3)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut n = 0;
+                    while let Some(one) = outbox.take(&meter) {
+                        most.fetch_max(outbox.held.lock().unwrap().bytes as u64, Ordering::SeqCst);
+                        outbox.written(one.data.len());
+                        n += 1;
+                    }
+                    n
+                })
+            })
+            .collect();
+        for i in 0..200 {
+            outbox.put(&meter, Small { item: &item, out, data: vec![0; if i % 10 == 0 { 0 } else { 1 << 20 }] }).expect("room");
+        }
+        outbox.close();
+        writers.into_iter().map(|w| w.join().unwrap()).sum::<usize>()
+    });
+    assert_eq!(written, 200);
+    assert_eq!(outbox.held.lock().unwrap().bytes, 0);
+    assert!(most.load(Ordering::SeqCst) <= MOST_WAITING as u64);
+    // Everything stops: nobody waits for ever, for a file or for room.
+    let outbox = Outbox::default();
+    outbox.put(&meter, Small { item: &item, out, data: vec![0; MOST_WAITING] }).expect("room");
+    std::thread::scope(|s| {
+        let full = s.spawn(|| outbox.put(&meter, Small { item: &item, out, data: vec![0; 10] }));
+        std::thread::sleep(Duration::from_millis(50));
+        meter.stop();
+        assert_eq!(full.join().unwrap(), Err(CANCELLED.to_string()));
+    });
+    assert!(outbox.take(&meter).is_none());
+}
+
+#[test]
+fn a_7zs_blocks_are_unpacked_at_once_as_far_as_memory_goes() {
+    let t = Scratch::new("sevenblocks");
+    let seven = t.join("a.7z");
+    seven_with(&seven, &(0..5).map(|i| (["a", "b", "c", "d", "e"][i], &b"some text"[..])).collect::<Vec<_>>());
+    let (Opened::SevenZ(a, _), _) = list(&s(&seven)).expect("list") else { panic!("a 7z") };
+    assert_eq!(a.blocks.len(), 5);
+    let blocks: Vec<(usize, usize)> = (0..5).map(|b| (b, b)).collect();
+    let (one, threads) = blocks_at_once(1, &a, &blocks);
+    assert_eq!(one, 1);
+    assert!((1..=4).contains(&threads), "as many threads for the one block as ever");
+    let (n, threads) = blocks_at_once(16, &a, &blocks);
+    assert!((1..=5).contains(&n) && (n < 4 || threads == 1), "{n} {threads}");
+    // (The packer's usual dictionary, 8 MB, and a little.)
+    let needs = block_memory(&a.blocks[0]);
+    assert!((8 << 20..16 << 20).contains(&needs), "{needs}");
 }

@@ -1803,12 +1803,15 @@ fn unzip(job: &Job, set: &mut ZipSet, item: &Item, out: &Path, buf: &mut [u8]) -
     copy_item(&mut reader, out, item, job, buf)
 }
 
+/// Unpacks the wanted files of a 7z. It holds them in blocks, each one packed stream: several
+/// blocks are unpacked at once (as far as memory allows), and small files are handed to threads that
+/// write them ([`Outbox`]), so a block isn't held up by the making of thousands of files.
 fn extract_7z(job: &Job, a: &sevenz_rust2::Archive, source: &mut BufReader<Source>, files: &[(&Item, &Path)]) -> Result<(), String> {
-    let archive = job.archive;
-    let mut buf = vec![0u8; UNPACK_AT_ONCE];
     let mut wanted: HashMap<usize, (&Item, &Path)> = HashMap::new();
     // Each block that holds a wanted file, with the last wanted file in it.
     let mut blocks: BTreeMap<usize, usize> = BTreeMap::new();
+    // No data stored: empty files.
+    let mut empty: Vec<(&Item, &Path)> = Vec::new();
     for &(item, out) in files {
         match a.stream_map.file_block_index.get(item.index).copied().flatten() {
             Some(b) if b < a.blocks.len() => {
@@ -1816,51 +1819,220 @@ fn extract_7z(job: &Job, a: &sevenz_rust2::Archive, source: &mut BufReader<Sourc
                 *last = (*last).max(item.index);
                 wanted.insert(item.index, (item, out));
             }
-            // No data stored: an empty file.
-            _ => copy_out(&mut io::empty(), out, item.modified, folder::file_name(&item.path), job, &mut buf)?,
+            _ => empty.push((item, out)),
         }
     }
-    // (Like packing, never every core: one stays free, and a PC with one or two unpacks on one.)
-    let threads = cores_to_pack_on(std::thread::available_parallelism().map_or(1, |n| n.get())).min(4) as u32;
+    let blocks: Vec<(usize, usize)> = blocks.into_iter().collect();
+    let (at_a_time, threads) = blocks_at_once(job.workers, a, &blocks);
     let password = job.password.map_or_else(sevenz_rust2::Password::empty, sevenz_rust2::Password::new);
-    for (b, last_wanted) in blocks {
-        // (In a locked block, a file that fails to unpack means a wrong password.)
-        let locked = a.blocks[b].coders.iter().any(|c| c.encoder_method_id() == SEVENZ_AES);
-        // A block is one packed stream holding its files back to back: everything before a wanted
-        // file has to be unpacked (and thrown away) to get to it.
-        let first = a.stream_map.block_first_file_index.get(b).copied().unwrap_or(0);
-        let mut index = first;
-        let mut failed: Option<String> = None;
-        let decoder = sevenz_rust2::BlockDecoder::new(threads, b, a, &password, source);
-        let result = decoder.for_each_entries(&mut |_entry, reader: &mut dyn Read| {
-            let this = index;
-            index += 1;
-            match wanted.get(&this) {
-                Some((item, out)) => {
-                    if let Err(e) = copy_item(reader, out, item, job, &mut buf) {
-                        failed = Some(e);
-                        return Ok(false);
-                    }
-                }
-                None => {
-                    if let Err(e) = io::copy(reader, &mut io::sink()) {
-                        failed = Some(if locked { needs_password(archive, true) } else { read_error_7z(&e) });
-                        return Ok(false);
-                    }
+    let small = files.iter().filter(|(item, _)| item.size <= SMALL_FILE).count();
+    let writers = if job.workers > 1 && small > 1 { job.workers.min(small).min(MOST_WRITERS) } else { 0 };
+    let file = source.get_ref().file.clone();
+    let another = || file.again().map(BufReader::new);
+    let outbox = Outbox::default();
+    let trouble = Trouble::default();
+    let share = crate::copyqueue::share();
+    let unpacked = std::thread::scope(|s| {
+        let write = || {
+            share.enter();
+            let mut buf = vec![0u8; UNPACK_AT_ONCE];
+            while let Some(one) = outbox.take(job.meter) {
+                let written = copy_out(&mut one.data.as_slice(), one.out, one.item.modified, folder::file_name(&one.item.path), job, &mut buf);
+                outbox.written(one.data.len());
+                if let Err(why) = written {
+                    trouble.note(job.meter, one.item.index, why);
                 }
             }
-            Ok(this < last_wanted)
+        };
+        // (Too many threads already: fewer write, or the ones that unpack do it themselves.)
+        let writing = (0..writers).take_while(|_| std::thread::Builder::new().spawn_scoped(s, write).is_ok()).count();
+        let outbox = (writing > 0).then_some(&outbox);
+        // The empty files are the first piece of work, then each block is one.
+        let unpacked = at_once(job.meter, at_a_time, blocks.len() + 1, source, &another, &|source, buf, at| match at.checked_sub(1) {
+            None => empty.iter().try_for_each(|&(item, out)| match outbox {
+                Some(outbox) => outbox.put(job.meter, Small { item, out, data: Vec::new() }),
+                None => copy_out(&mut io::empty(), out, item.modified, folder::file_name(&item.path), job, buf),
+            }),
+            Some(at) => unpack_block(job, a, source, &password, threads, blocks[at], &wanted, outbox, buf),
         });
-        if let Some(msg) = failed {
-            return Err(msg);
+        if let Some(outbox) = outbox {
+            outbox.close();
         }
-        result.map_err(|e| if locked { needs_password(archive, true) } else { sevenz_error(&e) })?;
-        // (The block ended before a wanted file: never say it's out when it isn't.)
-        if index <= last_wanted {
-            return Err("This 7z file is laid out in a way Glint can't read yet.".to_string());
+        unpacked
+    });
+    // (When one side fails the other gives up too, and only says it was stopped.)
+    match (unpacked, trouble.result()) {
+        (Err(why), Err(other)) if why == CANCELLED => Err(other),
+        (unpacked, written) => unpacked.and(written),
+    }
+}
+
+/// Unpacks the wanted files of one block of a 7z: `block` is which one, and the last wanted file
+/// in it.
+#[allow(clippy::too_many_arguments)]
+fn unpack_block<'a>(job: &Job, a: &sevenz_rust2::Archive, source: &mut BufReader<Source>, password: &sevenz_rust2::Password, threads: u32, (b, last_wanted): (usize, usize), wanted: &HashMap<usize, (&'a Item, &'a Path)>, outbox: Option<&Outbox<'a>>, buf: &mut [u8]) -> Result<(), String> {
+    let archive = job.archive;
+    // (In a locked block, a file that fails to unpack means a wrong password.)
+    let locked = a.blocks[b].coders.iter().any(|c| c.encoder_method_id() == SEVENZ_AES);
+    // A block is one packed stream holding its files back to back: everything before a wanted
+    // file has to be unpacked (and thrown away) to get to it.
+    let first = a.stream_map.block_first_file_index.get(b).copied().unwrap_or(0);
+    let mut index = first;
+    let mut failed: Option<String> = None;
+    let decoder = sevenz_rust2::BlockDecoder::new(threads, b, a, password, source);
+    let result = decoder.for_each_entries(&mut |_entry, reader: &mut dyn Read| {
+        let this = index;
+        index += 1;
+        let done = match (wanted.get(&this), outbox) {
+            _ if job.meter.stopped() || !crate::copyqueue::between_items() => Err(CANCELLED.to_string()),
+            (Some(&(item, out)), Some(outbox)) if item.size <= SMALL_FILE => hold_item(reader, item, job).and_then(|data| outbox.put(job.meter, Small { item, out, data })),
+            (Some(&(item, out)), _) => copy_item(reader, out, item, job, buf),
+            (None, _) => io::copy(reader, &mut io::sink()).map(|_| ()).map_err(|e| if locked { needs_password(archive, true) } else { read_error_7z(&e) }),
+        };
+        if let Err(why) = done {
+            failed = Some(why);
+            return Ok(false);
         }
+        Ok(this < last_wanted)
+    });
+    if let Some(msg) = failed {
+        return Err(msg);
+    }
+    result.map_err(|e| if locked { needs_password(archive, true) } else { sevenz_error(&e) })?;
+    // (The block ended before a wanted file: never say it's out when it isn't.)
+    if index <= last_wanted {
+        return Err("This 7z file is laid out in a way Glint can't read yet.".to_string());
     }
     Ok(())
+}
+
+/// How many of a 7z's `blocks` to unpack at once, and on how many threads each (a block packed in
+/// independent pieces, as Glint does it, can be unpacked on several). At most `workers` blocks,
+/// and only as many as have room in a quarter of the memory free now.
+fn blocks_at_once(workers: usize, a: &sevenz_rust2::Archive, blocks: &[(usize, usize)]) -> (usize, u32) {
+    // (Like packing, never every core: one stays free, and a PC with one or two unpacks on one.)
+    let threads = cores_to_pack_on(std::thread::available_parallelism().map_or(1, |n| n.get())).min(4);
+    let each = |n: usize| threads.div_ceil(n);
+    // What unpacking a block keeps in memory, those that need most first. On several threads it
+    // also keeps the pieces waiting for their turn: all of it, at worst.
+    let mut needs: Vec<(u64, u64)> = blocks.iter().filter_map(|&(b, _)| a.blocks.get(b)).map(|b| (block_memory(b), b.get_unpack_size().saturating_mul(2))).collect();
+    needs.sort_unstable_by(|x, y| y.cmp(x));
+    let budget = free_memory().unwrap_or(0) / 4;
+    let fits = |&n: &usize| needs[..n].iter().map(|&(one, pieces)| if each(n) > 1 { one.saturating_add(pieces) } else { one }).fold(0u64, u64::saturating_add) <= budget;
+    let n = (2..=workers.min(needs.len())).rev().find(fits).unwrap_or(1);
+    (n, each(n) as u32)
+}
+
+/// About how much memory unpacking a block of a 7z on one thread takes: its dictionary, for the most
+/// part.
+fn block_memory(block: &sevenz_rust2::Block) -> u64 {
+    use sevenz_rust2::EncoderMethod as M;
+    const MB: u64 = 1 << 20;
+    let four = |props: &[u8]| props.get(1..5).and_then(|b| b.try_into().ok()).map_or(u64::from(u32::MAX), |b| u64::from(u32::from_le_bytes(b)));
+    let needs = |c: &sevenz_rust2::Coder| match c.encoder_method_id() {
+        id if id == M::ID_LZMA || id == M::ID_PPMD => four(c.properties()),
+        // (One byte: 4 KB, 6 KB, 8 KB, 12 KB, 16 KB...)
+        id if id == M::ID_LZMA2 => c.properties().first().map_or(u64::from(u32::MAX), |&p| (2 | u64::from(p & 1)) << (p.min(40) / 2 + 11)),
+        id if id == M::ID_ZSTD => 32 * MB,
+        _ => MB,
+    };
+    block.coders.iter().map(needs).fold(MB, u64::saturating_add)
+}
+
+/// Files of a 7z up to this size are unpacked to memory and written by threads of their own.
+const SMALL_FILE: u64 = 1 << 20;
+/// How many bytes of them wait to be written at most.
+const MOST_WAITING: usize = 32 << 20;
+const MOST_WRITERS: usize = 8;
+
+/// A small file unpacked (and its checksum right), to be written.
+struct Small<'a> {
+    item: &'a Item,
+    out: &'a Path,
+    data: Vec<u8>,
+}
+
+/// Small files on their way from the threads that unpack a 7z's blocks to the ones that write them.
+#[derive(Default)]
+struct Outbox<'a> {
+    held: Mutex<Held<'a>>,
+    /// A file came in, or no more will. (Both sides also look ten times a second, for a stop.)
+    more: std::sync::Condvar,
+    /// One was written.
+    room: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct Held<'a> {
+    files: std::collections::VecDeque<Small<'a>>,
+    /// The bytes of those waiting and of those being written.
+    bytes: usize,
+    /// No more will come.
+    closed: bool,
+}
+
+impl<'a> Outbox<'a> {
+    /// Waits until `ready` gives something, looking again each time `told` is. None once
+    /// everything has stopped.
+    fn wait<R>(&self, told: &std::sync::Condvar, meter: &Meter, mut ready: impl FnMut(&mut Held<'a>) -> Option<R>) -> Option<R> {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        while !meter.stopped() {
+            if let Some(r) = ready(&mut held) {
+                return Some(r);
+            }
+            held = told.wait_timeout(held, Duration::from_millis(100)).map_or_else(|e| e.into_inner().0, |(held, _)| held);
+        }
+        None
+    }
+
+    /// Hands over a file, once there's room for it. An error when everything has stopped.
+    fn put(&self, meter: &Meter, one: Small<'a>) -> Result<(), String> {
+        let size = one.data.len();
+        let mut one = Some(one);
+        let put = self.wait(&self.room, meter, |held| {
+            if held.bytes > 0 && held.bytes + size > MOST_WAITING {
+                return None;
+            }
+            held.bytes += size;
+            held.files.extend(one.take());
+            Some(())
+        });
+        self.more.notify_one();
+        put.ok_or_else(|| CANCELLED.to_string())
+    }
+
+    /// The next file to write. None when there are no more, or everything has stopped.
+    fn take(&self, meter: &Meter) -> Option<Small<'a>> {
+        self.wait(&self.more, meter, |held| match held.files.pop_front() {
+            None if held.closed => Some(None),
+            None => None,
+            one => Some(one),
+        })?
+    }
+
+    /// `size` bytes are written, and no longer held.
+    fn written(&self, size: usize) {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).bytes -= size;
+        self.room.notify_all();
+    }
+
+    fn close(&self) {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        self.more.notify_all();
+    }
+}
+
+/// Unpacks a small file to memory, with the errors [`copy_item`] has.
+fn hold_item(reader: &mut dyn Read, item: &Item, job: &Job) -> Result<Vec<u8>, String> {
+    let mut data = Vec::with_capacity(item.size as usize);
+    let name = folder::file_name(&item.path);
+    let read = reader.read_to_end(&mut data);
+    match read {
+        Ok(n) if n as u64 == item.size => Ok(data),
+        _ if item.locked => Err(needs_password(job.archive, true)),
+        Ok(_) => Err(unpack_error(name, &io::ErrorKind::UnexpectedEof.into())),
+        Err(e) => Err(unpack_error(name, &e)),
+    }
 }
 
 /// [`copy_out`] for an item: when it's locked, data that fails to unpack means a wrong password.
