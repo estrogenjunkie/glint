@@ -897,3 +897,16 @@ fn the_editors_own_words_can_always_be_read() {
     let same = options::readable(&lilac, ground(&lilac));
     assert!(same.text == lilac.text && same.muted == lilac.muted && same.text_strong == lilac.text_strong);
 }
+
+/// The Recycle Bin's and Settings' icons go with the accent until the skin gives one its own colour.
+#[test]
+fn the_bin_and_settings_icons_can_have_their_own_colour() {
+    let names = |key: &str| picker::follows(key).map(|i| picker::FOLLOW[i].1).collect::<Vec<_>>();
+    assert_eq!(names("bin-icon"), ["Accent", "Window", "Text", "Quiet"]);
+    assert_eq!(names("settings-icon"), names("bin-icon"));
+    assert!(!names("text").contains(&"Quiet"));
+    let t = theme("dark: true\naccent: #3f158e\n");
+    assert_eq!((t.bin_icon, t.settings_icon), (t.accent, t.accent));
+    let t = theme("dark: true\naccent: #3f158e\nbin-icon: #ff8800\nsettings-icon: muted\n");
+    assert_eq!((t.bin_icon, t.settings_icon), (Color::hex(0xff8800), t.muted));
+}

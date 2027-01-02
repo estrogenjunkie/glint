@@ -626,7 +626,7 @@ fn caption_hover(theme: &Theme, pressed: bool) -> Color {
     }
 }
 
-/// A place's simple icon and its colour, as the sidebar has them: in the accent colour.
+/// A place's simple icon and its colour, as the sidebar has them: in the accent colour, the bin in its own.
 fn simple_icon(path: &str, theme: &Theme) -> (Glyph, Color) {
     use crate::retro::eraicons::{role_of_path, DriveKind, Role};
     if crate::sidebar::extraplaces::is_network(path) {
@@ -640,7 +640,7 @@ fn simple_icon(path: &str, theme: &Theme) -> (Glyph, Color) {
         Role::Pictures => (Glyph::Picture, theme.accent),
         Role::Music => (Glyph::Music, theme.accent),
         Role::Videos => (Glyph::Video, theme.accent),
-        Role::Bin { full } => (Glyph::Bin { full }, theme.accent),
+        Role::Bin { full } => (Glyph::Bin { full }, theme.bin_icon),
         Role::Drive(DriveKind::Removable) => (Glyph::Usb, theme.accent),
         Role::Drive(_) => (Glyph::Drive, theme.accent),
         Role::Folder | Role::FolderOpen | Role::File(_) => (Glyph::Folder, theme.accent),

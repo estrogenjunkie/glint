@@ -2073,7 +2073,8 @@ fn settings_menu(again: Vec<MenuItem>) -> Vec<MenuItem> {
     items
 }
 
-/// A line's simple icon and its colour: the accent colour, but a tag in its own.
+/// A line's simple icon and its colour: the accent colour, unless the skin has another one for the
+/// Recycle Bin or Settings; a tag in its own.
 fn simple_icon(item: Item, path: &str, app: &AppState, known: &[KnownFolder], theme: &Theme) -> (Glyph, Color) {
     match item {
         Item::Known(i) => (known.get(i).map_or(Glyph::Folder, |k| Glyph::of_place(k.name)), theme.accent),
@@ -2087,9 +2088,9 @@ fn simple_icon(item: Item, path: &str, app: &AppState, known: &[KnownFolder], th
         Item::Extra(_) => (Glyph::Cloud, theme.accent),
         Item::Tagged(tag) => (Glyph::Tag, tag.color()),
         Item::Network => (Glyph::Network, theme.accent),
-        Item::Settings => (Glyph::Gear, theme.accent),
+        Item::Settings => (Glyph::Gear, theme.settings_icon),
         Item::Workspaces => (Glyph::Workspaces, theme.accent),
-        Item::Bin => (Glyph::Bin { full: recycle::seen_full() == Some(true) }, theme.accent),
+        Item::Bin => (Glyph::Bin { full: recycle::seen_full() == Some(true) }, theme.bin_icon),
         _ => (Glyph::Folder, theme.accent),
     }
 }
@@ -2516,10 +2517,14 @@ mod tests {
     /// Drives, Network, the Recycle Bin and Settings have the same colour as the folders above them.
     #[test]
     fn the_simple_icons_share_one_colour() {
-        let (s, app, _) = sidebar(900.0);
+        let (s, mut app, _) = sidebar(900.0);
         for item in [Item::Known(0), Item::Drive(0), Item::Network, Item::Bin, Item::Settings, Item::Workspaces] {
             assert_eq!(simple_icon(item, "", &app, &s.known, &app.theme).1, app.theme.accent, "{item:?}");
         }
+        // (The Recycle Bin and Settings can have their own.)
+        app.theme.bin_icon = app.theme.muted;
+        assert_eq!(simple_icon(Item::Bin, "", &app, &s.known, &app.theme).1, app.theme.muted);
+        assert_eq!(simple_icon(Item::Settings, "", &app, &s.known, &app.theme).1, app.theme.accent);
     }
 
     /// Settings at the bottom has the menu the toolbar's Settings button had.

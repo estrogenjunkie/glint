@@ -767,6 +767,9 @@ pub struct Theme {
     pub panel_border: Color,
     /// The names of the places in the sidebar.
     pub sidebar_text: Color,
+    /// The simple icons of the Recycle Bin and Settings.
+    pub bin_icon: Color,
+    pub settings_icon: Color,
     /// The parts' own settings: sizes, the selected row, corners, tabs, text, the toolbar, the
     /// sidebar, the file list, scroll bars and menus (parts.rs).
     pub parts: crate::skin::parts::Parts,

@@ -260,6 +260,7 @@ pub const PARTS: [Part; 12] = [
             sl("Text size", "sidebar-text-size", -2.0, 4.0, "Sidebar text size"),
             sl("Icon size", "sidebar-icon-size", 12.0, 32.0, "Sidebar icon size"),
             ch("Icons", "sidebar-icons", &[("simple", "Simple", ""), ("windows", "Windows\u{2019} own", "")], "Sidebar icons"),
+            col("Recycle Bin and Settings", &[("bin-icon", "Recycle Bin", "Recycle Bin icon colour"), ("settings-icon", "Settings", "Settings icon colour")]).note("The colour of their icons"),
             sl("Space beside the rows", "sidebar-margin", 0.0, 16.0, "").note("From the window to the row"),
             sl("Distance from the edge", "sidebar-indent", 4.0, 40.0, "Indent").note("From the row\u{2019}s edge to its icon"),
             ch("Headings", "sidebar-headings", &[("shown", "Shown", ""), ("capitals", "CAPITALS", ""), ("hidden", "Hidden", "")], ""),

@@ -361,9 +361,9 @@ fn sidebar(r: &mut Renderer, t: &Theme, rect: Rect) {
             let row = Rect::new(first.x, first.y + i as f32 * row_h, first.w, row_h);
             let at = Rect::new(row.x + pad, row.y + (row_h - icon) / 2.0, icon, icon);
             match (i, t.icons) {
-                (0, IconSet::Windows) => sideicons::draw(r, Glyph::Bin { full: false }, at, t.accent),
+                (0, IconSet::Windows) => sideicons::draw(r, Glyph::Bin { full: false }, at, t.bin_icon),
                 (0, set) => eraicons::draw(r, set, Role::Bin { full: false }, at),
-                _ => sideicons::draw(r, Glyph::Gear, at, t.accent),
+                _ => sideicons::draw(r, Glyph::Gear, at, t.settings_icon),
             }
             r.text(name, Rect::new(at.right() + 8.0, row.y, 120.0, row_h), &TextStyle::new(t.sidebar_text).size(text));
         }

@@ -243,6 +243,8 @@ pub const COLOURS: &[(&str, &str)] = &[
     ("menu-border", "edge of menus"),
     ("panel-border", "thin edge round the file list and the details panel"),
     ("sidebar-text", "names of the places in the sidebar"),
+    ("bin-icon", "the Recycle Bin's simple icon"),
+    ("settings-icon", "the icon of Settings in the sidebar"),
     ("wave", "the waves' lines; its strength is the strongest a line gets (#bed2f0 13%)"),
     ("wave-glow", "the soft glow along the waves (#7896c8 10%)"),
 ];
@@ -294,6 +296,8 @@ pub const DERIVED: &[(&str, &str)] = &[
     ("menu-border", "line"),
     ("panel-border", "none"),
     ("sidebar-text", "text"),
+    ("bin-icon", "accent"),
+    ("settings-icon", "accent"),
     ("sidebar-selection-edge", "selection-edge"),
     // Soft white lines, and a fainter glow.
     ("wave", "#ffffff 16%"),
@@ -1058,6 +1062,8 @@ fn parse_in(text: &str, fallback_name: &str, dir: Option<&Path>) -> Parsed {
         menu_border: p("menu-border").base(),
         panel_border: p("panel-border").base(),
         sidebar_text: p("sidebar-text").base(),
+        bin_icon: p("bin-icon").base(),
+        settings_icon: p("settings-icon").base(),
         parts: parts::Parts::default(),
     };
 

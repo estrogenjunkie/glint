@@ -71,7 +71,7 @@ pub enum Pick {
 }
 
 /// The colours another one can follow here, and "No colour".
-pub const FOLLOW: [(&str, &str); 4] = [("accent", "Accent"), ("background", "Window"), ("text", "Text"), ("none", "No colour")];
+pub const FOLLOW: [(&str, &str); 5] = [("accent", "Accent"), ("background", "Window"), ("text", "Text"), ("muted", "Quiet"), ("none", "No colour")];
 
 /// The open picker.
 #[derive(Clone, Debug)]
@@ -108,9 +108,14 @@ pub fn see_through(c: Color) -> f32 {
     ((1.0 - c.a) * 100.0).round()
 }
 
-/// The choices of FOLLOW colour `key` has: not itself, and no colour only where a skin may say so.
+/// The choices of FOLLOW colour `key` has: not itself, the quiet grey only for an icon, and no
+/// colour only where a skin may say so (an icon always has one).
 pub fn follows(key: &str) -> impl Iterator<Item = usize> + '_ {
-    (0..FOLLOW.len()).filter(move |&i| FOLLOW[i].0 != key && (FOLLOW[i].0 != "none" || values::typed_value(key, "none").is_some()))
+    (0..FOLLOW.len()).filter(move |&i| match FOLLOW[i].0 {
+        "muted" => key.ends_with("-icon"),
+        "none" => !key.ends_with("-icon") && values::typed_value(key, "none").is_some(),
+        other => other != key,
+    })
 }
 
 impl Picker {
