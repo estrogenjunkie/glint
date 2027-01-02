@@ -955,6 +955,16 @@ impl Sidebar {
         self.path_of(placed.item, app).map(str::to_string)
     }
 
+    /// The box of the line under the mouse, as the skin's hover-look has it.
+    fn paint_hover(&self, r: &mut Renderer, theme: &Theme, row: Rect) {
+        use crate::toolbar::pathbar;
+        if theme.era == crate::theme::Era::Win7 {
+            return pathbar::fill_row(r, theme, row, &theme.hover_paint, true);
+        }
+        let radius = if self.panels { theme.corner(row.h) } else { 0.0 };
+        pathbar::paint_row(r, theme, row, false, &theme.hover_paint, theme.sidebar_select_edge, theme.sidebar_select_edge_w, radius.max(0.01));
+    }
+
     /// Draws a place's line; returns its whole name and where it is when the name was cut short
     /// (for `paint_tip`).
     fn paint_place(&self, r: &mut Renderer, theme: &Theme, app: &AppState, item: Item, row: Rect, state: RowState, hovered: bool) -> Option<(String, Rect)> {
@@ -970,10 +980,9 @@ impl Sidebar {
             _ if links => {}
             // 7's navigation pane: the list's round box with its blue edge.
             RowState::Selected if seven => crate::toolbar::pathbar::fill_row(r, theme, row, &theme.sidebar_selection, false),
-            RowState::Hover if seven => crate::toolbar::pathbar::fill_row(r, theme, row, &theme.hover_paint, true),
             RowState::Selected if label_only => {}
             RowState::Selected => crate::toolbar::pathbar::paint_row(r, theme, row, true, &theme.sidebar_selection, theme.sidebar_select_edge, theme.sidebar_select_edge_w, radius),
-            RowState::Hover => crate::toolbar::pathbar::paint_row(r, theme, row, false, &theme.hover_paint, theme.sidebar_select_edge, theme.sidebar_select_edge_w, radius.max(0.01)),
+            RowState::Hover => self.paint_hover(r, theme, row),
             RowState::Normal => {}
         }
         let (top_h, bar_h, bar_bottom) = match item {
@@ -1520,7 +1529,7 @@ impl Component for Sidebar {
             if let Some((id, title)) = placed.item.heading() {
                 let title = self.heading(title);
                 let folded = app.is_heading_folded(id);
-                // The words "This PC" light up on their own: they show all drives.
+                // A click on the words "This PC" shows all drives.
                 let words = placed.item == Item::PcHeading;
                 if words {
                     let style = if self.panels { TextStyle::new(theme.text).bold() } else { TextStyle::new(theme.text) };
@@ -1537,27 +1546,26 @@ impl Component for Sidebar {
                     }
                     continue;
                 }
-                if hovered || dropping {
-                    crate::toolbar::pathbar::fill_solid(r, theme, row, 0.0, &theme.hover_paint);
-                }
                 if dropping {
-                    r.stroke_rect(row, 1.0, theme.accent);
+                    drop_outline(r, theme, row);
                 }
-                let lit = dropping || (hovered && (!words || self.on_pc_words(self.mouse.unwrap_or_default())));
-                let color = if lit { theme.text } else { theme.panel_header_text };
+                // No box under the mouse: the words light up and the arrow shows.
+                let color = if hovered || dropping { theme.text } else { theme.panel_header_text };
                 // (Its arrow only under the mouse; the title keeps clear of it.)
                 let w = (arrow.x - 8.0 - row.x - self.indent).max(0.0);
                 r.text(&title, Rect::new(row.x + self.indent, y, w, row.h), &TextStyle::new(color));
                 if hovered {
-                    crate::home::chevron(r, arrow, !folded, if words && lit { theme.panel_header_text } else { theme.text });
+                    // (On the words "This PC" a click doesn't fold, so the arrow stays quiet.)
+                    let quiet = words && self.on_pc_words(self.mouse.unwrap_or_default());
+                    crate::home::chevron(r, arrow, !folded, if quiet { theme.panel_header_text } else { theme.text });
                 }
                 continue;
             }
             match placed.item {
                 Item::QuickHint | Item::PinHint => {
                     if self.is_drop_target(placed.item, app) {
-                        crate::toolbar::pathbar::fill_solid(r, theme, row, 0.0, &theme.hover_paint);
-                        r.stroke_rect(row, 1.0, theme.accent);
+                        self.paint_hover(r, theme, row);
+                        drop_outline(r, theme, row);
                     }
                     // Where the icons start (a hint has none), so it fits the narrow sidebar.
                     let hint = if placed.item == Item::PinHint {
@@ -1591,7 +1599,7 @@ impl Component for Sidebar {
                         let radius = theme.corner(row.h);
                         r.stroke_round_rect(row.inset(0.5, 0.5), (radius - 0.5).max(0.0), 1.0, theme.accent);
                     } else if dropping {
-                        r.stroke_rect(row, 1.0, theme.accent);
+                        drop_outline(r, theme, row);
                     }
                 }
             }
@@ -1972,16 +1980,33 @@ fn corner_room(theme: &Theme, row_h: f32) -> f32 {
     (more - (more * more - aside * aside).sqrt() - b.y).max(0.0).ceil()
 }
 
+/// The outline of a line something dragged would go into, in the shape of the skin's rows.
+fn drop_outline(r: &mut Renderer, theme: &Theme, row: Rect) {
+    let (b, round) = crate::toolbar::pathbar::row_shape(theme, row, 0.01);
+    if round < 0.5 {
+        r.stroke_rect(b, 1.0, theme.accent);
+    } else {
+        r.stroke_round_rect(b.inset(0.5, 0.5), round - 0.5, 1.0, theme.accent);
+    }
+}
+
 /// A panel's header bar (`sidebar-style: panels`) in `row`: the skin's `panel-header` paint with the
 /// panel's round corners at the top (lighter when `lit`), a shine along its top, and the title in
 /// bold with a slight shadow. Outlined in the accent while something dragged would go into it. `open`:
 /// its group isn't folded.
 pub(crate) fn paint_panel_header(r: &mut Renderer, theme: &Theme, row: Rect, title: &str, lit: bool, dropping: bool, open: bool) {
     let radius = theme.corner(row.h);
-    let paint = if lit { theme.panel_header.lighter(if theme.dark { 0.1 } else { 0.3 }) } else { theme.through(&theme.panel_header) };
+    // XP's bar lights up under the mouse; elsewhere only the title does (where that's easier to see
+    // on the bar than its own colour).
+    let xp = theme.era == crate::theme::Era::Xp;
+    let paint = if lit && xp { theme.panel_header.lighter(if theme.dark { 0.1 } else { 0.3 }) } else { theme.through(&theme.panel_header) };
+    let bar = theme.panel_header.base();
+    let behind = theme.window.with_alpha(1.0).mix(bar.with_alpha(1.0), bar.a);
+    let bright = lit && !xp && tags::contrast(theme.text, behind) > tags::contrast(theme.panel_header_text, behind);
+    let ink = if bright { theme.text } else { theme.panel_header_text };
     // The bar reaches on below its bottom, out of sight, so only its top corners are round.
     r.push_clip(row);
-    if theme.era == crate::theme::Era::Xp {
+    if xp {
         // XP's task pane: white on the left fading to blue on the right.
         let y = row.y + row.h / 2.0;
         r.fill_rect_toward(Rect::new(row.x, row.y, row.w, row.h + radius), radius, &paint, Point::new(row.x, y), Point::new(row.right(), y));
@@ -1989,7 +2014,7 @@ pub(crate) fn paint_panel_header(r: &mut Renderer, theme: &Theme, row: Rect, tit
         r.fill_paint_down(Rect::new(row.x, row.y, row.w, row.h + radius), radius, &paint, row.y, row.bottom());
     }
     r.pop_clip();
-    if theme.era == crate::theme::Era::Xp {
+    if xp {
         // And its round button with the two arrows at the right end.
         crate::retro::retrolist::fold(r, theme, Point::new(row.right() - 15.0, row.y + row.h / 2.0), open, lit);
     }
@@ -2001,7 +2026,7 @@ pub(crate) fn paint_panel_header(r: &mut Renderer, theme: &Theme, row: Rect, tit
     let shade = if theme.dark { Color::rgba(0, 0, 0, 0.55) } else { Color::rgba(255, 255, 255, 0.45) };
     let style = TextStyle::new(shade).bold();
     r.text(title, Rect::new(text.x, text.y + 1.0, text.w, text.h), &style);
-    r.text(title, text, &style.color(theme.panel_header_text));
+    r.text(title, text, &style.color(ink));
 }
 
 /// How wide the sidebar is when it shares `room` DIPs with the file list and what's beside it: as the
