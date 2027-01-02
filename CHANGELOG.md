@@ -1,5 +1,17 @@
 # Changelog
 
+## 27.1.2 · 02/01/2027 14:05
+
+- Added waves without a wallpaper, Settings > Appearance > Edit skins > Everything > Wallpaper
+- Added icon colours for Recycle Bin and Settings, Settings > Appearance > Edit skins > Everything > Sidebar
+- Changed sidebar icons to the accent colour
+- Changed sidebar headings to light up without a box
+- Changed wallpaper zoom to go from 1% to 600%
+- Fixed the skin editor showing the wallpaper in the wrong place
+- Fixed "Soft with a line" in menus showing no line
+- Fixed cut-off outlines in the sidebar
+- Removed Picture width from the skin editor
+
 ## 27.1.1 · 01/01/2027 17:59
 
 - Added Convert for pictures, right-click > Convert

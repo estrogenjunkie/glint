@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "glint"
-version = "27.1.1"
+version = "27.1.2"
 dependencies = [
  "convert",
  "flate2",
