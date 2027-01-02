@@ -339,7 +339,7 @@ pub const PARTS: [Part; 12] = [
         rows: &[
             col("Menu", &[("menu", "Background", "Menu background"), ("menu-text", "Text", "Menu text"), ("menu-border", "Border", "Menu edges")]),
             col("Item under the mouse", &[("menu-selection", "Background", "Menu item under the mouse"), ("menu-selection-text", "Text", "Menu hover text")]),
-            ch("Item highlight", "menu-pick", &[("accent", "Solid", "Accent colour"), ("tint", "Soft", "Light tint"), ("tint-line", "Soft with a line", "Tint and line")], "Menu hover look").note("The line shows when selected files have one"),
+            ch("Item highlight", "menu-pick", &[("accent", "Solid", "Accent colour"), ("tint", "Soft", "Light tint"), ("tint-line", "Soft with a line", "Tint and line")], "Menu hover look"),
             sl("Row height", "menu-row-height", 18.0, 40.0, "Menu row height"),
             sl("Corners", "menu-radius", 0.0, 12.0, "Menu corners"),
             sw("Shadow", "menu-shadow", "Menu shadow"),

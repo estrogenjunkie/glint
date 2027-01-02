@@ -185,7 +185,7 @@ pub const SPECS: [Spec; COUNT] = [
     words("selection-look", "how a selected row looks: band (straight across), rounded, or outline", &["band", "rounded", "outline"]),
     words("selection-line", "where a selected row's line is: left, right or under", &["left", "right", "under"]),
     // (Off unless a skin turns it on: no line beside selected rows, menus or lists anywhere.)
-    flag("selection-lines", "a coloured line beside selected rows (file list, sidebar, menus, lists): true or false (false if not set)", false),
+    flag("selection-lines", "a coloured line beside selected rows (file list, sidebar, lists): true or false (false if not set)", false),
     words("hover-look", "how the row under the mouse looks: fill, outline or none", &["fill", "outline", "none"]),
     flag("selection-bold", "a selected row's name in bold: true or false", false),
     auto("button-radius", "the corners of SORT and VIEW, 0 to 16 (the shape's if not set)", 0.0, 16.0),

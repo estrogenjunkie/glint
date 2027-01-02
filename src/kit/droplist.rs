@@ -105,11 +105,7 @@ impl DropLook {
             row_h: parts.num(P::MenuRowH),
             line_h: if parts.menu_space() { SPACE_H } else if old { OLD_LINE_H } else { LINE_H },
             gap_line: !parts.menu_space(),
-            // (Tint and line is just the tint while the skin has no selection lines.)
-            pick_look: match parts.menu_pick() {
-                MenuPick::TintLine if !theme.select_lines() => MenuPick::Tint,
-                look => look,
-            },
+            pick_look: parts.menu_pick(),
             tint: theme.accent_tint.with_alpha(theme.accent_tint.a.max(0.35)),
             radius: parts.get(P::MenuRadius).unwrap_or_else(|| crate::kit::options::corner(theme, 9.0)),
             shadow: parts.on(P::MenuShadow),

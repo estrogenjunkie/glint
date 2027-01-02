@@ -474,6 +474,18 @@ fn a_menu_colour_shows_at_once() {
     assert!(!set("dark: true\nmenu: #303030\n", "menu-text", "#ff0000").contains("menu-pick"));
 }
 
+/// "Soft with a line" has its line in menus whether or not selected files have one beside them.
+#[test]
+fn a_menus_line_is_its_own() {
+    for lines in ["true", "false"] {
+        for menu in ["", "menu: #303030\n"] {
+            let t = theme(&format!("dark: true\nselection-lines: {lines}\n{menu}menu-pick: tint-line\n"));
+            assert_eq!(crate::kit::droplist::DropLook::menu(&t).pick_look, skin::parts::MenuPick::TintLine, "{lines} {menu}");
+        }
+    }
+    assert!(!choices(rows::get(row("menu-pick"))).is_empty() && rows::get(row("menu-pick")).note.is_empty());
+}
+
 /// "Light" makes a dark skin light, its accent kept, and "Dark" puts it back as it was.
 #[test]
 fn a_skin_turns_light_and_back() {
