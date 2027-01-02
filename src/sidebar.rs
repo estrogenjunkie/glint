@@ -651,8 +651,12 @@ impl Sidebar {
         }
     }
 
+    /// How far the lines can scroll. When only the empty room after the last one doesn't fit, not at
+    /// all: a few DIPs of scrolling would show nothing new and cut the top off the first row's box.
     fn max_scroll(&self) -> f32 {
-        (self.content_h - self.view().h).max(0.0)
+        let spare = if self.panels { PANEL_MARGIN } else { BOTTOM_PAD };
+        let over = self.content_h - self.view().h;
+        if over <= spare { 0.0 } else { over }
     }
 
     /// How far a scroll bar arrow moves the sidebar: a line.
@@ -2387,6 +2391,32 @@ mod tests {
         assert!(s.row_of(Item::Network).unwrap().bottom() <= s.view().bottom());
         assert_eq!(s.drop_target(Point::new(40.0, bin.y + 2.0), &app), Some(DropTarget::RecycleBin));
         assert_eq!(s.drop_target(Point::new(40.0, settings.y + 2.0), &app), None);
+    }
+
+    /// When all the lines fit and only the empty room after them doesn't, nothing scrolls: the box of
+    /// the first row (Workspaces) under the mouse keeps its top edge.
+    #[test]
+    fn the_empty_room_after_the_last_line_never_scrolls() {
+        for panels in [false, true] {
+            let (mut s, mut app, ctx) = sidebar(900.0);
+            if panels {
+                app.theme.sidebar_style = crate::theme::SidebarStyle::Panels;
+                s.rebuild(&app);
+                assert!(s.panels);
+            }
+            let spare = if panels { PANEL_MARGIN } else { BOTTOM_PAD };
+            let fits = s.content_h + s.fixed_h;
+            for (short, scrolls) in [(0.0, false), (2.0, false), (spare, false), (spare + 1.0, true)] {
+                s.layout(Rect::new(0.0, 80.0, 210.0, fits - short), &ctx, &app);
+                let down = MouseEvent { wheel: -3.0, ..at(&s, Item::Workspaces, 40.0) };
+                s.wheel(&ctx, &down, &mut app);
+                s.tick(1000.0, &mut app);
+                s.rebuild(&app);
+                assert_eq!(s.scroll > 0.0, scrolls, "{short} too short, panels: {panels}");
+                let last = s.row_of(Item::Network).unwrap().bottom();
+                assert!(last <= s.view().bottom() + 0.01, "the last line shows whole: {short}, panels: {panels}");
+            }
+        }
     }
 
     #[test]
