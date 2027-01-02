@@ -138,7 +138,6 @@ pub const PARTS: [Part; 12] = [
             sl("Left or right", "across", 0.0, 100.0, "Left / right"),
             sl("Up or down", "down", 0.0, 100.0, "Up / down"),
             row("Zoom", "wallpaper-zoom", Kind::Slider(1.0, 600.0, 1.0), ""),
-            sl("Picture width", "wallpaper-size", 1.0, 400.0, "").note("Compared to the file list"),
             sl("Move sideways", "move-across", -400.0, 400.0, "Move across"),
             sl("Move up or down", "move-down", -400.0, 400.0, "Move down"),
             sl("Picture strength", "wallpaper-opacity", 0.0, 100.0, ""),

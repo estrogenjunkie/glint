@@ -56,7 +56,6 @@ pub fn number_of(key: &str, t: &Theme) -> f32 {
         "wallpaper-blur" => t.wallpaper_blur as f32,
         "wallpaper-fade" => (t.wallpaper_fade * 100.0).round(),
         "wallpaper-panels" => (t.wallpaper_panels * 100.0).round(),
-        "wallpaper-size" => (t.wallpaper_size.unwrap_or(1.0) * 100.0).round(),
         "across" => (t.wallpaper_at * 100.0).round(),
         "down" => (t.wallpaper_at_y.unwrap_or(0.5) * 100.0).round(),
         "move-across" => t.wallpaper_offset.0.round(),
@@ -86,9 +85,6 @@ fn standing_in(p: P, t: &Theme) -> f32 {
 
 /// Whether number `key` can be left to Glint ("Auto"), and whether skin `t` does.
 pub fn auto(key: &str, t: &Theme) -> Option<bool> {
-    if key == "wallpaper-size" {
-        return Some(t.wallpaper_size.is_none());
-    }
     let p = part(key)?;
     matches!(parts::SPECS[p as usize].kind, parts::Kind::Num { auto: true, .. }).then(|| t.parts.get(p).is_none())
 }
@@ -112,7 +108,7 @@ pub fn label(key: &str, v: f32) -> String {
     match key {
         "tab-text-size" | "sidebar-text-size" | "list-text-size" if v == 0.0 => "Same".into(),
         "tab-text-size" | "sidebar-text-size" | "list-text-size" if v > 0.0 => format!("+{}", number(v)),
-        "across" | "down" | "wallpaper-zoom" | "wallpaper-size" | "wallpaper-opacity" => format!("{}%", number(v)),
+        "across" | "down" | "wallpaper-zoom" | "wallpaper-opacity" => format!("{}%", number(v)),
         k if k.starts_with("see-through") || k == "wallpaper-panels" => format!("{}%", number(v)),
         _ => number(v),
     }
@@ -297,7 +293,6 @@ pub fn works(row: &Row, t: &Theme) -> bool {
     match row.key {
         "wallpaper" => true,
         // (A stretched picture is as wide as the list, whatever this says.)
-        "wallpaper-size" => pictured && t.wallpaper_fit != WallpaperFit::Stretch,
         "across" | "down" | "move-across" | "move-down" | "where" | "side-panel" => pictured,
         k if k.starts_with("wallpaper") || k.starts_with("see-through-") => pictured,
         "drive-bar-height" => t.parts.drive_bars() != parts::DriveBars::Never,

@@ -157,8 +157,9 @@ fn every_colour_and_setting_of_a_skin_has_its_row_once() {
     for s in parts::SPECS.iter().filter(|s| s.key != "filter-width") {
         assert_eq!(written.iter().filter(|k| **k == s.key).count(), 1, "{}", s.key);
     }
-    // (path-slant goes with the slant; the skin's name and who made it are on its card.)
-    for (key, _) in skin::OTHERS.iter().filter(|(k, _)| !["path-slant", "name", "author", "description"].contains(k)) {
+    // (path-slant goes with the slant; the skin's name and who made it are on its card; the zoom does
+    // what wallpaper-size did, which skins that have it keep.)
+    for (key, _) in skin::OTHERS.iter().filter(|(k, _)| !["path-slant", "wallpaper-size", "name", "author", "description"].contains(k)) {
         assert!(written.contains(key) || PARTS.iter().any(|p| p.rows.iter().any(|r| r.key == *key)), "{key} has no row");
     }
     assert_eq!(rows::simple().len(), rows::SIMPLE.len());
@@ -236,7 +237,6 @@ fn rows_show_and_work_only_when_they_do_something() {
     assert!(!shows(row("Wave colour"), &theme("")) && shows(row("Wave colour"), &theme("waves: still")));
     let pictured = theme("wallpaper: C:\\a.png\n");
     assert!(!works(row("Blur"), &theme("")) && works(row("Blur"), &pictured) && works(row("Picture"), &theme("")));
-    assert!(!works(row("Picture width"), &theme("wallpaper: C:\\a.png\nwallpaper-fit: stretch\n")));
     assert!(!works(row("Drive space bar thickness"), &theme("drive-bars: never")));
 }
 
