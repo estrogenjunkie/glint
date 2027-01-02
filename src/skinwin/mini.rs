@@ -316,7 +316,7 @@ fn sidebar(r: &mut Renderer, t: &Theme, rect: Rect) {
             let top_h = if drive { h - bar_h - 5.0 } else { h };
             let at = Rect::new(row.x + pad, row.y + (top_h - icon) / 2.0, icon, icon);
             match t.icons {
-                IconSet::Windows => sideicons::draw(r, *glyph, at, if drive { t.muted } else { t.accent }),
+                IconSet::Windows => sideicons::draw(r, *glyph, at, t.accent),
                 set => eraicons::draw(r, set, *role, at),
             }
             let words = Rect::new(at.right() + 8.0, row.y, (row.right() - at.right() - 14.0).max(0.0), top_h);
@@ -345,19 +345,28 @@ fn sidebar(r: &mut Renderer, t: &Theme, rect: Rect) {
         }
         y += if boxes { 12.0 } else { 6.0 };
     }
-    let last = if boxes { Rect::new(x + 4.0, rect.bottom() - row_h - 12.0, w - 8.0, row_h) } else { Rect::new(x, rect.bottom() - row_h - 8.0, w, row_h) };
-    if last.y > y {
+    // The Recycle Bin and Settings, below everything.
+    let both = 2.0 * row_h;
+    let first = if boxes { Rect::new(x + 4.0, rect.bottom() - both - 12.0, w - 8.0, row_h) } else { Rect::new(x, rect.bottom() - both - 8.0, w, row_h) };
+    if first.y > y {
         if boxes {
-            let whole = Rect::new(x, last.y - 4.0, w, row_h + 8.0);
+            let whole = Rect::new(x, first.y - 4.0, w, both + 8.0);
             let radius = t.corner(whole.h);
             r.fill_paint(whole, radius, &t.through(&t.sidebar_panel));
             r.stroke_round_rect(whole.inset(0.5, 0.5), (radius - 0.5).max(0.0), 1.0, t.line);
         } else {
-            r.fill_rect(Rect::new(rect.x + 8.0, last.y - 8.0, (rect.w - 16.0).max(0.0), 1.0), t.line);
+            r.fill_rect(Rect::new(rect.x + 8.0, first.y - 8.0, (rect.w - 16.0).max(0.0), 1.0), t.line);
         }
-        let at = Rect::new(last.x + pad, last.y + (row_h - icon) / 2.0, icon, icon);
-        sideicons::draw(r, Glyph::Gear, at, t.muted);
-        r.text("Settings", Rect::new(at.right() + 8.0, last.y, 120.0, row_h), &TextStyle::new(t.sidebar_text).size(text));
+        for (i, name) in ["Recycle Bin", "Settings"].into_iter().enumerate() {
+            let row = Rect::new(first.x, first.y + i as f32 * row_h, first.w, row_h);
+            let at = Rect::new(row.x + pad, row.y + (row_h - icon) / 2.0, icon, icon);
+            match (i, t.icons) {
+                (0, IconSet::Windows) => sideicons::draw(r, Glyph::Bin { full: false }, at, t.accent),
+                (0, set) => eraicons::draw(r, set, Role::Bin { full: false }, at),
+                _ => sideicons::draw(r, Glyph::Gear, at, t.accent),
+            }
+            r.text(name, Rect::new(at.right() + 8.0, row.y, 120.0, row_h), &TextStyle::new(t.sidebar_text).size(text));
+        }
     }
 }
 

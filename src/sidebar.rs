@@ -2073,25 +2073,24 @@ fn settings_menu(again: Vec<MenuItem>) -> Vec<MenuItem> {
     items
 }
 
-/// A line's simple icon and its colour: places, pinned folders and cloud folders in the accent
-/// colour, a tag in its own, the rest (drives, Network, Linux, the Recycle Bin, Settings) in a quiet grey.
+/// A line's simple icon and its colour: the accent colour, but a tag in its own.
 fn simple_icon(item: Item, path: &str, app: &AppState, known: &[KnownFolder], theme: &Theme) -> (Glyph, Color) {
     match item {
         Item::Known(i) => (known.get(i).map_or(Glyph::Folder, |k| Glyph::of_place(k.name)), theme.accent),
         // A pinned drive looks like the drive.
         Item::Pin(_) => match app.drives.iter().find(|d| same_path(&d.root, path)) {
-            Some(d) => (Glyph::of_drive(d.kind_name), theme.muted),
+            Some(d) => (Glyph::of_drive(d.kind_name), theme.accent),
             None => (Glyph::Folder, theme.accent),
         },
-        Item::Drive(i) => (app.drives.get(i).map_or(Glyph::Drive, |d| Glyph::of_drive(d.kind_name)), theme.muted),
-        Item::Extra(_) if is_linux(item, app) => (Glyph::Linux, theme.muted),
+        Item::Drive(i) => (app.drives.get(i).map_or(Glyph::Drive, |d| Glyph::of_drive(d.kind_name)), theme.accent),
+        Item::Extra(_) if is_linux(item, app) => (Glyph::Linux, theme.accent),
         Item::Extra(_) => (Glyph::Cloud, theme.accent),
         Item::Tagged(tag) => (Glyph::Tag, tag.color()),
-        Item::Network => (Glyph::Network, theme.muted),
-        Item::Settings => (Glyph::Gear, theme.muted),
+        Item::Network => (Glyph::Network, theme.accent),
+        Item::Settings => (Glyph::Gear, theme.accent),
         Item::Workspaces => (Glyph::Workspaces, theme.accent),
-        Item::Bin => (Glyph::Bin { full: recycle::seen_full() == Some(true) }, theme.muted),
-        _ => (Glyph::Folder, theme.muted),
+        Item::Bin => (Glyph::Bin { full: recycle::seen_full() == Some(true) }, theme.accent),
+        _ => (Glyph::Folder, theme.accent),
     }
 }
 
@@ -2512,6 +2511,15 @@ mod tests {
         assert_eq!(s.readable(accent, false, &app.theme), accent);
         app.theme.sidebar_selection = crate::theme::Paint::Flat(accent.with_alpha(1.0));
         assert_eq!(s.readable(accent, true, &app.theme), app.theme.sidebar_selection_text);
+    }
+
+    /// Drives, Network, the Recycle Bin and Settings have the same colour as the folders above them.
+    #[test]
+    fn the_simple_icons_share_one_colour() {
+        let (s, app, _) = sidebar(900.0);
+        for item in [Item::Known(0), Item::Drive(0), Item::Network, Item::Bin, Item::Settings, Item::Workspaces] {
+            assert_eq!(simple_icon(item, "", &app, &s.known, &app.theme).1, app.theme.accent, "{item:?}");
+        }
     }
 
     /// Settings at the bottom has the menu the toolbar's Settings button had.

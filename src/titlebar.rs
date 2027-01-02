@@ -626,12 +626,11 @@ fn caption_hover(theme: &Theme, pressed: bool) -> Color {
     }
 }
 
-/// A place's simple icon and its colour, as the sidebar has them: places in the accent colour,
-/// drives, the network and the bin grey.
+/// A place's simple icon and its colour, as the sidebar has them: in the accent colour.
 fn simple_icon(path: &str, theme: &Theme) -> (Glyph, Color) {
     use crate::retro::eraicons::{role_of_path, DriveKind, Role};
     if crate::sidebar::extraplaces::is_network(path) {
-        return (Glyph::Network, theme.muted);
+        return (Glyph::Network, theme.accent);
     }
     match role_of_path(path) {
         Role::Home => (Glyph::Home, theme.accent),
@@ -641,9 +640,9 @@ fn simple_icon(path: &str, theme: &Theme) -> (Glyph, Color) {
         Role::Pictures => (Glyph::Picture, theme.accent),
         Role::Music => (Glyph::Music, theme.accent),
         Role::Videos => (Glyph::Video, theme.accent),
-        Role::Bin { full } => (Glyph::Bin { full }, theme.muted),
-        Role::Drive(DriveKind::Removable) => (Glyph::Usb, theme.muted),
-        Role::Drive(_) => (Glyph::Drive, theme.muted),
+        Role::Bin { full } => (Glyph::Bin { full }, theme.accent),
+        Role::Drive(DriveKind::Removable) => (Glyph::Usb, theme.accent),
+        Role::Drive(_) => (Glyph::Drive, theme.accent),
         Role::Folder | Role::FolderOpen | Role::File(_) => (Glyph::Folder, theme.accent),
     }
 }
