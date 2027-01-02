@@ -906,7 +906,8 @@ fn wallpaper_numbers_past_their_ends_or_not_numbers_are_noted() {
         (p.theme.wallpaper_zoom, p.notes.len())
     };
     assert_eq!(zoom("-500"), (1.0 / 6.0, 0));
-    assert_eq!(zoom("-900"), (1.0 / 6.0, 1));
+    assert_eq!(zoom("-9900"), (0.01, 0));
+    assert_eq!(zoom("-9901"), (0.01, 1));
     assert_eq!(zoom("big"), (1.0, 1));
     assert_eq!(zoom("NaN"), (1.0, 1));
     let size = |v: &str| {

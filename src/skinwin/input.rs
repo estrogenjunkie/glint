@@ -185,7 +185,8 @@ impl SkinWindow {
                 let Kind::Slider(min, max, step) = row.kind else { return Vec::new() };
                 let theme = app.theme.clone();
                 let standard = self.standard(row.key, &theme);
-                let v = values::slide_at(b.x + 7.0, b.w - 14.0, p.x - dx, (min, max, step), standard);
+                let (x0, w, x) = (b.x + 7.0, b.w - 14.0, p.x - dx);
+                let v = if row.key == "wallpaper-zoom" { values::zoom_at(x0, w, x, (min, max)) } else { values::slide_at(x0, w, x, (min, max, step), standard) };
                 self.slide_to(at, v, app)
             }
             Grab::Pad { from, place, room } => self.place_to(values::pan_place(place, (p.x - from.x, p.y - from.y), room), app),
@@ -486,7 +487,7 @@ impl SkinWindow {
 fn knob_x(at: At, b: Rect, t: &crate::theme::Theme) -> Option<f32> {
     let row = rows::get(at);
     let Kind::Slider(min, max, _) = row.kind else { return None };
-    let share = ((values::number_of(row.key, t) - min) / (max - min)).clamp(0.0, 1.0);
+    let share = values::share_of(row.key, values::number_of(row.key, t), (min, max));
     Some(b.x + 7.0 + (b.w - 14.0).max(1.0) * share)
 }
 

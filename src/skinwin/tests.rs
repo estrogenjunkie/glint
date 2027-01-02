@@ -264,8 +264,9 @@ fn every_slider_value_is_written_and_read_back_the_same() {
 #[test]
 fn numbers_typed_in_the_box_are_understood_or_waited_for() {
     let n = |key, t| typed_number(key, t, 1.0);
-    assert_eq!((n("wallpaper-zoom", "50%"), n("wallpaper-zoom", "+120"), n("wallpaper-zoom", " 300 ")), (Some(-100.0), Some(20.0), Some(200.0)));
-    assert_eq!([-100.0, 0.0, 100.0].map(|v| label("wallpaper-zoom", v)), ["50%", "100%", "200%"]);
+    assert_eq!((n("wallpaper-zoom", "50%"), n("wallpaper-zoom", "+120"), n("wallpaper-zoom", " 300 ")), (Some(50.0), Some(120.0), Some(300.0)));
+    assert_eq!((n("wallpaper-zoom", "1"), n("wallpaper-zoom", "0"), n("wallpaper-zoom", "900%")), (Some(1.0), Some(1.0), Some(600.0)));
+    assert_eq!([50.0, 100.0, 200.0].map(|v| label("wallpaper-zoom", v)), ["50%", "100%", "200%"]);
     assert_eq!((n("across", "30%"), n("across", "30 %"), n("wallpaper-opacity", "7,4")), (Some(30.0), Some(30.0), Some(7.0)));
     assert_eq!((n("list-text-size", "Same"), n("list-text-size", "+1")), (Some(0.0), Some(1.0)));
     assert_eq!((n("wallpaper-opacity", "-5"), n("wallpaper-blur", "51"), n("radius", "1e9")), (Some(0.0), Some(50.0), Some(ends("radius").1)));
@@ -332,7 +333,7 @@ fn what_else_is_in_the_skins_text_is_kept() {
     }
     assert!(text.contains("accent: #ff0000") && text.matches("wallpaper-opacity").count() == 1);
     // Something the text has wrong: the slider shows the standard, and moving it puts it right.
-    assert_eq!(shown("wallpaper-zoom: lots\r\n", "wallpaper-zoom"), 0.0);
+    assert_eq!(shown("wallpaper-zoom: lots\r\n", "wallpaper-zoom"), 100.0);
     let fixed = slid("wallpaper-zoom: lots\r\n", "wallpaper-zoom", 50.0);
     assert!(skin::parse(&fixed, "x").notes.is_empty(), "{fixed}");
     // The same setting twice: the last line counts, and is the one moved.
@@ -352,6 +353,29 @@ fn a_slider_maps_the_mouse_to_values_and_pulls_to_its_standard() {
     assert_eq!(slide_at(107.0, 200.0, 208.5, zoom, 0.0), 0.0, "very near: exactly it");
     assert_eq!(slide_at(107.0, 200.0, 212.0, zoom, 0.0), 25.0, "5 away doesn't pull");
     assert!(slide_at(0.0, 0.0, 5.0, zoom, 0.0).is_finite(), "squashed to nothing");
+}
+
+/// The zoom: its usual size in the middle of the slider, 1% at the left end and 600% at the right;
+/// skins from before read as they were, a picture width of their own included.
+#[test]
+fn the_zoom_goes_from_1_to_600_percent() {
+    let ends = (1.0, 600.0);
+    for (x, v) in [(-50.0, 1.0), (0.0, 1.0), (99.0, 100.0), (100.0, 100.0), (101.0, 100.0), (200.0, 600.0), (900.0, 600.0)] {
+        assert_eq!(zoom_at(0.0, 200.0, x, ends), v, "{x}");
+    }
+    for v in 1..=600 {
+        let v = v as f32;
+        let back = zoom_at(0.0, 2000.0, 2000.0 * share_of("wallpaper-zoom", v, ends), ends);
+        assert!((back - v).abs() <= if v < 97.0 { 0.5 } else { 11.0 }, "{v} came back as {back}");
+    }
+    for (written, percent) in [("-500", 17.0), ("-100", 50.0), ("0", 100.0), ("100", 200.0), ("500", 600.0)] {
+        assert_eq!(shown(&format!("wallpaper-zoom: {written}\n"), "wallpaper-zoom"), percent);
+    }
+    for (percent, written) in [(1.0, "-9900"), (50.0, "-100"), (99.0, "-1.01"), (100.0, "0"), (150.0, "50"), (600.0, "500")] {
+        assert_eq!(slid("", "wallpaper-zoom", percent).trim(), format!("wallpaper-zoom: {written}"));
+    }
+    let wide = slid("wallpaper-size: 50\n", "wallpaper-zoom", 200.0);
+    assert_eq!((theme(&wide).wallpaper_size, theme(&wide).wallpaper_zoom), (Some(0.5), 2.0), "{wide}");
 }
 
 /// The picture of Glint and the pad show the wallpaper as the window does: for every shape of window,

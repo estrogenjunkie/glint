@@ -333,7 +333,7 @@ pub const OTHERS: &[(&str, &str)] = &[
     ("wallpaper", "a picture behind the files: its file name (next to the skin, or in the skins folder), or a full path"),
     ("wallpaper-opacity", "how strongly the wallpaper shows: 0 to 100 (50 if not set)"),
     ("wallpaper-position", "which side of the wallpaper stays in view: left, middle or right, then top, middle or bottom if you like; or two percentages, across then down (30% 70%); the middle if not set"),
-    ("wallpaper-zoom", "zoom the wallpaper: -500 to 500 (0 is its usual size, 100 twice as big)"),
+    ("wallpaper-zoom", "zoom the wallpaper: -9900 to 500 (0 is its usual size, 100 twice as big, -100 half as big)"),
     ("wallpaper-fit", "fill (fills the list), whole, stretch (to the list's shape), tile (repeated) or actual (its own size)"),
     ("wallpaper-size", "width compared to the file list: 1% to 400%"),
     ("wallpaper-offset", "moves the wallpaper across, then down: -2000 to 2000 each (20 -10)"),
@@ -363,7 +363,7 @@ const NUMBERS: &[(&str, f32, f32, bool)] = &[
     ("font-size", 8.0, 14.0, true),
     ("see-through", 0.0, 90.0, false),
     ("wallpaper-opacity", 0.0, 100.0, false),
-    ("wallpaper-zoom", -500.0, 500.0, false),
+    ("wallpaper-zoom", -9900.0, 500.0, false),
     ("wallpaper-size", 1.0, 400.0, false),
     ("wallpaper-blur", 0.0, 50.0, false),
     ("wallpaper-fade", 0.0, 50.0, false),
@@ -1247,7 +1247,7 @@ fn parse_in(text: &str, fallback_name: &str, dir: Option<&Path>) -> Parsed {
         theme.wallpaper_at = x;
     }
     theme.wallpaper_at_y = down;
-    // 0 its usual size; 100 twice as big and -100 half as big, up to 500 (6 times) either way.
+    // 0 its usual size; 100 twice as big and -100 half as big, from -9900 (1%) to 500 (6 times).
     if let Some(x) = number("wallpaper-zoom", &mut notes) {
         theme.wallpaper_zoom = if x >= 0.0 { 1.0 + x / 100.0 } else { 1.0 / (1.0 - x / 100.0) };
     }

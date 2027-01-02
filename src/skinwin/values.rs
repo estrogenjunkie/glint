@@ -51,9 +51,8 @@ pub fn number_of(key: &str, t: &Theme) -> f32 {
         "scrollbar-width" => t.scrollbar_w,
         "see-through" => (t.see_through * 100.0).round(),
         "wallpaper-opacity" => (t.wallpaper_opacity * 100.0).round(),
-        // 0 its usual size, 100 twice as big, -100 half as big (skin.rs reads it so).
-        "wallpaper-zoom" if t.wallpaper_zoom >= 1.0 => ((t.wallpaper_zoom - 1.0) * 100.0).round(),
-        "wallpaper-zoom" => (100.0 * (1.0 - 1.0 / t.wallpaper_zoom.max(0.001))).round(),
+        // In percent of its usual size (the skin writes it another way, see `number_changes`).
+        "wallpaper-zoom" => (t.wallpaper_zoom * 100.0).round(),
         "wallpaper-blur" => t.wallpaper_blur as f32,
         "wallpaper-fade" => (t.wallpaper_fade * 100.0).round(),
         "wallpaper-panels" => (t.wallpaper_panels * 100.0).round(),
@@ -99,6 +98,7 @@ pub fn auto(key: &str, t: &Theme) -> Option<bool> {
 pub fn ends(key: &str) -> (f32, f32) {
     match key {
         "across" | "down" => (0.0, 100.0),
+        "wallpaper-zoom" => (1.0, 600.0),
         "move-across" | "move-down" => (-2000.0, 2000.0),
         _ => match parts::spec(key).map(|s| s.kind) {
             Some(parts::Kind::Num { min, max, .. }) => (min, max),
@@ -112,16 +112,14 @@ pub fn label(key: &str, v: f32) -> String {
     match key {
         "tab-text-size" | "sidebar-text-size" | "list-text-size" if v == 0.0 => "Same".into(),
         "tab-text-size" | "sidebar-text-size" | "list-text-size" if v > 0.0 => format!("+{}", number(v)),
-        // (Skins write 100 for twice as big and -100 for half; "200%" and "50%" say that better.)
-        "wallpaper-zoom" => format!("{}%", (if v >= 0.0 { 100.0 + v } else { 100.0 / (1.0 - v / 100.0) }).round()),
-        "across" | "down" | "wallpaper-size" | "wallpaper-opacity" => format!("{}%", number(v)),
+        "across" | "down" | "wallpaper-zoom" | "wallpaper-size" | "wallpaper-opacity" => format!("{}%", number(v)),
         k if k.starts_with("see-through") || k == "wallpaper-panels" => format!("{}%", number(v)),
         _ => number(v),
     }
 }
 
 /// A number typed for `key`: "40", "-50", "+20", "30%", " 7,5 ", "Same"
-/// (the zoom as `label` shows it, 100 for its usual size). None while it isn't one yet ("", "-",
+/// - as `label` shows it. None while it isn't one yet ("", "-",
 /// "abc"). Past either end it's that end; in the slider's steps (`step`).
 pub fn typed_number(key: &str, typed: &str, step: f32) -> Option<f32> {
     let t = typed.trim().trim_end_matches('%').trim();
@@ -131,17 +129,6 @@ pub fn typed_number(key: &str, typed: &str, step: f32) -> Option<f32> {
     let t = t.strip_prefix('+').unwrap_or(t).replace(',', ".");
     let v: f32 = t.parse().ok().filter(|v: &f32| v.is_finite())?;
     let (min, max) = ends(key);
-    let v = match key {
-        "wallpaper-zoom" if v >= 100.0 => v - 100.0,
-        "wallpaper-zoom" if v > 0.0 => {
-            let exact = 100.0 * (1.0 - 100.0 / v);
-            // (The slider's own places come back as they were, whatever rounding made of them.)
-            let place = (exact / 5.0).round() * 5.0;
-            if label(key, place) == label(key, exact) { place } else { exact }
-        }
-        "wallpaper-zoom" => min,
-        _ => v,
-    };
     let fine = step.min(1.0);
     Some(((v / fine).round() * fine).clamp(min, max))
 }
@@ -158,6 +145,12 @@ pub fn number_changes(key: &'static str, v: f32, t: &Theme) -> Vec<(&'static str
         "down" => vec![("wallpaper-position", position_text(t.wallpaper_at, Some(v / 100.0)))],
         "move-across" => vec![("wallpaper-offset", format!("{} {}", number(v), number(t.wallpaper_offset.1)))],
         "move-down" => vec![("wallpaper-offset", format!("{} {}", number(t.wallpaper_offset.0), number(v)))],
+        // (Skins write 100 for twice as big and -100 for half as big.)
+        "wallpaper-zoom" if v >= 100.0 => vec![(key, number(v - 100.0))],
+        "wallpaper-zoom" => {
+            let exact = format!("{:.2}", 100.0 * (1.0 - 100.0 / v));
+            vec![(key, exact.trim_end_matches('0').trim_end_matches('.').to_string())]
+        }
         "font-size" => vec![("font-size", format!("{}pt", number(v)))],
         // (The address bar's folders lean in proportion.)
         "slant" => vec![("slant", number(v)), ("path-slant", number((v * 0.75 * 2.0).round() / 2.0))],
@@ -564,6 +557,30 @@ pub fn pan_place(from: (f32, f32), delta: (f32, f32), room: (f32, f32)) -> (f32,
         if (v - 50.0).abs() <= 1.0 { 50.0 } else { v.round() }
     };
     (one(from.0, delta.0, room.0), one(from.1, delta.1, room.1))
+}
+
+/// How far along its slider (0 to 1) `v` is. The zoom has its usual size in the middle: smaller on
+/// the left, bigger on the right.
+pub fn share_of(key: &str, v: f32, (min, max): (f32, f32)) -> f32 {
+    let share = match key {
+        "wallpaper-zoom" if v <= 100.0 => (v - min) / (100.0 - min) / 2.0,
+        "wallpaper-zoom" => 0.5 + (v - 100.0) / (max - 100.0) / 2.0,
+        _ => (v - min) / (max - min),
+    };
+    share.clamp(0.0, 1.0)
+}
+
+/// The zoom at `x` along its slider's track (see [`share_of`]; `slide_at` for the rest): in steps of
+/// 1% up to its usual size and 5% past it, and that size itself when it's very near.
+pub fn zoom_at(x0: f32, w: f32, x: f32, (min, max): (f32, f32)) -> f32 {
+    let share = ((x - x0) / w.max(1.0)).clamp(0.0, 1.0);
+    if (share - 0.5).abs() <= 0.01 {
+        100.0
+    } else if share < 0.5 {
+        (min + share * 2.0 * (100.0 - min)).round()
+    } else {
+        ((100.0 + (share - 0.5) * 2.0 * (max - 100.0)) / 5.0).round() * 5.0
+    }
 }
 
 /// The value at `x` along a slider's track (`min` to `max`, in steps of `step`) - or `standard` when

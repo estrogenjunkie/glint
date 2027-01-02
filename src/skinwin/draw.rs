@@ -433,7 +433,7 @@ impl SkinWindow {
             Hot::Slide(at) => {
                 let row = rows::get(at);
                 let Kind::Slider(min, max, _) = row.kind else { return };
-                let share = |v: f32| (v - min) / (max - min).max(0.001);
+                let share = |v: f32| values::share_of(row.key, v, (min, max));
                 let standard = share(self.standard(row.key, theme));
                 slider(&mut self.renderer, theme, b, share(values::number_of(row.key, theme)), Some(standard), look);
             }

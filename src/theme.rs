@@ -715,7 +715,7 @@ pub struct Theme {
     /// middle or bottom word of `wallpaper-position`, in either order); None: the top when filling
     /// or tiling, the bottom otherwise.
     pub wallpaper_at_y: Option<f32>,
-    /// How big it is next to its fitted size, 1/6 to 6 (`wallpaper-zoom`: -500 to 500, 0 for 1).
+    /// How big it is next to its fitted size, 1/100 to 6 (`wallpaper-zoom`: -9900 to 500, 0 for 1).
     pub wallpaper_zoom: f32,
     /// How wide it is as a part of the list's width, instead of the fit's size (`wallpaper-size`:
     /// 1% to 400%); None: the fit decides. The zoom goes on top.
