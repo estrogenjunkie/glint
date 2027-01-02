@@ -588,9 +588,9 @@ pub fn paint_row(r: &mut Renderer, theme: &Theme, rect: Rect, selected: bool, fi
     r.set_fade(keep);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_row_now(r: &mut Renderer, theme: &Theme, rect: Rect, selected: bool, fill: &Paint, edge: Color, edge_w: f32, radius: f32) {
-    use crate::skin::parts::{HoverLook, LineSide, SelectLook, P};
+/// The box `paint_row` draws in the row `rect`, and its corners.
+pub fn row_shape(theme: &Theme, rect: Rect, radius: f32) -> (Rect, f32) {
+    use crate::skin::parts::{SelectLook, P};
     let parts = &theme.parts;
     let look = parts.select_look();
     let set = parts.get(P::RowRadius);
@@ -604,7 +604,16 @@ fn paint_row_now(r: &mut Renderer, theme: &Theme, rect: Rect, selected: bool, fi
         SelectLook::Rounded => (rect.inset(2.0, 1.0), set.unwrap_or(if shape > 0.0 { shape } else { 6.0 })),
         _ => (rect.inset(2.0, 1.0), set.unwrap_or(auto)),
     };
-    let round = round.min(b.h / 2.0).max(0.0);
+    (b, round.min(b.h / 2.0).max(0.0))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_row_now(r: &mut Renderer, theme: &Theme, rect: Rect, selected: bool, fill: &Paint, edge: Color, edge_w: f32, radius: f32) {
+    use crate::skin::parts::{HoverLook, LineSide, SelectLook, P};
+    let parts = &theme.parts;
+    let look = parts.select_look();
+    let set = parts.get(P::RowRadius);
+    let (b, round) = row_shape(theme, rect, radius);
     let plain = look == SelectLook::Band && set.is_none();
     if !selected {
         match parts.hover_look() {

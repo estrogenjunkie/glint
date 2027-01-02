@@ -51,7 +51,7 @@ use crate::app::workspaces;
 use crate::app::{can_pin, AppState};
 use crate::folder::Drive;
 use crate::icons::{self, IconId, Icons, LoadedIcon};
-use crate::skin::parts::{DriveBars, EjectButton, Headings, P};
+use crate::skin::parts::{DriveBars, EjectButton, Headings, HoverLook, SelectLook, P};
 use crate::home::recent;
 use crate::settings::{HomePage, SIDEBAR_WIDTHS};
 use crate::fileops::recycle;
@@ -481,6 +481,8 @@ impl Sidebar {
                 top + PANEL_PAD
             } else if app.theme.era.classic() {
                 4.0
+            } else if parts.hover_look() == HoverLook::Outline {
+                corner_room(&app.theme, row_h)
             } else {
                 0.0
             };
@@ -535,8 +537,11 @@ impl Sidebar {
         let around = if self.panels { PANEL_MARGIN + PANEL_PAD } else { FIXED_PAD };
         let rows = [Item::Bin, Item::Settings];
         let rows = &rows[app.is_place_hidden(BIN_ID) as usize..];
-        self.fixed_h = FIXED_LINE + 2.0 * around + rows.len() as f32 * row_h;
-        let from = self.rect.h - around - rows.len() as f32 * row_h;
+        // (Below Settings, an outline keeps clear of the sidebar's round corners too.)
+        let outlined = !self.panels && (parts.hover_look() == HoverLook::Outline || parts.select_look() == SelectLook::Outline);
+        let below = if outlined { around.max(corner_room(&app.theme, row_h)) } else { around };
+        self.fixed_h = FIXED_LINE + around + below + rows.len() as f32 * row_h;
+        let from = self.rect.h - below - rows.len() as f32 * row_h;
         items.extend(rows.iter().enumerate().map(|(k, &item)| Placed { item, top: from + k as f32 * row_h, h: row_h }));
         self.items = items;
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
@@ -1958,6 +1963,15 @@ impl Component for Sidebar {
     }
 }
 
+/// How far a row as wide as the sidebar stays from the sidebar's top or bottom, so that the corners
+/// of its outline aren't cut off by the sidebar's own round corners (`Theme::panel_corner`).
+fn corner_room(theme: &Theme, row_h: f32) -> f32 {
+    let (b, round) = crate::toolbar::pathbar::row_shape(theme, Rect::new(0.0, 0.0, 100.0, row_h), 0.0);
+    let more = (theme.panel_corner() - round).max(0.0);
+    let aside = (more - b.x).max(0.0);
+    (more - (more * more - aside * aside).sqrt() - b.y).max(0.0).ceil()
+}
+
 /// A panel's header bar (`sidebar-style: panels`) in `row`: the skin's `panel-header` paint with the
 /// panel's round corners at the top (lighter when `lit`), a shine along its top, and the title in
 /// bold with a slight shadow. Outlined in the accent while something dragged would go into it. `open`:
@@ -2415,6 +2429,27 @@ mod tests {
                 assert_eq!(s.scroll > 0.0, scrolls, "{short} too short, panels: {panels}");
                 let last = s.row_of(Item::Network).unwrap().bottom();
                 assert!(last <= s.view().bottom() + 0.01, "the last line shows whole: {short}, panels: {panels}");
+            }
+        }
+    }
+
+    /// An outlined row at the sidebar's top or bottom is wholly inside the sidebar's round corners.
+    #[test]
+    fn round_corners_never_cut_an_outline() {
+        for look in ["band", "rounded", "outline"] {
+            for (panel, row) in [(0, 0), (10, 0), (10, 7), (16, 0), (16, 3), (16, 16), (4, 1)] {
+                let (mut s, mut app, _) = sidebar(900.0);
+                let own = [("selection-look", look.to_string()), ("hover-look", "outline".into()), ("panel-radius", panel.to_string()), ("row-radius", row.to_string())];
+                let own = own.into_iter().map(|(k, v)| (k.to_string(), (v, 1))).collect();
+                app.theme.parts = crate::skin::parts::read(&own, &Default::default(), &mut Vec::new());
+                s.rebuild(&app);
+                let big = app.theme.panel_corner();
+                let clear = |x: f32, y: f32, r: f32| (big - x - r).max(0.0).hypot((big - y - r).max(0.0)) + r <= big.max(r) + 0.01;
+                let (b, r) = crate::toolbar::pathbar::row_shape(&app.theme, s.row_of(Item::Workspaces).unwrap(), 0.0);
+                let what = format!("{look}, panel {panel}, row {row}");
+                assert!(clear(s.rect.right() - b.right(), b.y - s.rect.y, r), "top: {what}");
+                let (b, r) = crate::toolbar::pathbar::row_shape(&app.theme, s.row_of(Item::Settings).unwrap(), 0.0);
+                assert!(clear(s.rect.right() - b.right(), s.rect.bottom() - b.bottom(), r), "bottom: {what}");
             }
         }
     }
