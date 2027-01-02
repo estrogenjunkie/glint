@@ -32,7 +32,7 @@ pub struct Wall {
 pub struct With<'a> {
     pub icons: &'a Icons,
     pub wall: Option<&'a Wall>,
-    /// How big the main window is, so the wallpaper lies as it does there.
+    /// How big the room the wallpaper lies in really is, so it lies as it does there.
     pub real: (f32, f32),
     /// The screen's pixels to a DIP.
     pub scale: f32,
@@ -68,6 +68,8 @@ const FILES: [(&str, bool, &str, &str); 24] = [
     ("Shopping.txt", false, "30/12/2026 11:08", "2 KB"),
     ("Travel budget.csv", false, "31/12/2026 13:40", "33 KB"),
 ];
+/// The smallest a picture of the window gets for its shape.
+const LEAST: (f32, f32) = (120.0, 150.0);
 const PICKED: usize = 4;
 const LIT: usize = 6;
 
@@ -99,15 +101,11 @@ pub fn paint(r: &mut Renderer, theme: &Theme, base: (f32, f32), at: Rect, zoom: 
     }
     waves(r, &t.waves, all);
 
-    let gap = t.gap();
     let (title_h, toolbar_h, status_h) = (t.title_h(), t.toolbar_h(), t.status_h());
     let title = Rect::new(0.0, 0.0, all.w, title_h);
     let toolbar = Rect::new(0.0, title_h, all.w, toolbar_h);
     let status = Rect::new(0.0, all.h - status_h, all.w, status_h);
-    let body = Rect::new(0.0, toolbar.bottom() + gap, all.w, (status.y - toolbar.bottom() - gap).max(0.0));
-    let side_w = if with.sidebar { t.sidebar_w().min(all.w * 0.4) } else { 0.0 };
-    let side = Rect::new(0.0, body.y, side_w, body.h);
-    let files = Rect::new(side_w + gap, body.y, (all.w - side_w - 2.0 * gap).max(0.0), body.h);
+    let (side, files) = body(t, all, with.sidebar);
     let part = |r: &mut Renderer, p: Place| {
         t.set_place(p);
         r.set_fade(t.bar_fade());
@@ -135,7 +133,7 @@ pub fn paint(r: &mut Renderer, theme: &Theme, base: (f32, f32), at: Rect, zoom: 
     }
     part(r, Place::List);
     let (mut picked, mut bar) = (Rect::default(), Rect::default());
-    clipped(r, files, &mut |r| (picked, bar) = file_list(r, t, files, with));
+    clipped(r, files, &mut |r| (picked, bar) = file_list(r, t, files, all, with));
     if t.panel_border.a > 0.0 {
         r.stroke_round_rect(files.inset(0.5, 0.5), (round - 0.5).max(0.0), 1.0, t.panel_border);
     }
@@ -159,6 +157,58 @@ pub fn paint(r: &mut Renderer, theme: &Theme, base: (f32, f32), at: Rect, zoom: 
     r.set_origin(base.0, base.1);
     spots.iter_mut().for_each(|(_, s)| *s = Rect::new(at.x + s.x * zoom, at.y + s.y * zoom, s.w * zoom, s.h * zoom));
     spots
+}
+
+/// Where the sidebar and the files are in a picture of the window as big as `all`.
+fn body(t: &Theme, all: Rect, sidebar: bool) -> (Rect, Rect) {
+    let gap = t.gap();
+    let y = t.title_h() + t.toolbar_h() + gap;
+    let h = (all.h - t.status_h() - y).max(0.0);
+    let side_w = if sidebar { t.sidebar_w().min(all.w * 0.4) } else { 0.0 };
+    (Rect::new(0.0, y, side_w, h), Rect::new(side_w + gap, y, (all.w - side_w - 2.0 * gap).max(0.0), h))
+}
+
+/// What the wallpaper lies over in the picture of the window in `at`, in the picture's own DIPs.
+#[cfg(test)]
+pub fn lies_over(t: &Theme, at: Rect) -> Rect {
+    let zoom = zoom_of(at.w);
+    let all = Rect::new(0.0, 0.0, at.w / zoom, at.h / zoom);
+    if matches!(t.wallpaper_area, WallpaperArea::Window | WallpaperArea::WindowSized) { all } else { body(t, all, true).1 }
+}
+
+/// How much smaller than the window a picture of it `w` wide is drawn.
+pub fn zoom_of(w: f32) -> f32 {
+    (w / 860.0).clamp(0.7, 1.0)
+}
+
+/// Where the picture of the window goes in `room`. With a wallpaper, what it lies over has the shape
+/// of the real one (`real`), so the same sides of it are cut off or left free as in the window; the
+/// picture is as big as fits then, in the middle.
+pub fn fitted(t: &Theme, room: Rect, real: (f32, f32)) -> Rect {
+    if t.wallpaper.is_empty() || t.wallpaper_opacity <= 0.0 || real.0 < 1.0 || real.1 < 1.0 {
+        return room;
+    }
+    let whole = matches!(t.wallpaper_area, WallpaperArea::Window | WallpaperArea::WindowSized);
+    let height = |w: f32| {
+        if whole {
+            return w * real.1 / real.0;
+        }
+        let zoom = zoom_of(w);
+        let all = Rect::new(0.0, 0.0, w / zoom, 1e4);
+        let (_, files) = body(t, all, true);
+        (all.h - files.h + files.w * real.1 / real.0) * zoom
+    };
+    let (mut low, mut w) = (LEAST.0.min(room.w), room.w);
+    if height(w) > room.h {
+        // (The wider, the taller: halved until it just fits.)
+        for _ in 0..24 {
+            let mid = (low + w) / 2.0;
+            if height(mid) > room.h { w = mid } else { low = mid }
+        }
+        w = low;
+    }
+    let h = height(w).max(LEAST.1).min(room.h);
+    Rect::new(room.x + (room.w - w) / 2.0, room.y + (room.h - h) / 2.0, w, h)
 }
 
 /// The wallpaper over `area`, as it lies in the main window.
@@ -316,11 +366,15 @@ fn seven(t: &Theme) -> bool {
 }
 
 /// The files: where the selected one and the scroll bar are.
-fn file_list(r: &mut Renderer, t: &Theme, rect: Rect, with: &With) -> (Rect, Rect) {
+fn file_list(r: &mut Renderer, t: &Theme, rect: Rect, window: Rect, with: &With) -> (Rect, Rect) {
     if !t.wallpaper_behind() {
         r.fill_paint(rect, 0.0, &t.panel_paint);
         if t.wallpaper_area != WallpaperArea::Window {
-            wallpaper(r, t, rect, with.wall, with.real, with.scale);
+            // (Laid out over the whole window, it's still seen only here.)
+            let lies = if t.wallpaper_area == WallpaperArea::WindowSized { window } else { rect };
+            r.push_clip(rect);
+            wallpaper(r, t, lies, with.wall, with.real, with.scale);
+            r.pop_clip();
         }
     }
     if t.bevels {

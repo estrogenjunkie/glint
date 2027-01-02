@@ -1482,6 +1482,13 @@ impl Window {
             WallpaperArea::WindowSized | WallpaperArea::Window => Some(Rect::new(b, b, w, h)),
         };
         self.picture_area = picture;
+        let lies = picture.unwrap_or(list);
+        if lies.w >= 1.0 && lies.h >= 1.0 && self.app.wallpaper_room != (lies.w, lies.h) {
+            self.app.wallpaper_room = (lies.w, lies.h);
+            if let Some(s) = self.skin_win.as_ref() {
+                s.invalidate();
+            }
+        }
         self.list.set_picture_area(picture);
         self.list2.set_picture_area(picture);
     }

@@ -354,6 +354,51 @@ fn a_slider_maps_the_mouse_to_values_and_pulls_to_its_standard() {
     assert!(slide_at(0.0, 0.0, 5.0, zoom, 0.0).is_finite(), "squashed to nothing");
 }
 
+/// The picture of Glint and the pad show the wallpaper as the window does: for every shape of window,
+/// size and place of the picture, the same parts of it are cut off and the same room is left free.
+#[test]
+fn the_pictures_show_the_wallpaper_as_the_window_does() {
+    let (mut w, mut app) = editor("name: Mine\ndark: true\n");
+    app.settings.skins_all = true;
+    w.part = rows::part_at("wallpaper");
+    let wall = (700.0, 1000.0);
+    // What shows of the wallpaper and where, as parts of the area it lies in and of itself.
+    let seen = |area: Rect, t: &Theme| match crate::list::wallpaper_layout(area, wall, t, 1.0) {
+        Some(crate::render::WallDraw::Once { dest: d, src: s }) => {
+            [(d.x - area.x) / area.w, (d.y - area.y) / area.h, d.w / area.w, d.h / area.h, s.x / wall.0, s.y / wall.1, s.w / wall.0, s.h / wall.1]
+        }
+        _ => panic!("nothing shows"),
+    };
+    for lies in ["middle", "middle-shrinks", "window-sized", "window"] {
+        for room in [(1120.0, 675.0), (1690.0, 900.0), (730.0, 920.0), (500.0, 1250.0), (2300.0, 800.0), (400.0, 300.0)] {
+            for (zoom, at) in [("-100", "left bottom"), ("-100", "left top"), ("0", "30% 70%"), ("60", "right bottom"), ("-900", "middle middle")] {
+                for size in [(1120.0, 660.0), (MIN_W, MIN_H), (1900.0, 1000.0)] {
+                    let text = format!("name: Mine\ndark: true\nwallpaper: C:\\a.png\nwallpaper-area: {lies}\nwallpaper-zoom: {zoom}\nwallpaper-position: {at}\n");
+                    app.theme = theme(&text);
+                    (w.size, w.room) = (size, room);
+                    w.layout(&app);
+                    let (real, said) = (seen(Rect::new(0.0, 0.0, room.0, room.1), &app.theme), format!("{lies} {room:?} {zoom} {at} {size:?}"));
+                    let pad = w.page.spots.iter().find(|s| matches!(s.hot, Hot::Pad(_))).expect("the pad").rect;
+                    let small = mini::lies_over(&app.theme, w.page.picture);
+                    for (which, area) in [("pad", pad), ("picture", small)] {
+                        for (a, b) in seen(Rect::new(0.0, 0.0, area.w, area.h), &app.theme).into_iter().zip(real) {
+                            assert!((a - b).abs() < 0.01, "{which} {said}: {area:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Without a wallpaper the picture has all the room there is.
+    app.theme = theme("name: Mine\ndark: true\n");
+    w.layout(&app);
+    let all = w.page.picture;
+    app.theme = theme("name: Mine\ndark: true\nwallpaper: C:\\a.png\n");
+    w.layout(&app);
+    let b = w.page.picture;
+    assert!(b.x >= all.x - 0.5 && b.y >= all.y - 0.5 && b.right() <= all.right() + 0.5 && b.bottom() <= all.bottom() + 0.5, "{b:?} in {all:?}");
+}
+
 #[test]
 fn the_picture_on_the_pad_moves_with_the_mouse() {
     // Smaller than the pad (room to move): dragged right, it goes right.

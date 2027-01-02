@@ -322,6 +322,8 @@ pub struct SkinWindow {
     small: Vec<(String, u32, Option<Small>)>,
     /// The main window's size (DIPs).
     real: (f32, f32),
+    /// How big the room its wallpaper lies in is (`AppState::wallpaper_room`, as it was drawn last).
+    room: (f32, f32),
     /// Where the parts are in the picture, as last drawn.
     spots: Vec<(usize, Rect)>,
     cards: Vec<Card>,
@@ -453,6 +455,7 @@ pub fn create(owner: HWND, theme: &Theme, bounds: Option<[i32; 4]>) -> Option<Sk
             nearby_for: None,
             small: Vec::new(),
             real: (1100.0, 700.0),
+            room: (900.0, 560.0),
             spots: Vec::new(),
             cards: Vec::new(),
             cards_for: None,
@@ -598,7 +601,7 @@ impl SkinWindow {
         self.invalidate();
     }
 
-    fn invalidate(&self) {
+    pub fn invalidate(&self) {
         // SAFETY: plain invalidate of our own window.
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);

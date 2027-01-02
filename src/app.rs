@@ -796,6 +796,9 @@ pub struct AppState {
     pub theme_generation: u64,
     /// The sort editor's cursor and scroll while it's made again (DETACH / DOCK, sortwin.rs).
     pub sort_caret: Option<(usize, f32)>,
+    /// How big the room is that the wallpaper is laid out in (window.rs `layout`, DIPs): the skin
+    /// editor's pictures of it have that shape.
+    pub wallpaper_room: (f32, f32),
     /// Every folder renamed or moved in Glint, in order (from, to): the Folder rules editor, open
     /// meanwhile, makes the same change to its own copy of the rules before it uses them.
     pub rules_moved: Vec<(String, String)>,
@@ -850,6 +853,7 @@ impl AppState {
             skins,
             theme_generation: 1,
             sort_caret: None,
+            wallpaper_room: (900.0, 560.0),
             rules_moved: Vec::new(),
             rules_editor_open: false,
             day_seen: local_day(&sortrecipe::Clock::now()),
@@ -944,6 +948,7 @@ impl AppState {
             skins: skin::Library::new(),
             theme_generation: 1,
             sort_caret: None,
+            wallpaper_room: (900.0, 560.0),
             rules_moved: Vec::new(),
             rules_editor_open: false,
             day_seen: local_day(&sortrecipe::Clock::now()),

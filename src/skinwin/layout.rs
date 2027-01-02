@@ -236,7 +236,7 @@ impl SkinWindow {
             for (i, b) in parts.iter().enumerate() {
                 page.put(Hot::Part(i), moved(*b, 0.0, parts_y), false);
             }
-            page.picture = Rect::new(EDGE, top, left, (parts_y - EDGE - top).max(0.0));
+            page.picture = super::mini::fitted(&t, Rect::new(EDGE, top, left, (parts_y - EDGE - top).max(0.0)), self.room);
             page.panel = Rect::new(2.0 * EDGE + left, top, panel_w, (h - EDGE - top).max(0.0));
             let inset = if plain { 1.0 } else { 2.0 };
             page.view = page.panel.inset(inset, inset);
@@ -476,11 +476,12 @@ impl SkinWindow {
                 c.spots = boxes.iter().enumerate().map(|(i, b)| (if i < n { Hot::Thumb(at, i) } else { Hot::Browse(at) }, *b)).collect();
             }
             Kind::Place => {
-                let whole = matches!(t.wallpaper_area, crate::theme::WallpaperArea::Window | crate::theme::WallpaperArea::WindowSized);
-                let shape = if whole { self.real } else { ((self.real.0 - 230.0).max(200.0), (self.real.1 - 120.0).max(150.0)) };
                 let grid = 3.0 * CELL + 2.0 * 4.0;
-                let w = (PAD_H * shape.0 / shape.1.max(1.0)).clamp(70.0, (room - grid - 14.0).min(220.0));
-                c.spots.push((Hot::Pad(at), Rect::new(0.0, 0.0, w, PAD_H)));
+                // (Exactly the shape of what the wallpaper lies over: lower when that's very wide.)
+                let shape = self.room.0.max(1.0) / self.room.1.max(1.0);
+                let w = (PAD_H * shape).min((room - grid - 14.0).min(220.0)).max(24.0);
+                let h = (w / shape).min(PAD_H);
+                c.spots.push((Hot::Pad(at), Rect::new(0.0, ((PAD_H - h) / 2.0).round(), w, h)));
                 let gy = (PAD_H - grid) / 2.0;
                 for i in 0..9 {
                     let (gx, gy) = (w + 14.0 + (i % 3) as f32 * (CELL + 4.0), gy + (i / 3) as f32 * (CELL + 4.0));

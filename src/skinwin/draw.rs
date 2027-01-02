@@ -112,6 +112,10 @@ impl SkinWindow {
             self.layout_dirty = true;
         }
         self.read_main_size();
+        if self.room != app.wallpaper_room {
+            self.room = app.wallpaper_room;
+            self.layout_dirty = true;
+        }
         if self.edit {
             self.look_nearby(app);
         }
@@ -334,10 +338,10 @@ impl SkinWindow {
             self.spots.clear();
             return;
         }
-        let zoom = (at.w / 860.0).clamp(0.7, 1.0);
+        let zoom = mini::zoom_of(at.w);
         let wall = self.wall_of(&theme.wallpaper, SIDE, theme);
         let marked = (app.settings.skins_all && self.query.is_empty()).then_some(self.part);
-        let (scale, real, b) = (self.scale(), self.real, self.border());
+        let (scale, real, b) = (self.scale(), self.room, self.border());
         let menus = rows::part_at("menus");
         let with = With { icons: &app.icons, wall: wall.as_ref(), real, scale, menu: marked == Some(menus), sidebar: true };
         let r = &mut self.renderer;
@@ -525,8 +529,7 @@ impl SkinWindow {
     /// there.
     pub(super) fn wall_in(&mut self, t: &Theme, pad: Rect) -> Option<(Wall, Option<crate::render::WallDraw>, (f32, f32))> {
         let wall = self.small_at(&t.wallpaper, SIDE).map(|s| s.sharp())?;
-        let whole = matches!(t.wallpaper_area, crate::theme::WallpaperArea::Window | crate::theme::WallpaperArea::WindowSized);
-        let k = pad.w / (if whole { self.real.0 } else { (self.real.0 - 230.0).max(200.0) }).max(1.0);
+        let k = pad.w / self.room.0.max(1.0);
         let mut t = t.clone();
         t.wallpaper_offset = (t.wallpaper_offset.0 * k, t.wallpaper_offset.1 * k);
         let small = (wall.pic.width() as f32, wall.pic.height() as f32);
