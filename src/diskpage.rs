@@ -690,6 +690,10 @@ impl DiskPage {
             Some(Spot::Slice(i)) => Some(*i),
             _ => None,
         };
+        if !wide {
+            // (The ring and the card scroll under the buttons: the page behind may have waves on it.)
+            r.push_clip(Rect::new(area.x, area.y + TOP_H - 4.0, area.w, (area.h - TOP_H + 4.0).max(0.0)));
+        }
         self.ring.paint(r, theme, self.now, hovered, self.pick.as_ref());
         for (i, s) in self.ring.slices.iter().enumerate() {
             self.spots.push((Spot::Slice(i), Shape::Piece(center, s.piece)));
@@ -706,12 +710,9 @@ impl DiskPage {
             let card = Rect::new(area.x + PAD, y, (area.w - 2.0 * PAD).max(80.0), 0.0);
             let h = self.paint_card(r, theme, &shown, card, true);
             self.scroll_page(r, theme, area, y + h + 16.0 + self.page_scroll.offset - area.y);
+            r.pop_clip();
         }
         let scanning = if self.place.top { shown.iter().any(|d| d.look.is_none() && !matches!(app.disks.looks.get(&d.root), Some(DiskLook::Failed))) } else { false };
-        if !wide {
-            // (The ring scrolls under the buttons.)
-            r.fill_paint(Rect::new(area.x, area.y, area.w, TOP_H - 4.0), 0.0, &theme.panel_paint);
-        }
         self.buttons(r, theme, area, scanning);
         if scanning && wide {
             r.text("Scanning\u{2026}", Rect::new(area.right() - PAD - BUTTON_W, area.y + 11.0, BUTTON_W, BUTTON_H), &TextStyle::new(theme.muted).align(Align::Center));
@@ -1202,10 +1203,30 @@ impl DiskPage {
             }
             r.pop_clip();
         }
-        // The types, on as many lines as they need. (Laid out first: the columns start under them.)
-        let kinds = self.drives.kinds.clone();
+        // The columns start under the types, which a scan that came in may have changed: laid out once
+        // more then, before any of it is drawn.
+        let per_line = |kinds: usize| ((w + 4.0) / 98.0).floor().max(2.0).min(kinds as f32);
+        let list: Vec<drives::DriveIn> = shown.iter().map(|d| drives::DriveIn { root: &d.root, name: &d.name, total: d.total, free: d.free, look: d.look }).collect();
+        let mut kinds = self.drives.kinds.clone();
+        let mut cols = Rect::default();
+        for _ in 0..2 {
+            let lines = if kinds.is_empty() { 0.0 } else { (kinds.len() as f32 / per_line(kinds.len())).ceil() * 46.0 + 4.0 };
+            cols = Rect::new(x, r.snap(y + lines), w, (area.bottom() - 14.0 - y - lines).max(40.0));
+            let key = drives::Key {
+                drives: shown.iter().map(|d| (d.root.clone(), d.look.map_or(0, |l| l as *const Look as usize), d.free)).collect(),
+                area: (cols.x, cols.y, cols.w, cols.h),
+                wide: self.drives.wide.clone(),
+                font: r.font_generation(),
+            };
+            self.drives.lay_out(r, key, &list);
+            if kinds == self.drives.kinds {
+                break;
+            }
+            kinds = self.drives.kinds.clone();
+        }
+        // The types, on as many lines as they need.
         if !kinds.is_empty() {
-            let per_line = ((w + 4.0) / 98.0).floor().max(2.0).min(kinds.len() as f32);
+            let per_line = per_line(kinds.len());
             let kw = (w + 4.0) / per_line - 4.0;
             for (i, (k, bytes)) in kinds.iter().enumerate() {
                 let (col, line) = ((i % per_line as usize) as f32, (i / per_line as usize) as f32);
@@ -1221,22 +1242,6 @@ impl DiskPage {
                 r.text(&folder::format_size(*bytes), Rect::new(b.x + 24.0, b.y + 21.0, b.w - 27.0, 16.0), &TextStyle::new(if lit { theme.selection_details } else { theme.muted }).size(11.5));
                 self.spots.push((Spot::Type(*k), Shape::Box(b)));
             }
-            y += (kinds.len() as f32 / per_line).ceil() * 46.0 + 4.0;
-        }
-        let cols = Rect::new(x, r.snap(y), w, (area.bottom() - 14.0 - y).max(40.0));
-        let key = drives::Key {
-            drives: shown.iter().map(|d| (d.root.clone(), d.look.map_or(0, |l| l as *const Look as usize), d.free)).collect(),
-            area: (cols.x, cols.y, cols.w, cols.h),
-            wide: self.drives.wide.clone(),
-            font: r.font_generation(),
-        };
-        let list: Vec<drives::DriveIn> = shown.iter().map(|d| drives::DriveIn { root: &d.root, name: &d.name, total: d.total, free: d.free, look: d.look }).collect();
-        self.drives.lay_out(r, key, &list);
-        if kinds != self.drives.kinds {
-            // A scan came in, with its types: once more, with their line right.
-            self.spots.clear();
-            r.fill_paint(area, 0.0, &theme.panel_paint);
-            return self.paint_drives(r, theme, app, area, drive);
         }
         if shown.is_empty() {
             r.text("No drives to show.", Rect::new(x, cols.y, w, SUB_H), &TextStyle::new(theme.muted));
