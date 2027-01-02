@@ -542,7 +542,8 @@ pub fn fill_solid(r: &mut Renderer, theme: &Theme, rect: Rect, round: f32, paint
     let keep = r.fade();
     r.set_fade(1.0);
     if let Some(under) = theme.under() {
-        if paint.first().a < 1.0 || paint.last().a < 1.0 {
+        // (A paint that shows nothing shows nothing here either.)
+        if !paint.is_clear() && (paint.first().a < 1.0 || paint.last().a < 1.0) {
             r.fill_paint(rect, round, &Paint::Flat(under));
         }
     }
@@ -559,7 +560,8 @@ pub fn under_box(r: &mut Renderer, theme: &Theme, rect: Rect, lean: f32, paint: 
 /// The same for a button, leaning only on the sides with a button `beside` it.
 pub fn under_box_beside(r: &mut Renderer, theme: &Theme, rect: Rect, lean: f32, beside: Beside, paint: &Paint) {
     if let Some(under) = theme.under() {
-        if paint.first().a < 1.0 || paint.last().a < 1.0 {
+        // (A paint that shows nothing shows nothing here either.)
+        if !paint.is_clear() && (paint.first().a < 1.0 || paint.last().a < 1.0) {
             fill_box_beside(r, theme, rect, lean, beside, under);
         }
     }

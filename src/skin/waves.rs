@@ -15,7 +15,8 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 
 use crate::render::Renderer;
-use crate::theme::{Color, WaveMode, Waves};
+use crate::retro;
+use crate::theme::{Color, Era, Paint, Theme, WaveMode, Waves};
 use crate::ui::{Point, Rect};
 
 /// How long between two frames while the waves move: 60 a second.
@@ -221,6 +222,142 @@ impl Mask {
     }
 }
 
+/// Where the window's bars and panels are, for `paint_under`.
+pub struct Parts<'a> {
+    pub title: Rect,
+    pub toolbar: Rect,
+    /// None while it's hidden.
+    pub sidebar: Option<Rect>,
+    /// The file list and the details panel.
+    pub panels: &'a [Rect],
+    /// None while it's hidden.
+    pub status: Option<Rect>,
+    /// The window is the one in use.
+    pub active: bool,
+}
+
+/// Each part's own colours, drawn before the waves when no picture lies behind the window: however
+/// see-through the parts over them are, only the waves show more, and the skin keeps its colours
+/// (its words read as well, a selected file shows as well).
+pub fn paint_under(r: &mut Renderer, theme: &Theme, parts: &Parts) {
+    let Parts { title, toolbar, active, .. } = *parts;
+    let old = theme.era.old();
+    if theme.era == Era::Win7 {
+        // (7's glass runs on from the title bar down through the toolbar.)
+        retro::glass(r, theme, Rect::new(title.x, title.y, title.w, title.h + toolbar.h), title, active);
+    } else if old {
+        retro::title_band(r, theme, title, active);
+    } else if theme.title_across {
+        r.fill_paint_across(title, &theme.titlebar_paint);
+    } else {
+        r.fill_paint(title, 0.0, &theme.titlebar_paint);
+    }
+    if old {
+        let glass = Rect::new(toolbar.x, title.y, toolbar.w, toolbar.h + title.h);
+        retro::retrotool::band(r, theme, toolbar, glass, active);
+    } else {
+        r.fill_paint(toolbar, 0.0, &theme.toolbar_paint);
+    }
+    if let Some(s) = parts.status {
+        r.fill_paint(s, 0.0, &retro::retrolist::status_paint(theme));
+    }
+    let round = theme.panel_corner();
+    let panels = parts.panels.iter().map(|p| (*p, &theme.panel_paint));
+    for (rect, paint) in parts.sidebar.iter().map(|s| (*s, &theme.sidebar_paint)).chain(panels) {
+        if rect.w > 0.0 && rect.h > 0.0 {
+            r.fill_paint_down(rect, round.min(rect.h / 2.0), paint, rect.y, rect.bottom());
+        }
+    }
+}
+
+/// The gaps between the parts, as see-through to the waves as the skin says for the window
+/// (`wallpaper-panels`): drawn over the waves, in the window's own colour. Without it the waves would
+/// stand out there as bright strips, and still show when nothing is see-through.
+pub fn cover_gaps(r: &mut Renderer, theme: &Theme, all: Rect, parts: &Parts) {
+    let strong = 1.0 - theme.wallpaper_panels.clamp(0.0, 1.0);
+    if strong <= 0.0 {
+        return;
+    }
+    // (7 parts its panes with thin pale lines: window.rs.)
+    let seven = Color::hex(0xd5dfe5);
+    let (paint, flat) = if theme.era == Era::Win7 { (Paint::Flat(seven), seven) } else { (theme.window_paint, theme.window) };
+    let (paint, flat) = (paint.with_strength(strong), flat.with_alpha(flat.a * strong));
+    let keep = r.fade();
+    r.set_fade(1.0);
+    let boxes: Vec<Rect> = parts.sidebar.iter().chain(parts.panels).copied().filter(|b| b.w > 0.0 && b.h > 0.0).collect();
+    let mut taken = vec![parts.title, parts.toolbar];
+    taken.extend(parts.status);
+    taken.extend(&boxes);
+    for gap in left_over(all, &taken) {
+        r.push_clip(gap);
+        r.fill_paint(all, 0.0, &paint);
+        r.pop_clip();
+    }
+    // Outside the panels' round corners: a ring round each, seen only in its own box.
+    let round = theme.panel_corner();
+    if round > 0.0 {
+        let wide = round * 0.5;
+        for b in boxes {
+            r.push_clip(b);
+            r.stroke_round_rect(b.inset(-wide / 2.0, -wide / 2.0), round + wide / 2.0, wide, flat);
+            r.pop_clip();
+        }
+    }
+    r.set_fade(keep);
+}
+
+/// What's left of `all` without the boxes `taken`, in pieces that don't overlap.
+fn left_over(all: Rect, taken: &[Rect]) -> Vec<Rect> {
+    let mut left = vec![all];
+    for t in taken.iter().filter(|t| t.w > 0.0 && t.h > 0.0) {
+        left = left
+            .into_iter()
+            .flat_map(|p| {
+                let (x0, x1) = (t.x.clamp(p.x, p.right()), t.right().clamp(p.x, p.right()));
+                let (y0, y1) = (t.y.clamp(p.y, p.bottom()), t.bottom().clamp(p.y, p.bottom()));
+                if x1 <= x0 || y1 <= y0 {
+                    return vec![p];
+                }
+                vec![
+                    Rect::new(p.x, p.y, p.w, y0 - p.y),
+                    Rect::new(p.x, y1, p.w, p.bottom() - y1),
+                    Rect::new(p.x, y0, x0 - p.x, y1 - y0),
+                    Rect::new(x1, y0, p.right() - x1, y1 - y0),
+                ]
+            })
+            .filter(|p| p.w > 0.0 && p.h > 0.0)
+            .collect();
+    }
+    left
+}
+
+/// The waves in a small picture of the window: the same shapes as `paint`'s with fewer lines, each as
+/// much stronger, where they stand when they don't move.
+pub fn sketch(r: &mut Renderer, w: &Waves, area: Rect) {
+    if w.mode == WaveMode::None || area.w <= 0.0 || area.h <= 0.0 {
+        return;
+    }
+    const SKIP: usize = 5;
+    let s = area.h / MADE_FOR;
+    let step = STEP * 2.0 * s;
+    let n = (area.w / step).ceil() as usize + 2;
+    let points = |rb: &Ribbon, t: f32| -> Vec<Point> {
+        (0..=n).map(|i| (i as f32 - 1.0) * step).map(|x| Point::new(area.x + x, area.y + s * height(rb, x / s, t, 0.0))).collect()
+    };
+    for rb in RIBBONS.iter().filter(|_| w.glow.a > 0.0) {
+        for wide in [125.0, 45.0] {
+            r.polyline(&points(rb, 0.5), wide * s, w.glow.with_alpha(w.glow.a * rb.strength * 0.5));
+        }
+    }
+    for rb in &RIBBONS {
+        for i in (0..rb.lines).step_by(SKIP) {
+            let t = i as f32 / rb.lines as f32;
+            let a = w.line.a * rb.strength * (0.4 + 0.6 * (t * std::f32::consts::PI).sin());
+            r.polyline(&points(rb, t), 1.0, w.line.with_alpha(1.0 - (1.0 - a.clamp(0.0, 1.0)).powi(SKIP as i32 / 2)));
+        }
+    }
+}
+
 /// Draws skin `w`'s waves over `area` (the whole window), `drift` seconds in.
 pub fn paint(r: &mut Renderer, w: &Waves, area: Rect, drift: f32) {
     if w.mode == WaveMode::None || area.w <= 0.0 || area.h <= 0.0 {
@@ -309,6 +446,20 @@ mod tests {
         assert!(m.draw(&[line(&[90.0; 5], 1.0, 1.0)], -10.0, 10.0, 20, 40).is_none());
         assert!(m.draw(&[], 0.0, 10.0, 20, 40).is_none());
         assert!(m.draw(&[line(&[5.0; 5], 1.0, 1.0)], 0.0, 10.0, 0, 0).is_none());
+    }
+
+    /// The gaps are all of the window that no part covers, each bit once.
+    #[test]
+    fn the_gaps_are_what_no_part_covers() {
+        let all = Rect::new(0.0, 0.0, 100.0, 80.0);
+        let taken = [Rect::new(0.0, 0.0, 100.0, 20.0), Rect::new(0.0, 26.0, 30.0, 44.0), Rect::new(36.0, 26.0, 58.0, 44.0), Rect::new(0.0, 70.0, 100.0, 10.0), Rect::default()];
+        let left = left_over(all, &taken);
+        for (x, y) in (0..100).flat_map(|x| (0..80).map(move |y| (x, y))) {
+            let p = Point::new(x as f32 + 0.5, y as f32 + 0.5);
+            let covered = taken.iter().any(|t| t.contains(p));
+            assert_eq!(left.iter().filter(|g| g.contains(p)).count(), !covered as usize, "{x} {y}");
+        }
+        assert_eq!(left_over(all, &[all]), []);
     }
 
     /// How long the lines take in a full ultrawide window (run by hand, with --release).

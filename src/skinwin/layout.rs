@@ -122,6 +122,9 @@ pub(super) fn names(at: At, t: &Theme) -> (&'static str, String) {
 /// What a row that does nothing now waits for: "Only when “Corners” is “Slanted”".
 fn needs(at: At) -> String {
     let Some((key, is)) = rows::get(at).when else { return String::new() };
+    if key == "see-through-parts" {
+        return "Only with waves, or a picture behind the whole window".into();
+    }
     let Some(other) = PARTS.iter().flat_map(|p| p.rows).find(|r| r.key == key) else { return String::new() };
     let (not, word) = is.strip_prefix('!').map_or(("", is), |w| (" not", w));
     let word = choices(other).iter().find(|c| c.0 == word).map_or(if word == "true" { "on" } else { "off" }, |c| c.1);
@@ -606,6 +609,7 @@ mod tests {
         assert_eq!(needs(at("Slant")), "Only when \u{201c}Corners\u{201d} is \u{201c}Slanted\u{201d}");
         assert_eq!(needs(at("Ridge colour")), "Only when \u{201c}Ridges in the middle\u{201d} is \u{201c}on\u{201d}");
         assert_eq!(needs(at("Words in capitals")), "Only when \u{201c}Sort and View show\u{201d} is not \u{201c}Icons\u{201d}");
+        assert_eq!(needs(at("See-through sidebar")), "Only with waves, or a picture behind the whole window");
         for a in rows::all().filter(|a| rows::get(*a).when.is_some()) {
             assert!(!needs(a).is_empty(), "{}", rows::get(a).name);
         }

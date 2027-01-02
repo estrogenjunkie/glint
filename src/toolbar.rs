@@ -799,12 +799,12 @@ impl Toolbar {
 }
 
 impl Toolbar {
-    /// Over a wallpaper behind the whole window, Windows' text box (which is solid) only shows
+    /// Over a wallpaper or waves behind the whole window, Windows' text box (which is solid) only shows
     /// while typing; otherwise the box is see-through and its words are drawn here
     /// (`paint_filter_words`). Shows or hides the search's text box to match, and with the search
     /// itself; true while it shows.
     fn filter_typing(&mut self, theme: &Theme, app: &AppState) -> bool {
-        let typing = self.searching(app) && (!theme.wallpaper_behind() || self.filter_box.has_focus());
+        let typing = self.searching(app) && (!theme.sees_behind() || self.filter_box.has_focus());
         if typing != self.filter_box.is_visible() {
             if typing { self.filter_box.show() } else { self.filter_box.hide() }
         }

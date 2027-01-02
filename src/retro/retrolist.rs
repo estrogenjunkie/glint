@@ -25,8 +25,45 @@ fn xp_header(theme: &Theme) -> (u32, [u32; 3], u32) {
     }
 }
 
+/// Draws a bar whose own colour is `band` with `draw`, as see-through as the part is (Renderer::fade)
+/// but never so much that its words, in `ink`, get lost on what `behind` it makes of it: some of
+/// these bars are always pale, whatever the skin.
+pub fn firm(r: &mut Renderer, behind: Color, band: Color, ink: Color, draw: impl FnOnce(&mut Renderer)) {
+    let keep = r.fade();
+    r.set_fade(firm_enough(behind, band, ink, keep));
+    draw(r);
+    r.set_fade(keep);
+}
+
+/// How strong `firm` draws: `fade`, or as much more as the words need.
+fn firm_enough(behind: Color, band: Color, ink: Color, fade: f32) -> f32 {
+    let contrast = crate::tags::contrast;
+    let band = behind.mix(band.with_alpha(1.0), band.a);
+    let want = (contrast(ink, band) * 0.85).min(4.5);
+    (0..=20).map(|n| fade + (1.0 - fade) * n as f32 / 20.0).find(|f| contrast(ink, behind.mix(band, *f)) >= want).unwrap_or(1.0)
+}
+
+/// The panels' colour, which lies behind the window's bars (on the window's, if it's see-through).
+fn panel(theme: &Theme) -> Color {
+    theme.window.with_alpha(1.0).mix(theme.panel.with_alpha(1.0), theme.panel.a)
+}
+
+/// The main colour of the column titles' band, and their words'.
+fn header_colours(theme: &Theme) -> (Color, Color) {
+    match theme.era {
+        Era::Win7 => (c(0xf7f8fa), c(0x4c607a)),
+        Era::Xp => (c(xp_header(theme).0), retro::ink_on_pale(theme.list_header_text)),
+        _ => (theme.list_header.base(), theme.list_header_text),
+    }
+}
+
 /// The band behind the column titles (`rect` is the whole row).
 pub fn header_band(r: &mut Renderer, theme: &Theme, rect: Rect) {
+    let (band, ink) = header_colours(theme);
+    firm(r, panel(theme), band, ink, |r| header_band_now(r, theme, rect));
+}
+
+fn header_band_now(r: &mut Renderer, theme: &Theme, rect: Rect) {
     match theme.era {
         Era::Win98 | Era::Win2000 => {
             r.fill_rect(rect, theme.list_header.base());
@@ -53,12 +90,13 @@ pub fn header_band(r: &mut Renderer, theme: &Theme, rect: Rect) {
 /// aligned right), and `sort`: Some(descending) on the column the list is sorted by.
 #[allow(clippy::too_many_arguments)]
 pub fn header_item(r: &mut Renderer, theme: &Theme, cell: Rect, text: Rect, label: &str, right: bool, sort: Option<bool>, hot: bool) {
-    let style = TextStyle::new(match theme.era {
-        Era::Win7 => c(0x4c607a),
-        Era::Xp => retro::ink_on_pale(theme.list_header_text),
-        _ => theme.list_header_text,
-    })
-    .align(if right { Align::Right } else { Align::Left });
+    let (band, ink) = header_colours(theme);
+    firm(r, panel(theme), band, ink, |r| header_item_now(r, theme, cell, text, label, right, sort, hot));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn header_item_now(r: &mut Renderer, theme: &Theme, cell: Rect, text: Rect, label: &str, right: bool, sort: Option<bool>, hot: bool) {
+    let style = TextStyle::new(header_colours(theme).1).align(if right { Align::Right } else { Align::Left });
     match theme.era {
         Era::Win98 | Era::Win2000 => {
             let face = theme.list_header.base();
@@ -313,6 +351,19 @@ pub fn favorite(r: &mut Renderer, theme: &Theme, at: Rect) {
 /// The status bar's band and frames in `rect`; the text goes on top (status.rs). `split`: where the
 /// right hand pane starts.
 pub fn status_bar(r: &mut Renderer, theme: &Theme, rect: Rect, split: f32, zone: f32) {
+    firm(r, panel(theme), status_paint(theme).base(), status_text(theme), |r| status_bar_now(r, theme, rect, split, zone));
+}
+
+/// What the status bar is filled with, in any skin.
+pub fn status_paint(theme: &Theme) -> Paint {
+    match theme.era {
+        Era::Win98 | Era::Win2000 => Paint::Flat(theme.statusbar),
+        Era::Win7 => Paint::Flat(c(0xf1f5fb)),
+        _ => theme.statusbar_paint,
+    }
+}
+
+fn status_bar_now(r: &mut Renderer, theme: &Theme, rect: Rect, split: f32, zone: f32) {
     match theme.era {
         Era::Win98 | Era::Win2000 => {
             let face = theme.statusbar;
@@ -383,5 +434,32 @@ fn grip_dots(r: &mut Renderer, b: Rect, dot: Color, light: Color) {
             r.fill_rect(Rect::new(dx + 1.0, dy + 1.0, 2.0, 2.0), light);
             r.fill_rect(Rect::new(dx, dy, 2.0, 2.0), dot);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// However see-through, the words on an older Windows' bars can be read; where they can anyway,
+    /// the bars are as see-through as the skin says.
+    #[test]
+    fn words_on_the_bars_are_read_however_see_through_they_are() {
+        let contrast = crate::tags::contrast;
+        for era in ["98", "2000", "xp", "7"] {
+            for (dark, colours) in [(true, "background: #101014\npanel: #0a0a0c\ntext: #e8e8ea\n"), (false, "background: #ece9d8\npanel: #ffffff\ntext: #000000\n")] {
+                let t = crate::skin::parse(&format!("name: x\ndark: {dark}\n{colours}era: {era}\nwaves: still\n"), "x").theme;
+                let (band, ink) = header_colours(&t);
+                for (band, ink) in [(band, ink), (status_paint(&t).base(), status_text(&t))] {
+                    for fade in [0.0, 0.2, 0.5, 1.0] {
+                        let firm = firm_enough(panel(&t), band, ink, fade);
+                        let shows = t.window.mix(t.panel, t.panel.a).mix(band, firm);
+                        assert!(firm >= fade && contrast(ink, shows) >= (contrast(ink, band) * 0.84).min(4.5), "{era} {dark} {fade}: {firm}");
+                    }
+                }
+            }
+        }
+        let light = crate::skin::parse("name: x\ndark: false\npanel: #ffffff\ntext: #000000\nera: 7\nwaves: still\n", "x").theme;
+        assert_eq!(firm_enough(panel(&light), c(0xf7f8fa), c(0x4c607a), 0.2), 0.2);
     }
 }

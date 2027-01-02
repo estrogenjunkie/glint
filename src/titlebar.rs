@@ -1010,9 +1010,9 @@ impl Component for TitleBar {
             retro::title_band(r, theme, self.rect, ctx.active);
         } else {
             let paint = theme.through(&theme.titlebar_paint);
-            // See-through over the wallpaper: none under the current tab (it joins the toolbar,
+            // See-through over what lies behind: none under the current tab (it joins the toolbar,
             // as see-through as that).
-            let hole = (theme.wallpaper_behind() && theme.tabs != TabStyle::Pills).then(|| self.current_tab(app)).flatten();
+            let hole = (theme.sees_behind() && theme.tabs != TabStyle::Pills).then(|| self.current_tab(app)).flatten();
             for part in around(self.rect, hole) {
                 if hole.is_some() {
                     r.push_clip(part);

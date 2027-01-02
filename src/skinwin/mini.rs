@@ -16,8 +16,9 @@ use crate::retro::eraicons::{self, DriveKind, FileKind, Role};
 use crate::retro::retroctl::Room;
 use crate::retro::retrolist;
 use crate::sidebar::sideicons::{self, Glyph};
+use crate::skin::waves;
 use crate::skin::parts::{DriveBars, Headings, ListRows, MenuPick, P};
-use crate::theme::{size, Color, Era, IconSet, Paint, Place, SidebarStyle, Theme, WallpaperArea, WaveMode, Waves};
+use crate::theme::{size, Color, Era, IconSet, Paint, Place, SidebarStyle, Theme, WallpaperArea};
 use crate::toolbar::pathbar;
 use crate::ui::{Point, Rect};
 
@@ -99,13 +100,21 @@ pub fn paint(r: &mut Renderer, theme: &Theme, base: (f32, f32), at: Rect, zoom: 
         r.fill_paint(all, 0.0, &t.panel_paint);
         wallpaper(r, t, all, with.wall, with.real, with.scale);
     }
-    waves(r, &t.waves, all);
 
     let (title_h, toolbar_h, status_h) = (t.title_h(), t.toolbar_h(), t.status_h());
     let title = Rect::new(0.0, 0.0, all.w, title_h);
     let toolbar = Rect::new(0.0, title_h, all.w, toolbar_h);
     let status = Rect::new(0.0, all.h - status_h, all.w, status_h);
     let (side, files) = body(t, all, with.sidebar);
+    let parts = waves::Parts { title, toolbar, sidebar: (side.w > 0.0).then_some(side), panels: &[files], status: Some(status), active: true };
+    let alone = t.sees_behind() && !t.wallpaper_behind();
+    if alone {
+        waves::paint_under(r, t, &parts);
+    }
+    waves::sketch(r, &t.waves, all);
+    if alone {
+        waves::cover_gaps(r, t, all, &parts);
+    }
     let part = |r: &mut Renderer, p: Place| {
         t.set_place(p);
         r.set_fade(t.bar_fade());
@@ -230,28 +239,6 @@ pub fn wallpaper(r: &mut Renderer, t: &Theme, area: Rect, wall: Option<&Wall>, r
     }
 }
 
-/// The skin's waves, as a few plain lines.
-fn waves(r: &mut Renderer, w: &Waves, area: Rect) {
-    if w.mode == WaveMode::None {
-        return;
-    }
-    for band in 0..2 {
-        let mid = area.h * (0.52 + 0.2 * band as f32);
-        for n in 0..7 {
-            let shift = n as f32 * 0.16;
-            let points: Vec<Point> = (0..=48)
-                .map(|i| {
-                    let x = i as f32 / 48.0;
-                    let y = (x * 5.2 + shift + band as f32 * 1.7).sin() * 0.09 + (x * 9.0 - shift * 1.5).sin() * 0.03;
-                    Point::new(area.x + x * area.w, mid + y * area.h + n as f32 * 5.0)
-                })
-                .collect();
-            let (color, width) = if n == 3 { (w.glow, 3.0) } else { (w.line, 1.0) };
-            r.polyline(&points, width, color.with_alpha(color.a * 0.6));
-        }
-    }
-}
-
 fn sidebar(r: &mut Renderer, t: &Theme, rect: Rect) {
     r.fill_paint_down(rect, 0.0, &t.through(&t.sidebar_paint), rect.y, rect.bottom());
     if t.bevels {
@@ -288,7 +275,7 @@ fn sidebar(r: &mut Renderer, t: &Theme, rect: Rect) {
         if boxes {
             let whole = Rect::new(x, y, w, heading_h + rows_h + 8.0);
             let radius = t.corner(whole.h);
-            r.fill_paint(whole, radius, &t.through(&t.sidebar_panel));
+            crate::sidebar::fill_group(r, t, whole, radius);
             if heading_h > 0.0 {
                 crate::sidebar::paint_panel_header(r, t, Rect::new(x, y, w, heading_h), &title(name), false, false, true);
             }
@@ -324,7 +311,7 @@ fn sidebar(r: &mut Renderer, t: &Theme, rect: Rect) {
             let style = if on && (boxes || parts.on(P::SelectBold)) { style.bold() } else { style };
             if on && name_only {
                 let w = r.measure(place, &style).min(words.w).ceil();
-                r.fill_paint(Rect::new(words.x - 2.0, words.y + (words.h - 16.0) / 2.0, w + 4.0, 16.0), 0.0, &t.sidebar_selection);
+                pathbar::fill_solid(r, t, Rect::new(words.x - 2.0, words.y + (words.h - 16.0) / 2.0, w + 4.0, 16.0), 0.0, &t.sidebar_selection);
             }
             r.text(place, words, &style);
             let used = [0.64, 0.93][i.min(1)];
@@ -352,7 +339,7 @@ fn sidebar(r: &mut Renderer, t: &Theme, rect: Rect) {
         if boxes {
             let whole = Rect::new(x, first.y - 4.0, w, both + 8.0);
             let radius = t.corner(whole.h);
-            r.fill_paint(whole, radius, &t.through(&t.sidebar_panel));
+            crate::sidebar::fill_group(r, t, whole, radius);
             r.stroke_round_rect(whole.inset(0.5, 0.5), (radius - 0.5).max(0.0), 1.0, t.line);
         } else {
             r.fill_rect(Rect::new(rect.x + 8.0, first.y - 8.0, (rect.w - 16.0).max(0.0), 1.0), t.line);
@@ -377,7 +364,7 @@ fn seven(t: &Theme) -> bool {
 /// The files: where the selected one and the scroll bar are.
 fn file_list(r: &mut Renderer, t: &Theme, rect: Rect, window: Rect, with: &With) -> (Rect, Rect) {
     if !t.wallpaper_behind() {
-        r.fill_paint(rect, 0.0, &t.panel_paint);
+        r.fill_paint(rect, 0.0, &t.through(&t.panel_paint));
         if t.wallpaper_area != WallpaperArea::Window {
             // (Laid out over the whole window, it's still seen only here.)
             let lies = if t.wallpaper_area == WallpaperArea::WindowSized { window } else { rect };
@@ -472,7 +459,7 @@ fn file_list(r: &mut Renderer, t: &Theme, rect: Rect, window: Rect, with: &With)
         let style = if (on && parts.on(P::SelectBold)) || (folder && parts.on(P::FoldersBold)) { style.bold() } else { style };
         if on && name_only {
             let w = r.measure(name, &style).min(words.w).ceil();
-            r.fill_paint(Rect::new(words.x - 2.0, row.y + 1.0, w + 4.0, row_h - 2.0), 0.0, &t.accent_tint_paint);
+            pathbar::fill_solid(r, t, Rect::new(words.x - 2.0, row.y + 1.0, w + 4.0, row_h - 2.0), 0.0, &t.accent_tint_paint);
         }
         r.text(name, words, &style);
         let quiet = TextStyle::new(if on && !name_only { t.selection_details } else { t.muted }).size(font);

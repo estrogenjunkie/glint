@@ -255,6 +255,32 @@ fn the_wallpaper_lies_where_the_skin_says_and_the_bars_show_it_only_behind_every
 }
 
 #[test]
+fn waves_show_through_the_bars_and_panels_without_a_wallpaper() {
+    use crate::theme::Place;
+    let solid = Paint::Flat(Color::hex(0x336699));
+    let strength = |t: &crate::theme::Theme| t.through(&solid).base().a;
+    // On: see-through at once, as much as the skin says, each part by its own amount.
+    let t = parse("waves: still\n", "x").theme;
+    assert!(t.sees_behind() && !t.wallpaper_behind() && (strength(&t) - 0.5).abs() < 0.001);
+    let mut t = parse("waves: moving\nwallpaper-panels: 30\nsee-through-file-list: 100\nsee-through-sidebar: 0\n", "x").theme;
+    assert!((strength(&t) - 0.7).abs() < 0.001);
+    t.set_place(Place::List);
+    assert!(strength(&t) < 0.001 && t.under().is_some());
+    t.set_place(Place::Sidebar);
+    assert!(strength(&t) > 0.999 && t.under().is_none());
+    // Older Windows: their bars fade as a whole.
+    t.set_place(Place::Title);
+    t.era = crate::theme::Era::Xp;
+    assert!(t.through(&solid) == solid && (t.bar_fade() - 0.7).abs() < 0.001);
+    // With a picture only behind the files, too. Without waves, as before: solid.
+    assert!(parse("waves: still\nwallpaper: x.png\n", "x").theme.sees_behind());
+    for text in ["wallpaper-panels: 80\n", "waves: none\nsee-through-sidebar: 80\nwallpaper: x.png\n"] {
+        let t = parse(text, "x").theme;
+        assert!(!t.sees_behind() && t.through(&solid) == solid && t.bar_fade() == 1.0, "{text}");
+    }
+}
+
+#[test]
 fn colours_take_every_form() {
     let p = parse("accent: #abc\nbackground: #11223380\ntoolbar: rgb(10, 20, 30)\npanel: none\nhover: accent 50%\nline: 'Accent'\n", "x");
     assert!(p.notes.is_empty(), "{:?}", p.notes);

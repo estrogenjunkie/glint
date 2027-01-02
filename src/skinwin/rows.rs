@@ -38,7 +38,8 @@ pub struct Row {
     /// What it was called before, for the search.
     pub was: &'static str,
     pub note: &'static str,
-    /// Shows only while this setting is this ("!x": isn't x).
+    /// Shows only while this setting is this ("!x": isn't x). `see-through-parts` is "true" while
+    /// something lies behind the whole window: a wallpaper or waves.
     pub when: Option<(&'static str, &'static str)>,
 }
 
@@ -143,15 +144,15 @@ pub const PARTS: [Part; 12] = [
             sl("Picture strength", "wallpaper-opacity", 0.0, 100.0, ""),
             sl("Blur", "wallpaper-blur", 0.0, 50.0, ""),
             sl("Faded edges", "wallpaper-fade", 0.0, 50.0, "Soft edges"),
-            sl("See-through window", "wallpaper-panels", 0.0, 100.0, "See-through panels").when("where", "window").note("0 is solid, 100 is clear"),
-            sl("See-through title bar and tabs", "see-through-title-bar", 0.0, 100.0, "").when("where", "window"),
-            sl("See-through toolbar", "see-through-toolbar", 0.0, 100.0, "").when("where", "window"),
-            sl("See-through sidebar", "see-through-sidebar", 0.0, 100.0, "").when("where", "window"),
-            sl("See-through file list", "see-through-file-list", 0.0, 100.0, "").when("where", "window"),
-            sl("See-through details panel", "see-through-details", 0.0, 100.0, "").when("where", "window"),
-            sl("See-through status bar", "see-through-status-bar", 0.0, 100.0, "").when("where", "window"),
-            ch("Waves", "waves", &[("none", "None", ""), ("still", "Still", ""), ("moving", "Moving", "")], "").note("Needs a whole window picture"),
+            ch("Waves", "waves", &[("none", "None", ""), ("still", "Still", ""), ("moving", "Moving", "")], ""),
             col("Wave colour", &[("wave", "Lines", "Wave"), ("wave-glow", "Glow", "Wave glow")]).when("waves", "!none"),
+            sl("See-through window", "wallpaper-panels", 0.0, 100.0, "See-through panels").when("see-through-parts", "true").note("0 is solid, 100 is clear"),
+            sl("See-through title bar and tabs", "see-through-title-bar", 0.0, 100.0, "").when("see-through-parts", "true"),
+            sl("See-through toolbar", "see-through-toolbar", 0.0, 100.0, "").when("see-through-parts", "true"),
+            sl("See-through sidebar", "see-through-sidebar", 0.0, 100.0, "").when("see-through-parts", "true"),
+            sl("See-through file list", "see-through-file-list", 0.0, 100.0, "").when("see-through-parts", "true"),
+            sl("See-through details panel", "see-through-details", 0.0, 100.0, "").when("see-through-parts", "true"),
+            sl("See-through status bar", "see-through-status-bar", 0.0, 100.0, "").when("see-through-parts", "true"),
         ],
     },
     Part {

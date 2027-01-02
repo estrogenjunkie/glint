@@ -236,6 +236,12 @@ fn rows_show_and_work_only_when_they_do_something() {
     assert!(shows(row("Corner roundness"), &theme("shape: rounded")) && !shows(row("Corner roundness"), &theme("shape: slanted")));
     assert!(!shows(row("Wave colour"), &theme("")) && shows(row("Wave colour"), &theme("waves: still")));
     let pictured = theme("wallpaper: C:\\a.png\n");
+    // How see-through each part is can be set with a wallpaper behind the window, and with waves alone.
+    for name in ["See-through window", "See-through title bar and tabs", "See-through file list", "See-through status bar"] {
+        for (text, there) in [("", false), ("waves: still\n", true), ("waves: moving\nwallpaper: C:\\a.png\n", true), ("wallpaper: C:\\a.png\n", false), ("wallpaper: C:\\a.png\nwallpaper-area: window\n", true)] {
+            assert_eq!(shows(row(name), &theme(text)) && works(row(name), &theme(text)), there, "{name}: {text}");
+        }
+    }
     assert!(!works(row("Blur"), &theme("")) && works(row("Blur"), &pictured) && works(row("Picture"), &theme("")));
     assert!(!works(row("Drive space bar thickness"), &theme("drive-bars: never")));
 }

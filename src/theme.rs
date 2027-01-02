@@ -886,13 +886,19 @@ impl Theme {
         self.wallpaper_area == WallpaperArea::Window && !self.wallpaper.is_empty() && self.wallpaper_opacity > 0.0
     }
 
+    /// Something lies behind the whole window for its bars and panels to be see-through to: the
+    /// wallpaper, or the skin's waves (with or without a wallpaper).
+    pub fn sees_behind(&self) -> bool {
+        self.wallpaper_behind() || self.waves.mode != WaveMode::None
+    }
+
     /// Which part of the main window is being drawn (window.rs says, part by part): each can be
     /// see-through by its own amount (`see`).
     pub fn set_place(&self, place: Place) {
         self.place.set(place);
     }
 
-    /// How see-through the part being drawn is, 0 (solid) to 1 (only the wallpaper): its own
+    /// How see-through the part being drawn is, 0 (solid) to 1 (only what lies behind): its own
     /// setting (`see-through-title-bar` and the rest), else `wallpaper-panels`.
     pub fn see(&self) -> f32 {
         let own = match self.place.get() {
@@ -907,22 +913,22 @@ impl Theme {
         own.and_then(|p| self.parts.get(p)).map_or(self.wallpaper_panels, |v| v / 100.0).clamp(0.0, 1.0)
     }
 
-    /// How strong an older-Windows skin's boxes are drawn (Renderer::set_fade) while the wallpaper
-    /// lies behind the whole window: its bars are drawn from many pieces, so all of them go
+    /// How strong an older-Windows skin's boxes are drawn (Renderer::set_fade) while something
+    /// lies behind the whole window (`sees_behind`): its bars are drawn from many pieces, so all of them go
     /// see-through together, as `see` says for the part. 1 otherwise. (What's under the mouse,
     /// selected or pressed stays solid: those set the fade to 1 while they draw.)
     pub fn bar_fade(&self) -> f32 {
-        if self.era.old() && self.wallpaper_behind() {
+        if self.era.old() && self.sees_behind() {
             1.0 - self.see()
         } else {
             1.0
         }
     }
 
-    /// A bar's or panel's background: see-through as `see` says for the part while the wallpaper
-    /// lies behind the whole window, as the skin says otherwise. (Older-Windows skins: `bar_fade`.)
+    /// A bar's or panel's background: see-through as `see` says for the part while something
+    /// lies behind the whole window (`sees_behind`), as the skin says otherwise. (Older-Windows skins: `bar_fade`.)
     pub fn through(&self, p: &Paint) -> Paint {
-        if self.wallpaper_behind() && !self.era.old() {
+        if self.sees_behind() && !self.era.old() {
             p.with_strength(1.0 - self.see())
         } else {
             *p
@@ -930,10 +936,10 @@ impl Theme {
     }
 
     /// What a see-through selection or hover is laid on while the part being drawn is
-    /// see-through, so it shows as solid as it would without the wallpaper: the part's own colour.
+    /// see-through, so it shows as solid as it would otherwise: the part's own colour.
     /// None when the part isn't see-through.
     pub fn under(&self) -> Option<Color> {
-        if !self.wallpaper_behind() || self.see() <= 0.0 {
+        if !self.sees_behind() || self.see() <= 0.0 {
             return None;
         }
         let c = match self.place.get() {

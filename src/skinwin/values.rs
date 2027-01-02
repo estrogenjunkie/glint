@@ -190,6 +190,7 @@ pub fn position_text(across: f32, down: Option<f32>) -> String {
 pub fn word_of(key: &str, t: &Theme) -> String {
     let word = match key {
         "dark" => return t.dark.to_string(),
+        "see-through-parts" => return (t.wallpaper_area == WallpaperArea::Window || t.waves.mode != WaveMode::None).to_string(),
         "title-bar-across" => return t.title_across.to_string(),
         "bevels" => return t.bevels.to_string(),
         "scrollbar-grip" => return t.scrollbar_grip.to_string(),
@@ -294,7 +295,9 @@ pub fn works(row: &Row, t: &Theme) -> bool {
         "wallpaper" => true,
         // (A stretched picture is as wide as the list, whatever this says.)
         "across" | "down" | "move-across" | "move-down" | "where" | "side-panel" => pictured,
-        k if k.starts_with("wallpaper") || k.starts_with("see-through-") => pictured,
+        // (Waves show through without a picture too.)
+        k if k == "wallpaper-panels" || k.starts_with("see-through-") => t.sees_behind() || pictured,
+        k if k.starts_with("wallpaper") => pictured,
         "drive-bar-height" => t.parts.drive_bars() != parts::DriveBars::Never,
         _ => true,
     }

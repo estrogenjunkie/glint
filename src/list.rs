@@ -2273,7 +2273,7 @@ impl ListView {
                 // The selection behind the name only, and the keyboard's dotted box round it.
                 let w = r.measure(&shown, &name_style).min(name_box.w.max(0.0)).ceil();
                 let label = Rect::new(r.snap(name_x - 2.0), r.snap(y + 1.0), w + 4.0, (row_h - 2.0).round());
-                r.fill_paint(label, 0.0, &label_paint);
+                crate::toolbar::pathbar::fill_solid(r, theme, label, 0.0, &label_paint);
                 if tab.focus == Some(index) && lit {
                     crate::retro::retroctl::dotted(r, label, theme.selection_text);
                 }
@@ -2350,7 +2350,7 @@ impl ListView {
             let dropping = self.drop_row.as_deref().is_some_and(|d| e.is_container() && e.path_in(&tab.folder.path).to_lowercase() == d);
             if selected && label_only {
                 let label = Rect::new(r.snap(name_x - 2.0), r.snap(cell.y + 1.0), w.ceil() + 4.0, (cell.h - 2.0).round());
-                r.fill_paint(label, 0.0, &label_paint);
+                crate::toolbar::pathbar::fill_solid(r, theme, label, 0.0, &label_paint);
                 if tab.focus == Some(index) && lit {
                     crate::retro::retroctl::dotted(r, label, theme.selection_text);
                 }
@@ -2454,7 +2454,7 @@ impl ListView {
                 let side = if label_only { 2.0 } else { 6.0_f32.min((tile.w - w) / 2.0) };
                 let label = Rect::new(r.snap(name.x + (name.w - w) / 2.0 - side), r.snap(name.y), w + 2.0 * side, (lines * NAME_LINE_H + 1.0).round());
                 if label_only {
-                    r.fill_paint(label, 0.0, &label_paint);
+                    crate::toolbar::pathbar::fill_solid(r, theme, label, 0.0, &label_paint);
                 } else {
                     let label = Rect::new(label.x, label.y, label.w, label.h + 1.0);
                     crate::toolbar::pathbar::fill_solid(r, theme, label, theme.corner(label.h).min(6.0), &theme.accent_tint_paint);
@@ -2484,9 +2484,11 @@ impl ListView {
         let area = self.pic_area.or(self.wall_area).unwrap_or(self.rect);
         let wall = Wallpaper::of(theme, area, self.scale);
         let rect = self.rect;
+        // (See-through to the skin's waves.)
+        let paint = theme.through(&theme.panel_paint);
         let draw = |r: &mut Renderer| {
             r.push_clip(rect);
-            r.fill_paint(back, 0.0, &theme.panel_paint);
+            r.fill_paint(back, 0.0, &paint);
             let whole = wall.as_ref().is_none_or(|w| w.paint(r, theme, area));
             r.pop_clip();
             whole
@@ -2494,7 +2496,7 @@ impl ListView {
         // Kept (software.rs) only with a picture to save work on, and when nothing under the
         // background shows through it.
         match &wall {
-            Some(w) if theme.panel_paint.is_opaque() && r.fade() >= 1.0 => r.backdrop(rect, || format!("list {back:?} {:?} {}", theme.panel_paint, w.key(theme, area)), draw),
+            Some(w) if paint.is_opaque() && r.fade() >= 1.0 => r.backdrop(rect, || format!("list {back:?} {:?} {}", paint, w.key(theme, area)), draw),
             _ => {
                 draw(r);
             }

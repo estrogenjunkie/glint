@@ -229,12 +229,12 @@ pub const SPECS: [Spec; COUNT] = [
     auto("menu-radius", "the corners of Glint's menus, 0 to 12 (the shape's if not set)", 0.0, 12.0),
     flag("menu-shadow", "a shadow under Glint's menus: true or false", false),
     words("menu-groups", "what's between a menu's groups: line or space", &["line", "space"]),
-    auto("see-through-title-bar", "how see-through the title bar and tabs are over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
-    auto("see-through-toolbar", "how see-through the toolbar is over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
-    auto("see-through-sidebar", "how see-through the sidebar is over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
-    auto("see-through-file-list", "how see-through the file list and its column titles are over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
-    auto("see-through-details", "how see-through the details and preview panel is over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
-    auto("see-through-status-bar", "how see-through the status bar is over the wallpaper, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
+    auto("see-through-title-bar", "how see-through the title bar and tabs are over the wallpaper or waves, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
+    auto("see-through-toolbar", "how see-through the toolbar is over the wallpaper or waves, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
+    auto("see-through-sidebar", "how see-through the sidebar is over the wallpaper or waves, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
+    auto("see-through-file-list", "how see-through the file list and its column titles are over the wallpaper or waves, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
+    auto("see-through-details", "how see-through the details and preview panel is over the wallpaper or waves, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
+    auto("see-through-status-bar", "how see-through the status bar is over the wallpaper or waves, 0 (solid) to 100 (wallpaper-panels if not set)", 0.0, 100.0),
 ];
 
 /// The spec of setting `key`.

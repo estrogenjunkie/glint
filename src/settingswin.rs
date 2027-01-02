@@ -1552,6 +1552,7 @@ impl SettingsWindow {
             }
             true
         };
+        let own_corners = self.is_tab();
         let r = &mut self.renderer;
         r.set_origin(-at.x, -at.y);
         let plain = |r: &mut Renderer| {
@@ -1575,6 +1576,11 @@ impl SettingsWindow {
             }
         } else {
             plain(r);
+            if theme.sees_behind() {
+                // (The page's own colour, under the waves too: waves.rs `paint_under`.)
+                let round = if own_corners { theme.panel_corner().min(page.h / 2.0) } else { 0.0 };
+                r.fill_paint(page, round, &theme.panel_paint);
+            }
         }
         if waves {
             crate::skin::waves::paint(r, &theme.waves, all, crate::skin::waves::drift());
@@ -1593,15 +1599,17 @@ impl SettingsWindow {
                 r.push_round_clip(page, round);
             }
             let area = picture.unwrap_or(page);
+            // (See-through to the skin's waves, as the file list is.)
+            let paint = theme.through(&theme.panel_paint).with_strength(theme.bar_fade());
             let draw = |r: &mut Renderer| {
                 r.push_clip(page);
-                r.fill_paint(page, 0.0, &theme.panel_paint);
+                r.fill_paint(page, 0.0, &paint);
                 let whole = wall.as_ref().is_none_or(|w| w.paint(r, theme, area) && veiled(r, w, area));
                 r.pop_clip();
                 whole
             };
             match &wall {
-                Some(w) if theme.panel_paint.is_opaque() => r.backdrop(page, || format!("settings page {at:?} {:?} {}", theme.panel_paint, w.key(theme, area)), draw),
+                Some(w) if paint.is_opaque() => r.backdrop(page, || format!("settings page {at:?} {:?} {}", paint, w.key(theme, area)), draw),
                 _ => {
                     draw(r);
                 }

@@ -1012,7 +1012,7 @@ impl Sidebar {
                 let w = r.measure(name, &style).min(line.w).ceil();
                 let h = 16.0;
                 let label = Rect::new(r.snap(line.x - 2.0), r.snap(line.y + (line.h - h) / 2.0), w + 4.0, h);
-                r.fill_paint(label, 0.0, &theme.sidebar_selection);
+                crate::toolbar::pathbar::fill_solid(r, theme, label, 0.0, &theme.sidebar_selection);
             }
             if links && state == RowState::Hover {
                 let w = r.measure(name, &style).min(line.w).ceil();
@@ -1098,7 +1098,7 @@ impl Sidebar {
                     if hot {
                         let h = (b.h - 2.0).min(EJECT_W);
                         let back = Rect::new(b.x, r.snap(b.y + (b.h - h) / 2.0), b.w, h);
-                        r.fill_paint(back, theme.corner(back.h).min(4.0), &theme.hover_paint);
+                        crate::toolbar::pathbar::fill_solid(r, theme, back, theme.corner(back.h).min(4.0), &theme.hover_paint);
                     }
                     let ink = if on_mark {
                         theme.sidebar_selection_text
@@ -1205,7 +1205,7 @@ impl Sidebar {
         let shadow = Color::rgba(0, 0, 0, if theme.dark { 0.35 } else { 0.16 });
         let radius = theme.corner(panel.h);
         r.fill_round_rect(Rect::new(panel.x, panel.y + 1.0, panel.w, panel.h), radius, shadow);
-        r.fill_paint(panel, radius, &theme.through(&theme.sidebar_panel));
+        fill_group(r, theme, panel, radius);
     }
 
     // ------------------------------------------------------------ the right-click menu
@@ -1990,6 +1990,23 @@ fn drop_outline(r: &mut Renderer, theme: &Theme, row: Rect) {
     }
 }
 
+/// The sidebar's own colour, or the panels' over a picture behind the window: what a group's box lies on.
+fn behind_groups(theme: &Theme) -> Color {
+    let over = if theme.wallpaper_behind() { theme.panel } else { theme.sidebar };
+    theme.window.with_alpha(1.0).mix(over.with_alpha(1.0), over.a)
+}
+
+/// A group's box (`sidebar-style: panels`), as see-through as the sidebar; an older Windows' only as
+/// far as its words can be read on it.
+pub(crate) fn fill_group(r: &mut Renderer, theme: &Theme, rect: Rect, radius: f32) {
+    let paint = theme.through(&theme.sidebar_panel);
+    if theme.era.old() {
+        crate::retro::retrolist::firm(r, behind_groups(theme), paint.base(), theme.sidebar_text, |r| r.fill_paint(rect, radius, &paint));
+    } else {
+        r.fill_paint(rect, radius, &paint);
+    }
+}
+
 /// A panel's header bar (`sidebar-style: panels`) in `row`: the skin's `panel-header` paint with the
 /// panel's round corners at the top (lighter when `lit`), a shine along its top, and the title in
 /// bold with a slight shadow. Outlined in the accent while something dragged would go into it. `open`:
@@ -2006,12 +2023,20 @@ pub(crate) fn paint_panel_header(r: &mut Renderer, theme: &Theme, row: Rect, tit
     let ink = if bright { theme.text } else { theme.panel_header_text };
     // The bar reaches on below its bottom, out of sight, so only its top corners are round.
     r.push_clip(row);
-    if xp {
-        // XP's task pane: white on the left fading to blue on the right.
-        let y = row.y + row.h / 2.0;
-        r.fill_rect_toward(Rect::new(row.x, row.y, row.w, row.h + radius), radius, &paint, Point::new(row.x, y), Point::new(row.right(), y));
+    let fill = |r: &mut Renderer| {
+        if xp {
+            // XP's task pane: white on the left fading to blue on the right.
+            let y = row.y + row.h / 2.0;
+            r.fill_rect_toward(Rect::new(row.x, row.y, row.w, row.h + radius), radius, &paint, Point::new(row.x, y), Point::new(row.right(), y));
+        } else {
+            r.fill_paint_down(Rect::new(row.x, row.y, row.w, row.h + radius), radius, &paint, row.y, row.bottom());
+        }
+    };
+    if theme.era.old() {
+        // (Its title starts where the paint does: as see-through as that can be read.)
+        crate::retro::retrolist::firm(r, behind_groups(theme), paint.first(), ink, fill);
     } else {
-        r.fill_paint_down(Rect::new(row.x, row.y, row.w, row.h + radius), radius, &paint, row.y, row.bottom());
+        fill(r);
     }
     r.pop_clip();
     if xp {

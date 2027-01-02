@@ -2508,6 +2508,8 @@ impl Window {
             let seven = app.theme.era == crate::theme::Era::Win7;
             let all = Rect::new(0.0, 0.0, client.0, client.1);
             let theme = &app.theme;
+            // (In split view each half's folder name is the top of its panel.)
+            let with_strip = |b: Rect, strip: Rect| if strip.h > 0.0 { Rect::new(b.x, strip.y, b.w, b.bottom() - strip.y) } else { b };
             let under = if seven { crate::theme::Color::hex(0xd5dfe5) } else { theme.window };
             let plain = |renderer: &mut Renderer| {
                 renderer.clear(under);
@@ -2515,6 +2517,21 @@ impl Window {
                     // A shaded background (in the gaps between the panels).
                     renderer.fill_paint(all, 0.0, &theme.window_paint);
                 }
+            };
+            // (For the waves without a picture behind them: waves.rs.)
+            let own = app.split_index().is_some();
+            let mut panels = vec![with_strip(list.rect(), if own { split_strips[0] } else { file_buttons.rect() })];
+            if own {
+                panels.extend([with_strip(list2.rect(), split_strips[1]), file_buttons.rect()]);
+            }
+            panels.push(side.pane_rect());
+            let parts = crate::skin::waves::Parts {
+                title: titlebar.rect(),
+                toolbar: toolbar.rect(),
+                sidebar: app.settings.show_sidebar.then(|| sidebar.rect()),
+                panels: &panels,
+                status: app.settings.show_status_bar.then(|| status.rect()),
+                active: ctx.active,
             };
             if theme.wallpaper_behind() {
                 // wallpaper-area: window - the list's background and the picture over it lie
@@ -2534,6 +2551,9 @@ impl Window {
                 }
             } else {
                 plain(renderer);
+                if theme.sees_behind() {
+                    crate::skin::waves::paint_under(renderer, theme, &parts);
+                }
             }
             // The skin's waves (waves.rs), over the background and the wallpaper.
             if app.theme.waves.mode != crate::theme::WaveMode::None {
@@ -2542,6 +2562,9 @@ impl Window {
                 let moving = up && crate::skin::waves::moving(&app.theme.waves, crate::preview::wallgif::in_front());
                 let drift = crate::skin::waves::advance(ctx.now, moving);
                 crate::skin::waves::paint(renderer, &app.theme.waves, Rect::new(0.0, 0.0, client.0, client.1), drift);
+                if !app.theme.wallpaper_behind() {
+                    crate::skin::waves::cover_gaps(renderer, &app.theme, all, &parts);
+                }
             } else {
                 crate::skin::waves::forget(renderer);
             }
@@ -2576,8 +2599,6 @@ impl Window {
             place(renderer, &app.theme, Place::List);
             // (The file buttons and the list are one panel; in split view the buttons have their own.)
             let row = file_buttons.rect();
-            // (In split view each half's folder name is the top of its panel.)
-            let with_strip = |b: Rect, strip: Rect| if strip.h > 0.0 { Rect::new(b.x, strip.y, b.w, b.bottom() - strip.y) } else { b };
             let own = app.split_index().is_some();
             let mut panel = if own { with_strip(list.rect(), split_strips[0]) } else { list.rect() };
             let panel2 = with_strip(list2.rect(), split_strips[1]);
